@@ -6,9 +6,7 @@
 .. toctree::
     :maxdepth: 1
 
-    cAT/basic/README.md
-    cAT/demo/README.md
-    cAT/unsolicited/README.md
+    cAT/index_zh
     fs/index_zh
     lisa_shell/README.md
     logger/README.md

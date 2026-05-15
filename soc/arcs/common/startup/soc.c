@@ -105,6 +105,8 @@ void soc_pre_init(void)
 #else
     HAL_DisableICache();
 #endif
+    IP_GPIOA->REG_INTREN.all = 0;
+    IP_GPIOB->REG_INTREN.all = 0;
 }
 
 int soc_cpu_id_get(void)

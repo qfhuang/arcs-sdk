@@ -878,6 +878,10 @@ do { \
 /**
   * @}
   */
+#define __HAL_SYSTEM_AON_RESET() \
+ do { \
+  IP_AON_CTRL->REG_AON_SW_RESET.all = 0xcafe000a; \
+ } while(0)
 
 
 /**

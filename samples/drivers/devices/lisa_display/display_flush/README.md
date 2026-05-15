@@ -2,46 +2,49 @@
 
 ## 功能说明
 
-演示如何使用 LISA Display 驱动通过 SPI 4-Wire 接口驱动 ST7789P3 LCD 显示屏，实现全屏颜色填充和 PWM 背光亮度控制。
+演示如何使用 LISA Display 驱动通过 QSPI 总线驱动 `gh_interp` 屏幕，实现全屏颜色填充和 PWM 背光亮度控制。
+
+本示例保持应用层仍然使用一次 `lisa_display_write()` 传入整帧 RGB565 缓冲区，但在 `gh_interp` panel 驱动内部会按协议拆分为：
+
+- 单线发送一次 `VSYNC` marker
+- 逐行执行 `HSYNC + 行像素数据`
+- marker 走单线，像素走四线
+- 每一行都是独立事务：`CS 拉低 -> HSYNC -> 行像素 -> 等待完成 -> CS 拉高`
 
 ### 新特性
 
-- **SPI 4-Wire 总线**: 使用标准 SPI 接口 + D/C 引脚控制命令/数据模式
-- **PWM 背光控制**: 通过 PWM 输出实现背光亮度无级调节
-- **动态颜色切换**: 循环显示红、绿、蓝三种颜色
-- **亮度渐变**: 背光亮度从 0% 逐步增加到 99% 循环变化
+- **QSPI 总线**：marker/命令使用单线 8-bit PIO，像素数据使用四线 16-bit DMA
+- **逐行刷新协议**：屏幕像素数据不再整帧一次发送，而是严格按行发送
+- **PWM 背光控制**：通过 PWM 输出实现背光亮度无级调节
+- **动态颜色切换**：循环显示红、绿、蓝三种颜色
 
 ## 硬件连接
 
-### SPI 接口（GPIOB）
+### ARCS EVB 引脚
 
-- **PB5**: SPI1 CLK（时钟）
-- **PB3**: SPI1 MOSI（数据）
-- **PB1**: LCD CS（片选，软件控制）
-- **PB0**: LCD D/C（数据/命令选择）
-
-### 控制引脚（GPIOA）
-
-- **PA1**: LCD RST（复位）
-- **PA0**: LCD 背光 PWM
-
-### 其他引脚（GPIOB）
-
-- **PB8**: LCD TE（帧同步，可选）
+- **PB5**：LCD CS（片选，GPIO 软件控制）
+- **PB3**：QSPI CLK（时钟）
+- **PB1**：QSPI IO0
+- **PB0**：QSPI IO1
+- **PB4**：QSPI IO2
+- **PB2**：QSPI IO3
+- **PA1**：LCD RST（复位）
+- **PA0**：LCD PWM（背光）
 
 ## 使用场景
 
-适用于需要驱动 SPI 接口 LCD 显示屏的应用场景，如智能穿戴设备、小型显示终端等。本示例展示了完整的显示屏初始化、全屏刷新和背光控制流程。
+适用于需要验证 `gh_interp` 屏幕 QSPI 刷新链路是否正常的场景，重点展示 Display sample 如何挂接自定义 panel 驱动，以及 panel 驱动如何实现特殊的逐行刷新时序。
 
 ## 示例步骤
 
-1. 配置 GPIO 和 SPI 引脚复用
-2. 获取 GPIO、SPI、PWM、Display 设备
-3. 配置 Display 总线参数（SPI 频率、CS/DC 引脚、背光 PWM）
+1. 配置 GPIO 和 QSPI LCD 引脚复用
+2. 获取 GPIO、QSPI LCD、PWM、Display 设备
+3. 配置 Display 总线参数（QSPI 频率、CS 引脚、背光 PWM）
 4. 关联总线配置到 Display 设备
-5. 获取显示屏分辨率，分配帧缓冲区
+5. 获取显示屏分辨率，分配整帧缓冲区
 6. 关闭 blanking，开始显示
 7. 循环切换颜色并调整背光亮度
+8. panel 驱动内部按 `VSYNC -> 逐行 HSYNC + 像素` 时序发送到屏幕
 
 ## 编译
 
@@ -61,48 +64,64 @@
 
 ```
 Display sample started
-Display capabilities: 240 x 320
+Display capabilities: 480 x 272
 ```
 
 **显示屏效果：**
 
-- 屏幕每秒切换一次颜色（红 → 绿 → 蓝 → 红 ...）
-- 背光亮度逐渐增加（0% → 99% 循环）
+- 屏幕每秒切换一次颜色（红 -> 绿 -> 蓝 -> 红 ...）
+- 背光亮度逐渐增加（0% -> 99% 循环）
 
 ## 核心 API
 
 | API | 说明 |
 |-----|------|
-| `lisa_device_get()` | 获取设备实例（GPIO、SPI、PWM、Display） |
+| `lisa_device_get()` | 获取设备实例（GPIO、QSPI LCD、PWM、Display） |
 | `lisa_display_attach_bus()` | 关联总线配置到显示设备 |
 | `lisa_display_get_capabilities()` | 获取显示屏分辨率等参数 |
 | `lisa_display_blanking_off()` | 关闭 blanking，开始显示 |
-| `lisa_display_write()` | 写入帧缓冲区数据到显示屏 |
+| `lisa_display_write()` | 写入整帧缓冲区数据到显示屏 |
 | `lisa_display_set_brightness()` | 设置背光亮度（0-100） |
+
+## 关键时序
+
+### 初始化命令
+
+当前 `gh_interp` panel 初始化只发送一条像素格式配置：
+
+```text
+02 00 3a 00 55
+```
+
+### 刷新时序
+
+- `VSYNC` marker：`de 00 61 00`
+- `HSYNC` marker：`de 00 60 00`
+- `VSYNC` 为独立事务：`CS 拉低 -> VSYNC -> CS 拉高`
+- 每一行为独立事务：`CS 拉低 -> HSYNC -> 行像素 -> 等待 DMA 完成 -> CS 拉高`
 
 ## 关键代码
 
 ```c
 /* 配置 Display 总线 */
 lisa_display_config_t display_config = {
-    .bus_type = LISA_DISPLAY_BUS_SPI_4WIRE,
+    .bus_type = LISA_DISPLAY_BUS_QSPI,
     .bus_config = {
-        .spi_4wire = {
-            .spi_dev = lisa_device_get("spi1"),
+        .qspi = {
+            .qspi_dev = lisa_device_get("qspilcd0"),
+            .qspi_freq = 50 * 1000 * 1000,
             .cs_gpio = gpiob_dev,
             .cs_pin = LCD_CS_PIN,
-            .dc_gpio = gpiob_dev,
-            .dc_pin = LCD_CD_PIN,
-            .spi_freq = 50 * 1000 * 1000, // 50MHz
-        }
+        },
     },
     .backlight = {
         .type = LISA_DISPLAY_BACKLIGHT_TYPE_PWM,
+        .blacklight_polarity = LISA_DISPLAY_BLACKLIGHT_POLARITY_LOW,
         .config.pwm = {
             .channel = 0,
             .dev = lisa_device_get("pwm0"),
-            .freq = 2000
-        }
+            .freq = 2000,
+        },
     },
     .rst_gpio = gpioa_dev,
     .rst_pin = LCD_RST_PIN,
@@ -113,9 +132,6 @@ lisa_display_attach_bus(display_device, &display_config);
 
 /* 写入帧数据 */
 lisa_display_write(display_device, 0, 0, &desc, buffer);
-
-/* 设置背光亮度 */
-lisa_display_set_brightness(display_device, brightness);
 ```
 
 ## 配置说明
@@ -123,29 +139,34 @@ lisa_display_set_brightness(display_device, brightness);
 ### Kconfig 配置
 
 ```kconfig
-CONFIG_LISA_DISPLAY_DEVICE=y           # 启用 Display 设备
-CONFIG_LISA_DISPLAY_PANEL_ST7789P3=y   # 使用 ST7789P3 面板驱动
-CONFIG_PANEL_ST7789P3_WIDTH=240        # 屏幕宽度
-CONFIG_PANEL_ST7789P3_HEIGHT=320       # 屏幕高度
-CONFIG_LISA_DISPLAY_BUS_SPI_4WIRE=y    # 启用 SPI 4-Wire 总线
+CONFIG_LISA_DISPLAY_DEVICE=y
+CONFIG_LISA_DISPLAY_PANEL_GH_INTERP=y
+CONFIG_PANEL_GH_INTERP_WIDTH=480
+CONFIG_PANEL_GH_INTERP_HEIGHT=272
+CONFIG_PANEL_GH_INTERP_X_OFFSET=0
+CONFIG_PANEL_GH_INTERP_Y_OFFSET=0
+
+CONFIG_LISA_DISPLAY_BUS_QSPI=y
+CONFIG_LISA_QSPILCD_GPDMA_CH=0
 ```
 
 ### 依赖设备
 
-- **GPIO**: `gpioa`、`gpiob`（用于 RST、CS、DC、TE 引脚控制）
-- **SPI**: `spi1`（用于数据传输）
-- **PWM**: `pwm0`（用于背光控制）
+- **GPIO**：`gpioa`、`gpiob`
+- **QSPI LCD**：`qspilcd0`
+- **PWM**：`pwm0`
 
 ## 注意事项
 
-1. **引脚配置**: 示例中重写了 `lisa_gpioa_pinmux()`、`lisa_gpiob_pinmux()`、`lisa_spi1_pinmux()` 函数，确保引脚复用正确
-2. **内存分配**: 帧缓冲区使用 `lisa_mem_alloc()` 从 PSRAM 分配，需确保 `CONFIG_PSRAM_HEAP_SIZE` 足够大
-3. **SPI 频率**: 示例使用 50MHz，实际频率需根据屏幕规格和走线质量调整
-4. **背光范围**: `lisa_display_set_brightness()` 参数范围为 0-100，表示百分比
-5. **颜色格式**: 使用 RGB565 格式，每像素 2 字节
+1. **分辨率配置**：当前示例默认使用 `480x272`，如果 `gh_interp` 实际分辨率不同，需要先修改 `prj.conf`
+2. **刷新限制**：当前 `gh_interp` 驱动仅支持全屏刷新，不支持局部区域刷新
+3. **方向限制**：当前只支持 `LISA_DISPLAY_ORIENTATION_0`
+4. **引脚复用**：示例中重写了 `lisa_gpioa_pinmux()`、`lisa_gpiob_pinmux()`、`lisa_qspi_lcd_pinmux()`，确保 ARCS EVB 上 QSPI 引脚复用正确
+5. **内存分配**：帧缓冲区使用 `lisa_mem_alloc()` 从 PSRAM 分配，需确保 `CONFIG_PSRAM_HEAP_SIZE` 足够大
+6. **总线时序**：marker 和像素使用不同 lane，且要求每行发送后再释放 CS，不能复用通用整帧发送时序
 
 ## 文件说明
 
 - `src/main.c` - 示例主程序
 - `prj.conf` - Kconfig 配置
-- `CMakeLists.txt` - 构建配置
+- `README.md` - 示例说明

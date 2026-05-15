@@ -180,6 +180,8 @@ extern uint16_t net_ip_chksum(const void *dataptr, int len);
 #define MEMP_MEM_MALLOC   1
 #endif
 
+#define LWIP_FREERTOS_SYS_ARCH_PROTECT_USES_MUTEX    0
+
 #if 0
 /* Prevent having to link sys_arch.c (we don't test the API layers in unit tests) */
 #define NO_SYS                          0

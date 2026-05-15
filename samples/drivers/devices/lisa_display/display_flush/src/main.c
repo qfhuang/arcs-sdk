@@ -20,9 +20,9 @@
 */
 #ifdef CONFIG_BOARD_ARCS_EVB
 
-#define LCD_CS_PIN 5
-#define LCD_SPI_CLK_PIN 3
-#define LCD_SPI_DATA_PIN 1
+#define LCD_CS_PIN 13
+#define LCD_SPI_CLK_PIN 17
+#define LCD_SPI_DATA_PIN 12
 
 void lisa_gpioa_pinmux()
 {
@@ -31,15 +31,16 @@ void lisa_gpioa_pinmux()
 
 void lisa_gpiob_pinmux()
 {
-    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, LCD_TE_PIN, CSK_IOMUX_FUNC_DEFAULT);
-    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, LCD_CD_PIN, CSK_IOMUX_FUNC_DEFAULT);
-    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, LCD_CS_PIN, CSK_IOMUX_FUNC_DEFAULT);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, LCD_CS_PIN, CSK_IOMUX_FUNC_DEFAULT);
 }
 
-void lisa_spi1_pinmux()
+void lisa_qspi_lcd_pinmux()
 {
-    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, LCD_SPI_CLK_PIN, CSK_IOMUX_FUNC_ALTER6);
-    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, LCD_SPI_DATA_PIN, CSK_IOMUX_FUNC_ALTER6);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, LCD_SPI_CLK_PIN, CSK_IOMUX_FUNC_ALTER30);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, LCD_SPI_DATA_PIN, CSK_IOMUX_FUNC_ALTER30);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 14, CSK_IOMUX_FUNC_ALTER30);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 15, CSK_IOMUX_FUNC_ALTER30);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 16, CSK_IOMUX_FUNC_ALTER30);
 }
 
 #endif
@@ -62,27 +63,22 @@ int main(int argc, char **argv)
     LISA_LOGI(LOG_TAG, "Display sample started");
 
     lisa_device_t *gpioa_dev = lisa_device_get("gpioa");
-    lisa_device_t *gpiob_dev = lisa_device_get("gpiob");
+    // lisa_device_t *gpiob_dev = lisa_device_get("gpiob");
 
     lisa_display_config_t display_config = {
-        .bus_type = LISA_DISPLAY_BUS_SPI_4WIRE,
-        .panel_name = "st7789p3",
-        .bus_config = {.spi_4wire =
-                           {
-                               .spi_dev = lisa_device_get("spi1"),
-                               .cs_gpio = gpiob_dev,
-                               .cs_pin = LCD_CS_PIN,
-                               .dc_gpio = gpiob_dev,
-                               .dc_pin = LCD_CD_PIN,
-                               .spi_freq = 50 * 1000 * 1000,
-
-                           }},
+        .bus_type = LISA_DISPLAY_BUS_QSPI,
+        .bus_config = {
+            .qspi = {
+                .qspi_dev = lisa_device_get("qspilcd0"),
+                .qspi_freq = 50 * 1000 * 1000,
+                .cs_gpio = gpioa_dev,
+                .cs_pin = LCD_CS_PIN,
+            },
+        },
         .backlight = {.type = LISA_DISPLAY_BACKLIGHT_TYPE_PWM, .blacklight_polarity = LISA_DISPLAY_BLACKLIGHT_POLARITY_LOW,
                       .config.pwm = {.channel = 0, .dev = lisa_device_get("pwm0"), .freq = 2000}},
         .rst_gpio = gpioa_dev,
         .rst_pin = LCD_RST_PIN,
-        // .te_gpio = gpiob_dev,
-        // .te_pin  = LCD_TE_PIN
     };
 
     lisa_device_t *display_device = lisa_device_get("display");
@@ -142,6 +138,6 @@ int main(int argc, char **argv)
         LOGI("brightness: %d", brightness);
         lisa_display_set_brightness(display_device, brightness);
 
-        lisa_thread_mdelay(1000);
+        lisa_thread_mdelay(100);
     }
 }

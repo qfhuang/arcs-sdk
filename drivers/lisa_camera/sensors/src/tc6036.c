@@ -195,6 +195,30 @@ static pixformat_t get_pixformat(sensor_t *sensor)
     }
 }
 
+static int set_stream(sensor_t *sensor, bool enable)
+{
+    int ret = 0;
+    uint8_t value = enable ? 0xffU : 0x00U;
+
+    ret |= write_reg(sensor->slv_addr, REG_PAGE_SELECT, 0x03);
+    ret |= write_reg(sensor->slv_addr, P3_STREAM_D8, value);
+    ret |= write_reg(sensor->slv_addr, P3_STREAM_D9, value);
+    ret |= write_reg(sensor->slv_addr, REG_PAGE_SELECT, 0x02);
+    CAMERA_DELAY_MS(10);
+
+    return ret;
+}
+
+static int start(sensor_t *sensor)
+{
+    return set_stream(sensor, true);
+}
+
+static int stop(sensor_t *sensor)
+{
+    return set_stream(sensor, false);
+}
+
 static int set_window(sensor_t *sensor, int16_t x, int16_t y, uint16_t w, uint16_t h)
 {
     int ret = 0;
@@ -211,6 +235,8 @@ static int set_window(sensor_t *sensor, int16_t x, int16_t y, uint16_t w, uint16
     reg_82 = ((H8(h_end) & 0x03) << 4) | (H8(h_st) & 0x03);
     reg_85 = ((H8(v_end) & 0x03) << 4) | (H8(v_st) & 0x03);
 
+    ret |= set_stream(sensor, false);
+
     /* Configure crop window via page 2 registers */
     ret |= write_reg(sensor->slv_addr, REG_PAGE_SELECT, 0x02);
     ret |= write_reg(sensor->slv_addr, P2_CROP_80, L8(h_st));   // r_h_st[7:0]
@@ -219,6 +245,10 @@ static int set_window(sensor_t *sensor, int16_t x, int16_t y, uint16_t w, uint16
     ret |= write_reg(sensor->slv_addr, P2_CROP_83, L8(v_st));   // r_v_st[7:0]
     ret |= write_reg(sensor->slv_addr, P2_CROP_84, L8(v_end));  // r_v_end[7:0]
     ret |= write_reg(sensor->slv_addr, P2_CROP_85, reg_85);     // {r_v_end[9:8], r_v_st[9:8]}
+
+    if (ret == 0) {
+        ret = set_stream(sensor, true);
+    }
 
     if (ret == 0) {
         CAMERA_LOGD(TAG"Set window to: (%d,%d) %ux%u", x, y, w, h);
@@ -406,6 +436,8 @@ int tc6036_init(sensor_t *sensor)
 {
     sensor->init_status = init_status;
     sensor->reset = reset;
+    sensor->start = start;
+    sensor->stop = stop;
     sensor->set_pixformat = set_pixformat;
     sensor->set_contrast = set_dummy;
     sensor->set_brightness = set_dummy;

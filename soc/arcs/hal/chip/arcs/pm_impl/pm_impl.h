@@ -15,6 +15,7 @@
 #define _PM_IMPL_H_
 #include "pm.h"
 #include "amp_shared.h"
+#include "PSRAMManager.h"
 
 
 #define PM_GPIO_DBG         1
@@ -36,9 +37,27 @@
 #endif
 
 
-#define PM_UART_IDLE_TIME  1000000
 #define PM_GPIO_IDLE_TIME  1000000
 #define PM_RAM_RETENTION_BIT_MASK  0xFFFF
+#define PM_SNAPSHOT_MAGIC          0x504D534EU
+
+#ifndef PM_SNAPSHOT_LOCK
+#define PM_SNAPSHOT_LOCK()
+#endif
+
+#ifndef PM_SNAPSHOT_UNLOCK
+#define PM_SNAPSHOT_UNLOCK()
+#endif
+
+extern uint32_t __pm_snapshot_psram_start;
+extern uint32_t __pm_snapshot_psram_end;
+extern uint32_t __pm_startup_reserved_start;
+extern uint32_t __pm_startup_reserved_end;
+
+#define PM_SNAPSHOT_PSRAM_BASE     ((uint32_t)&__pm_snapshot_psram_start)
+#define PM_SNAPSHOT_PSRAM_SIZE     ((uint32_t)(&__pm_snapshot_psram_end) - (uint32_t)(&__pm_snapshot_psram_start))
+#define PM_STARTUP_RESERVED_BASE   ((uint32_t)&__pm_startup_reserved_start)
+#define PM_STARTUP_RESERVED_SIZE   ((uint32_t)(&__pm_startup_reserved_end) - (uint32_t)(&__pm_startup_reserved_start))
 
 
 
@@ -135,4 +154,10 @@ int32_t pm_internal_unregister(int32_t type, int32_t id);
 int32_t pm_device_register(int32_t dev_id, pm_handler_ops_t *ops);
 
 int32_t pm_device_unregister(int32_t dev_id);
+
+int32_t pm_snapshot_prepare(void);
+
+int32_t pm_snapshot_add_region(uint32_t dst_addr, uint32_t size, uint32_t flags);
+
+
 #endif  /* _PM_IMPL_H_ */

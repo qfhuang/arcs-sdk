@@ -23,7 +23,14 @@ config LISA_DISPLAY_PANEL_NV3030B
 	help
 		Enable driver for NV3030B display panel (170x320, SPI 4-wire).
 
+config LISA_DISPLAY_PANEL_GH_INTERP
+	bool "GH Interp Panel Driver"
+	help
+		Enable driver for GH Interp display panel (QSPI line refresh).
+endchoice
+
 rsource "Kconfig.axs15231b"
+rsource "Kconfig.gh_interp"
 rsource "Kconfig.st7789p3"
 rsource "Kconfig.st7701s"
 rsource "Kconfig.nv3030b"

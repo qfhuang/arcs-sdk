@@ -1,0 +1,34 @@
+# Copyright (c) 2025, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+menu "GH Interp Display Panel"
+
+if LISA_DISPLAY_PANEL_GH_INTERP
+
+config PANEL_GH_INTERP_WIDTH
+	int "screen width"
+	default 480
+	help
+	The pixel length in the x-axis direction of the display screen.
+
+config PANEL_GH_INTERP_HEIGHT
+	int "screen height"
+	default 272
+	help
+	The pixel length in the y-axis direction of the display screen.
+
+config PANEL_GH_INTERP_X_OFFSET
+	int "display screen x offset"
+	default 0
+	help
+	The pixel offset in the x-axis direction of the display screen.
+
+config PANEL_GH_INTERP_Y_OFFSET
+	int "screen y offset"
+	default 0
+	help
+	The pixel offset in the y-axis direction of the display screen.
+
+endif
+
+endmenu

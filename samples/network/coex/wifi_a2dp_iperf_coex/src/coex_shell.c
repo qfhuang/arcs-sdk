@@ -50,10 +50,13 @@ static void coex_shell_print_wifi_status(Shell *shell)
 static void coex_shell_print_iperf_status(Shell *shell)
 {
     coex_iperf_status_t status;
+    char server_ip[16];
+    int server_port;
     uint64_t tx_bps;
     uint64_t rx_bps;
 
     coex_iperf_get_status(&status);
+    coex_iperf_get_server(server_ip, sizeof(server_ip), &server_port);
     tx_bps = coex_result_tx_throughput_bps(&status.last_result);
     rx_bps = coex_result_rx_throughput_bps(&status.last_result);
 
@@ -62,7 +65,7 @@ static void coex_shell_print_iperf_status(Shell *shell)
     shellPrint(shell, "state: %s\n", coex_iperf_state_str(status.state));
     shellPrint(shell, "current_test_mode: %s\n", coex_mode_str(status.current_mode));
     shellPrint(shell, "pending_test_mode: %s\n", coex_mode_str(status.pending_mode));
-    shellPrint(shell, "server: %s:%d\n", COEX_SERVER_IP, COEX_SERVER_PORT);
+    shellPrint(shell, "server: %s:%d\n", server_ip, server_port);
     shellPrint(shell, "round_seconds: %d\n", COEX_ROUND_SECONDS);
     shellPrint(shell, "send_block_size: %d\n", COEX_SEND_BLOCK_SIZE);
     shellPrint(shell, "round_id: %u\n", status.round_id);
@@ -119,12 +122,22 @@ static int cmd_wifi(int argc, char **argv)
     Shell *shell = shellGetCurrent();
 
     if (argc < 2) {
-        shellPrint(shell, "Usage: wifi <connect|disconnect|status|help>\n");
+        shellPrint(shell, "Usage: wifi <connect [ssid pwd]|disconnect|status|help>\n");
         return -1;
     }
 
     if (strcmp(argv[1], "connect") == 0) {
-        int ret = coex_wifi_connect();
+        int ret;
+
+        if (argc == 2) {
+            ret = coex_wifi_connect();
+        } else if (argc == 4) {
+            ret = coex_wifi_connect_to(argv[2], argv[3]);
+        } else {
+            shellPrint(shell, "Usage: wifi connect [ssid pwd]\n");
+            return -1;
+        }
+
         shellPrint(shell, "wifi connect ret=%d\n", ret);
         return ret;
     }
@@ -140,7 +153,7 @@ static int cmd_wifi(int argc, char **argv)
         return 0;
     }
 
-    shellPrint(shell, "Usage: wifi <connect|disconnect|status|help>\n");
+    shellPrint(shell, "Usage: wifi <connect [ssid pwd]|disconnect|status|help>\n");
     return -1;
 }
 
@@ -151,14 +164,14 @@ static int cmd_iperf(int argc, char **argv)
     int arg_base = 0;
 
     if (argc < 1) {
-        shellPrint(shell, "Usage: iperf <start|stop|status|mode|help>\n");
+        shellPrint(shell, "Usage: iperf <start|stop|status|mode|server|help>\n");
         return -1;
     }
 
     subcmd = argv[0];
     if (strcmp(subcmd, "iperf") == 0) {
         if (argc < 2) {
-            shellPrint(shell, "Usage: iperf <start|stop|status|mode|help>\n");
+            shellPrint(shell, "Usage: iperf <start|stop|status|mode|server|help>\n");
             return -1;
         }
         subcmd = argv[1];
@@ -185,6 +198,42 @@ static int cmd_iperf(int argc, char **argv)
         return 0;
     }
 
+    if (strcmp(subcmd, "server") == 0) {
+        char server_ip[16];
+        int server_port;
+        int server_index = arg_base + 1;
+
+        coex_iperf_get_server(server_ip, sizeof(server_ip), &server_port);
+        if (argc <= server_index) {
+            shellPrint(shell, "current server: %s:%d\n", server_ip, server_port);
+            shellPrint(shell, "set server: iperf server <ip> [port]\n");
+            return 0;
+        }
+
+        if (argc > server_index + 2) {
+            shellPrint(shell, "Usage: iperf server <ip> [port]\n");
+            return -1;
+        }
+
+        if (argc > server_index + 1) {
+            unsigned int parsed_port;
+
+            if (coex_shell_parse_uint(argv[server_index + 1], &parsed_port) != 0 ||
+                parsed_port == 0 || parsed_port > 65535U) {
+                shellPrint(shell, "Invalid port: %s\n", argv[server_index + 1]);
+                return -1;
+            }
+            server_port = (int)parsed_port;
+        }
+
+        int ret = coex_iperf_set_server(argv[server_index], server_port);
+        if (ret == -EBUSY) {
+            shellPrint(shell, "iperf is running, run 'iperf stop' before changing server\n");
+        }
+        shellPrint(shell, "iperf server set ret=%d ip=%s port=%d\n", ret, argv[server_index], server_port);
+        return ret;
+    }
+
     if (strcmp(subcmd, "mode") == 0) {
         coex_mode_t mode;
         int mode_index = arg_base + 1;
@@ -206,7 +255,7 @@ static int cmd_iperf(int argc, char **argv)
         return 0;
     }
 
-    shellPrint(shell, "Usage: iperf <start|stop|status|mode|help>\n");
+    shellPrint(shell, "Usage: iperf <start|stop|status|mode|server|help>\n");
     return -1;
 }
 
