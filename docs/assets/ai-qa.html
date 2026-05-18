@@ -1,0 +1,76 @@
+<!-- AI 问答组件 -->
+<div id="ai-qa-widget" class="ai-qa-embedded">
+  <button id="ai-qa-toggle" class="ai-qa-toggle" type="button" aria-label="打开 AI 助手">
+    <span class="ai-qa-toggle-icon" aria-hidden="true">!</span>
+    <span class="ai-qa-toggle-label">AI 助手</span>
+  </button>
+  <div id="ai-qa-panel" class="ai-qa-panel">
+    <div class="ai-qa-header">
+      <div class="ai-qa-header-content">
+        <div class="ai-qa-header-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M6.75 5.5H17.25C18.4926 5.5 19.5 6.50736 19.5 7.75V14.25C19.5 15.4926 18.4926 16.5 17.25 16.5H11.849L8.27598 19.2392C7.61694 19.7444 6.66667 19.2743 6.66667 18.444V16.5H6.75C5.50736 16.5 4.5 15.4926 4.5 14.25V7.75C4.5 6.50736 5.50736 5.5 6.75 5.5Z" fill="currentColor"/>
+            <path d="M8.5 9.5H15.5M8.5 12.5H13.5" stroke="white" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div class="ai-qa-header-copy">
+          <h3>ARCS SDK AI 助手</h3>
+          <p>边读文档边提问，右侧独立对话</p>
+        </div>
+      </div>
+      <div class="ai-qa-header-actions">
+        <div class="ai-qa-version-switcher">
+          <button
+            id="ai-qa-version-button"
+            class="ai-qa-version-button"
+            type="button"
+            aria-haspopup="true"
+            aria-expanded="false"
+          >
+            <span class="ai-qa-version-button-label" id="ai-qa-version">Assistant: latest</span>
+            <span class="ai-qa-version-button-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="ai-qa-version-menu" class="ai-qa-version-menu hidden">
+            <div class="ai-qa-version-menu-meta">
+              <div class="ai-qa-version-menu-title">检索版本</div>
+              <div class="ai-qa-version-menu-page" id="ai-qa-page-version">当前页面: latest</div>
+            </div>
+            <div id="ai-qa-version-options" class="ai-qa-version-options"></div>
+          </div>
+        </div>
+        <button id="ai-qa-close" class="ai-qa-close" type="button" aria-label="关闭 AI 助手">×</button>
+      </div>
+    </div>
+
+    <div class="ai-qa-messages" id="ai-qa-messages">
+      <div class="ai-qa-welcome">
+        <p>你好，我会结合当前页面与对应版本资料回答问题。</p>
+        <ul>
+          <li>询问模块能力、接口说明和配置步骤</li>
+          <li>在当前页面上下文里继续追问细节</li>
+          <li>根据检索版本切换不同版本文档内容</li>
+        </ul>
+        <p class="ai-qa-welcome-tip">试试问我：“这个驱动的初始化流程是什么？”</p>
+      </div>
+    </div>
+
+    <div class="ai-qa-input-area">
+      <div class="ai-qa-input-wrapper">
+        <textarea
+          id="ai-qa-input"
+          class="ai-qa-input"
+          placeholder="请输入你的问题"
+          rows="1"
+        ></textarea>
+        <button id="ai-qa-send" class="ai-qa-send-btn" aria-label="发送">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M2 21L23 12L2 3V10L17 12L2 14V21Z" fill="currentColor"/>
+          </svg>
+        </button>
+      </div>
+      <div class="ai-qa-footer">
+        <span class="ai-qa-status" id="ai-qa-status"></span>
+      </div>
+    </div>
+  </div>
+</div>
