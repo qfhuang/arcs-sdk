@@ -75,6 +75,7 @@
 }
 
 .ai-qa-toggle:focus-visible,
+.ai-qa-header-minimize:focus-visible,
 .ai-qa-close:focus-visible {
   outline: 2px solid rgba(41, 128, 185, 0.3);
   outline-offset: 2px;
@@ -105,6 +106,19 @@
   background: var(--ai-nav-bg);
   border-left: 1px solid var(--ai-nav-border);
   overflow: hidden;
+}
+
+#ai-qa-widget.is-user-minimized {
+  width: auto;
+  height: auto;
+}
+
+#ai-qa-widget.is-user-minimized .ai-qa-toggle {
+  display: inline-flex;
+}
+
+#ai-qa-widget.is-user-minimized .ai-qa-panel {
+  display: none;
 }
 
 .ai-qa-header {
@@ -138,6 +152,21 @@
   color: #ffffff;
   flex-shrink: 0;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.ai-qa-header-minimize {
+  border: 0;
+  padding: 0;
+  font-family: inherit;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.2s ease;
+}
+
+.ai-qa-header-minimize:hover {
+  background: rgba(255, 255, 255, 0.28);
+  transform: translateY(-1px);
 }
 
 .ai-qa-header-copy {
@@ -184,7 +213,6 @@
 .ai-qa-version-button {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   max-width: 128px;
   border: 1px solid rgba(255, 255, 255, 0.24);
   background: rgba(255, 255, 255, 0.12);
@@ -192,18 +220,7 @@
   border-radius: 999px;
   padding: 5px 10px;
   font-size: 11px;
-  cursor: pointer;
-  transition: background 0.2s ease, border-color 0.2s ease;
-}
-
-.ai-qa-version-button:hover {
-  background: rgba(255, 255, 255, 0.2);
-  border-color: rgba(255, 255, 255, 0.34);
-}
-
-.ai-qa-version-button:focus-visible {
-  outline: 2px solid rgba(255, 255, 255, 0.56);
-  outline-offset: 2px;
+  cursor: default;
 }
 
 .ai-qa-version-button-label {
@@ -211,86 +228,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.ai-qa-version-button-caret {
-  font-size: 10px;
-  opacity: 0.92;
-}
-
-.ai-qa-version-menu {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 30;
-  width: min(230px, calc(100vw - 32px));
-  padding: 12px;
-  border: 1px solid var(--ai-nav-border);
-  background: #ffffff;
-  color: var(--ai-nav-text);
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
-  border-radius: 14px;
-}
-
-.ai-qa-version-menu.hidden {
-  display: none;
-}
-
-.ai-qa-version-menu-meta {
-  padding-bottom: 10px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid #e6ebef;
-}
-
-.ai-qa-version-menu-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ai-nav-strong);
-}
-
-.ai-qa-version-menu-page {
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--ai-nav-muted);
-}
-
-.ai-qa-version-options {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.ai-qa-version-option {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--ai-nav-text);
-  padding: 8px 10px;
-  text-align: left;
-  font-size: 13px;
-  cursor: pointer;
-  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
-  border-radius: 10px;
-}
-
-.ai-qa-version-option:hover {
-  background: var(--ai-nav-hover);
-}
-
-.ai-qa-version-option.selected {
-  background: rgba(41, 128, 185, 0.08);
-  border-color: rgba(41, 128, 185, 0.22);
-  color: var(--ai-nav-accent);
-}
-
-.ai-qa-version-option-check {
-  font-size: 12px;
-  color: inherit;
-  opacity: 0.88;
 }
 
 .ai-qa-messages {
@@ -824,13 +761,13 @@
 }
 
 @media (min-width: 860px) {
-  .wy-nav-content {
+  body.docs-ai-rail-expanded .wy-nav-content {
     max-width: none;
     padding-right: calc(var(--ai-rail-width) + var(--ai-rail-gap));
     box-sizing: border-box;
   }
 
-  .docs-ai-shell.docs-ai-shell-with-rail .docs-ai-rail {
+  body.docs-ai-rail-expanded .docs-ai-shell.docs-ai-shell-with-rail .docs-ai-rail {
     position: fixed;
     top: var(--ai-rail-top);
     right: 0;
@@ -846,8 +783,21 @@
     min-height: 0;
   }
 
-  .feedback-button {
+  body.docs-ai-rail-expanded .feedback-button {
     right: calc(var(--ai-rail-width) + 24px);
+  }
+
+  body.docs-ai-assistant-minimized .docs-ai-shell.docs-ai-shell-with-rail .docs-ai-rail {
+    position: fixed;
+    right: var(--ai-popup-gap);
+    bottom: var(--ai-popup-gap);
+    top: auto;
+    width: auto;
+    height: auto;
+    margin-top: 0;
+    z-index: 220;
+    border-left: 0;
+    background: transparent;
   }
 }
 

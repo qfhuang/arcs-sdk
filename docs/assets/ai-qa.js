@@ -29,6 +29,10 @@ function toggleAssistantVisibility(visible) {
   if (rail) {
     rail.hidden = !visible;
   }
+  document.body.classList.toggle('docs-ai-rail-expanded', visible);
+  if (!visible) {
+    document.body.classList.remove('docs-ai-assistant-minimized');
+  }
 }
 
 function deriveAssistantWidgetTemplateUrl(config = {}) {
@@ -107,14 +111,11 @@ class AIDocumentAssistant {
   constructor(config) {
     this.apiEndpoint = config.apiEndpoint || 'http://127.0.0.1:8001/api/v1/ask';
     this.streamEndpoint = config.streamEndpoint || this.deriveStreamEndpoint(this.apiEndpoint);
-    this.versionsEndpoint = config.versionsEndpoint || this.deriveVersionsEndpoint(this.apiEndpoint);
     this.rateEndpoint = config.rateEndpoint || this.apiEndpoint.replace('/ask', '/rate');
     this.maxPersistedMessages = config.maxPersistedMessages || 30;
     this.maxRenderedSources = config.maxRenderedSources || 4;
     this.pageVersion = this.detectPageVersion();
-    this.assistantVersions = this.buildFallbackVersions(config.version);
-    this.activeVersionStorageKey = `arcs-ai-assistant-active-version:${window.location.origin}`;
-    this.assistantVersion = this.resolveInitialAssistantVersion(config.version);
+    this.assistantVersion = this.resolveDefaultAssistantVersion(config.version);
     this.sessionStorageKey = '';
     this.historyStorageKey = '';
     this.sessionId = '';
@@ -125,13 +126,13 @@ class AIDocumentAssistant {
     this.collapseMediaQuery = window.matchMedia('(max-width: 1279px)');
     this.isCollapsedMode = false;
     this.isCollapsedOpen = false;
+    this.isUserMinimized = false;
     this.streamPendingBuffers = new Map();
     this.streamFlushHandles = new Map();
 
     this.setVersionScopedState(this.assistantVersion);
     this.initUI();
     this.bindEvents();
-    this.loadRuntimeVersions();
   }
 
   createMarkdownRenderer() {
@@ -159,30 +160,6 @@ class AIDocumentAssistant {
     return version;
   }
 
-  buildFallbackVersions(configVersion) {
-    const candidates = [configVersion, this.pageVersion, 'latest'];
-
-    const deduped = [];
-    const seen = new Set();
-    candidates.forEach(version => {
-      const normalized = String(version || '').trim();
-      if (!normalized || seen.has(normalized)) {
-        return;
-      }
-      seen.add(normalized);
-      deduped.push(normalized);
-    });
-    return deduped.length ? deduped : ['latest'];
-  }
-
-  deriveVersionsEndpoint(apiEndpoint) {
-    const normalized = String(apiEndpoint || '').trim();
-    if (!normalized) {
-      return '';
-    }
-    return normalized.replace(/\/ask(?=$|[?#])/, '/versions');
-  }
-
   deriveStreamEndpoint(apiEndpoint) {
     const normalized = String(apiEndpoint || '').trim();
     if (!normalized) {
@@ -191,98 +168,8 @@ class AIDocumentAssistant {
     return normalized.replace(/\/ask(?=$|[?#])/, '/ask/stream');
   }
 
-  resolveInitialAssistantVersion(configVersion) {
-    const storedVersion = this.loadActiveAssistantVersion();
-    if (storedVersion && this.assistantVersions.includes(storedVersion)) {
-      return storedVersion;
-    }
-
-    const preferredVersion = String(configVersion || '').trim() || this.pageVersion || 'latest';
-    if (this.assistantVersions.includes(preferredVersion)) {
-      return preferredVersion;
-    }
-
-    return this.assistantVersions[0];
-  }
-
-  loadActiveAssistantVersion() {
-    try {
-      return window.sessionStorage.getItem(this.activeVersionStorageKey) || '';
-    } catch (error) {
-      console.warn('读取 AI 助手版本失败:', error);
-      return '';
-    }
-  }
-
-  saveActiveAssistantVersion(version) {
-    try {
-      window.sessionStorage.setItem(this.activeVersionStorageKey, version);
-    } catch (error) {
-      console.warn('保存 AI 助手版本失败:', error);
-    }
-  }
-
-  extractRuntimeVersions(payload) {
-    if (!payload || !Array.isArray(payload.versions)) {
-      return [];
-    }
-
-    return payload.versions
-      .map(version => String(version || '').trim())
-      .filter(Boolean);
-  }
-
-  async loadRuntimeVersions() {
-    if (!this.versionsEndpoint) {
-      return;
-    }
-
-    try {
-      const response = await fetch(this.versionsEndpoint, {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-        },
-      });
-      if (!response.ok) {
-        throw new Error(`获取版本列表失败: ${response.status}`);
-      }
-
-      const data = await response.json();
-      const runtimeVersions = this.extractRuntimeVersions(data);
-      if (runtimeVersions.length) {
-        this.applyRuntimeVersions(runtimeVersions);
-      }
-    } catch (error) {
-      console.warn('读取运行时版本列表失败，继续使用前端默认列表:', error);
-    }
-  }
-
-  applyRuntimeVersions(runtimeVersions) {
-    const normalizedVersions = runtimeVersions
-      .map(version => String(version || '').trim())
-      .filter(Boolean)
-      .concat(this.buildFallbackVersions(this.pageVersion))
-      .filter((version, index, all) => version && all.indexOf(version) === index);
-    if (!normalizedVersions.length) {
-      return;
-    }
-
-    const previousVersion = this.assistantVersion;
-    this.assistantVersions = normalizedVersions;
-
-    if (this.assistantVersions.includes(previousVersion)) {
-      this.renderVersionOptions();
-      return;
-    }
-
-    const nextVersion = this.assistantVersions.includes(this.pageVersion)
-      ? this.pageVersion
-      : this.assistantVersions[0];
-    this.setVersionScopedState(nextVersion);
-    this.updateHeaderVersionUI();
-    this.renderVersionOptions();
-    this.restoreMessages();
+  resolveDefaultAssistantVersion(configVersion) {
+    return String(configVersion || '').trim() || this.pageVersion || 'latest';
   }
 
   getSessionStorageKey() {
@@ -295,7 +182,6 @@ class AIDocumentAssistant {
 
   setVersionScopedState(version) {
     this.assistantVersion = version;
-    this.saveActiveAssistantVersion(version);
     this.sessionStorageKey = this.getSessionStorageKey();
     this.historyStorageKey = this.getHistoryStorageKey();
     this.sessionId = this.loadSessionId();
@@ -410,7 +296,6 @@ class AIDocumentAssistant {
     }
 
     this.updateHeaderVersionUI();
-    this.renderVersionOptions();
     this.restoreMessages();
     this.syncResponsiveMode();
   }
@@ -418,8 +303,8 @@ class AIDocumentAssistant {
   bindEvents() {
     const sendBtn = document.getElementById('ai-qa-send');
     const input = document.getElementById('ai-qa-input');
-    const versionButton = document.getElementById('ai-qa-version-button');
     const toggleButton = document.getElementById('ai-qa-toggle');
+    const minimizeButton = document.getElementById('ai-qa-minimize');
     const closeButton = document.getElementById('ai-qa-close');
 
     if (sendBtn) {
@@ -440,17 +325,18 @@ class AIDocumentAssistant {
       });
     }
 
-    if (versionButton) {
-      versionButton.addEventListener('click', event => {
-        event.stopPropagation();
-        this.toggleVersionMenu();
-      });
-    }
 
     if (toggleButton) {
       toggleButton.addEventListener('click', event => {
         event.preventDefault();
-        this.toggleCollapsedPanel();
+        this.handleToggleButtonClick();
+      });
+    }
+
+    if (minimizeButton) {
+      minimizeButton.addEventListener('click', event => {
+        event.preventDefault();
+        this.minimizeAssistantPanel();
       });
     }
 
@@ -462,11 +348,6 @@ class AIDocumentAssistant {
     }
 
     document.addEventListener('click', event => {
-      const switcher = document.querySelector('.ai-qa-version-switcher');
-      if (switcher && !switcher.contains(event.target)) {
-        this.closeVersionMenu();
-      }
-
       if (this.isCollapsedMode && this.isCollapsedOpen) {
         const widget = this.getWidget();
         if (widget && !widget.contains(event.target)) {
@@ -477,7 +358,6 @@ class AIDocumentAssistant {
 
     document.addEventListener('keydown', event => {
       if (event.key === 'Escape' && this.isCollapsedMode && this.isCollapsedOpen) {
-        this.closeVersionMenu();
         this.closeCollapsedPanel();
       }
     });
@@ -496,22 +376,27 @@ class AIDocumentAssistant {
   updateCollapsedUI() {
     const widget = this.getWidget();
     const toggleButton = document.getElementById('ai-qa-toggle');
+    const minimizeButton = document.getElementById('ai-qa-minimize');
     const closeButton = document.getElementById('ai-qa-close');
 
     if (!widget || !toggleButton) {
       return;
     }
 
+    const isPanelOpen = !this.isUserMinimized && (!this.isCollapsedMode || this.isCollapsedOpen);
+
     widget.classList.toggle('is-collapsed-mode', this.isCollapsedMode);
-    widget.classList.toggle('is-open', !this.isCollapsedMode || this.isCollapsedOpen);
+    widget.classList.toggle('is-user-minimized', this.isUserMinimized);
+    widget.classList.toggle('is-open', isPanelOpen);
+    document.body.classList.toggle('docs-ai-rail-expanded', isPanelOpen && !this.isCollapsedMode);
+    document.body.classList.toggle('docs-ai-assistant-minimized', this.isUserMinimized);
 
-    toggleButton.setAttribute('aria-expanded', String(!this.isCollapsedMode || this.isCollapsedOpen));
-    toggleButton.setAttribute('aria-hidden', String(!this.isCollapsedMode));
+    toggleButton.setAttribute('aria-expanded', String(isPanelOpen));
+    toggleButton.setAttribute('aria-hidden', String(!this.isCollapsedMode && !this.isUserMinimized));
+    toggleButton.title = isPanelOpen ? '关闭 AI 助手' : '打开 AI 助手';
 
-    if (this.isCollapsedMode && this.isCollapsedOpen) {
-      toggleButton.title = '关闭 AI 助手';
-    } else {
-      toggleButton.title = '打开 AI 助手';
+    if (minimizeButton) {
+      minimizeButton.setAttribute('aria-expanded', String(isPanelOpen));
     }
 
     if (closeButton) {
@@ -524,15 +409,21 @@ class AIDocumentAssistant {
 
     if (this.isCollapsedMode !== shouldCollapse) {
       this.isCollapsedMode = shouldCollapse;
-      this.isCollapsedOpen = shouldCollapse ? false : true;
-      if (shouldCollapse) {
-        this.closeVersionMenu();
+      if (!this.isUserMinimized) {
+        this.isCollapsedOpen = shouldCollapse ? false : true;
       }
-    } else if (!shouldCollapse) {
+    } else if (!shouldCollapse && !this.isUserMinimized) {
       this.isCollapsedOpen = true;
     }
 
     this.updateCollapsedUI();
+  }
+
+  focusInputSoon() {
+    const input = document.getElementById('ai-qa-input');
+    if (input) {
+      window.setTimeout(() => input.focus(), 30);
+    }
   }
 
   openCollapsedPanel() {
@@ -540,13 +431,10 @@ class AIDocumentAssistant {
       return;
     }
 
+    this.isUserMinimized = false;
     this.isCollapsedOpen = true;
     this.updateCollapsedUI();
-
-    const input = document.getElementById('ai-qa-input');
-    if (input) {
-      window.setTimeout(() => input.focus(), 30);
-    }
+    this.focusInputSoon();
   }
 
   closeCollapsedPanel() {
@@ -555,8 +443,29 @@ class AIDocumentAssistant {
     }
 
     this.isCollapsedOpen = false;
-    this.closeVersionMenu();
     this.updateCollapsedUI();
+  }
+
+  minimizeAssistantPanel() {
+    this.isUserMinimized = true;
+    this.isCollapsedOpen = false;
+    this.updateCollapsedUI();
+  }
+
+  restoreAssistantPanel() {
+    this.isUserMinimized = false;
+    this.isCollapsedOpen = true;
+    this.updateCollapsedUI();
+    this.focusInputSoon();
+  }
+
+  handleToggleButtonClick() {
+    if (this.isUserMinimized) {
+      this.restoreAssistantPanel();
+      return;
+    }
+
+    this.toggleCollapsedPanel();
   }
 
   toggleCollapsedPanel() {
@@ -577,100 +486,6 @@ class AIDocumentAssistant {
     if (versionEl) {
       versionEl.textContent = `Assistant: ${this.assistantVersion}`;
     }
-
-    const pageVersionEl = document.getElementById('ai-qa-page-version');
-    if (pageVersionEl) {
-      pageVersionEl.textContent = `文档版本: ${this.pageVersion}`;
-    }
-  }
-
-  renderVersionOptions() {
-    const optionsEl = document.getElementById('ai-qa-version-options');
-    if (!optionsEl) {
-      return;
-    }
-
-    optionsEl.innerHTML = '';
-    this.assistantVersions.forEach(version => {
-      const option = document.createElement('button');
-      option.type = 'button';
-      option.className = 'ai-qa-version-option';
-      option.dataset.version = version;
-      if (version === this.assistantVersion) {
-        option.classList.add('selected');
-      }
-
-      const label = document.createElement('span');
-      label.textContent = version;
-      option.appendChild(label);
-
-      const check = document.createElement('span');
-      check.className = 'ai-qa-version-option-check';
-      check.textContent = version === this.assistantVersion ? '当前' : '';
-      option.appendChild(check);
-
-      option.addEventListener('click', () => {
-        this.switchAssistantVersion(version);
-      });
-
-      optionsEl.appendChild(option);
-    });
-  }
-
-  openVersionMenu() {
-    const menu = document.getElementById('ai-qa-version-menu');
-    const button = document.getElementById('ai-qa-version-button');
-    if (!menu || !button) {
-      return;
-    }
-
-    menu.classList.remove('hidden');
-    button.setAttribute('aria-expanded', 'true');
-  }
-
-  closeVersionMenu() {
-    const menu = document.getElementById('ai-qa-version-menu');
-    const button = document.getElementById('ai-qa-version-button');
-    if (!menu || !button) {
-      return;
-    }
-
-    menu.classList.add('hidden');
-    button.setAttribute('aria-expanded', 'false');
-  }
-
-  toggleVersionMenu() {
-    const menu = document.getElementById('ai-qa-version-menu');
-    if (!menu) {
-      return;
-    }
-
-    if (menu.classList.contains('hidden')) {
-      this.openVersionMenu();
-      return;
-    }
-
-    this.closeVersionMenu();
-  }
-
-  switchAssistantVersion(version) {
-    if (!version || version === this.assistantVersion) {
-      this.closeVersionMenu();
-      return;
-    }
-
-    this.setVersionScopedState(version);
-    this.updateHeaderVersionUI();
-    this.renderVersionOptions();
-    this.restoreMessages();
-    this.updateStatus(`已切换到 ${version}`);
-    this.closeVersionMenu();
-
-    window.setTimeout(() => {
-      if (document.getElementById('ai-qa-status')?.textContent === `已切换到 ${version}` && !this.isLoading) {
-        this.updateStatus('');
-      }
-    }, 1600);
   }
 
   async handleSend() {
