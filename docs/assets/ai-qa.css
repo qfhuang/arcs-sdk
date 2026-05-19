@@ -385,6 +385,7 @@
 .ai-qa-message-content ul,
 .ai-qa-message-content ol,
 .ai-qa-message-content pre,
+.ai-qa-message-content .ai-qa-code-block,
 .ai-qa-message-content blockquote,
 .ai-qa-message-content table,
 .ai-qa-message-content hr {
@@ -499,6 +500,64 @@
   white-space: pre;
   font-size: 0.88em;
   line-height: 1.6;
+}
+
+.ai-qa-code-block {
+  position: relative;
+}
+
+.ai-qa-code-block pre {
+  margin: 0;
+  padding-top: 36px;
+}
+
+.ai-qa-code-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #66717d;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease;
+}
+
+.ai-qa-code-copy:hover,
+.ai-qa-code-copy:focus-visible {
+  background: #ffffff;
+  border-color: #aab8c4;
+  color: var(--ai-nav-strong);
+  outline: none;
+}
+
+.ai-qa-code-copy.is-copied {
+  background: #e6f4ee;
+  border-color: #99d1b5;
+  color: #25704b;
+}
+
+.ai-qa-code-copy.is-error {
+  background: #faecea;
+  border-color: #e2aaa5;
+  color: #a34038;
+}
+
+.ai-qa-code-copy svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
 }
 
 .ai-qa-message-content blockquote {
@@ -674,71 +733,102 @@
   line-height: 1.4;
 }
 
-.ai-qa-rating {
+.ai-qa-action-bar {
   display: flex;
-  flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-}
-
-.ai-qa-rating-label {
-  font-size: 12px;
-  color: var(--ai-nav-muted);
-  font-weight: 700;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.ai-qa-rating-group {
-  display: flex;
   gap: 8px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+}
+
+.ai-qa-action-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-qa-action-group-feedback {
   margin-left: auto;
 }
 
-.ai-qa-rating-btn {
-  min-width: 46px;
-  padding: 7px 12px;
-  border: 1px solid #d6dde4;
-  background: #ffffff;
-  color: var(--ai-nav-text);
+.ai-qa-action-status {
+  margin-left: auto;
+  color: var(--ai-nav-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.ai-qa-action-status:empty {
+  display: none;
+}
+
+.ai-qa-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  max-width: 100%;
+  border: 1px solid #d8dee5;
+  border-radius: 4px;
+  background: #f2f4f6;
+  color: #7a8490;
   cursor: pointer;
   font-size: 12px;
   font-weight: 700;
-  letter-spacing: 0.02em;
-  border-radius: 999px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+  letter-spacing: 0;
+  line-height: 1.2;
+  padding: 5px 8px;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease;
 }
 
-.ai-qa-rating-btn:hover:not(:disabled) {
-  background: var(--ai-nav-hover);
-  border-color: #aab8c4;
+.ai-qa-action-btn:hover:not(:disabled) {
+  background: #e7ebef;
+  border-color: #c7d0d8;
   color: var(--ai-nav-strong);
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+.ai-qa-action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+
+.ai-qa-action-icon svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.ai-qa-action-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ai-qa-rating-good.selected {
-  background: #2f855a;
-  color: #ffffff;
-  border-color: #2f855a;
-}
-
-.ai-qa-rating-medium.selected {
-  background: #b7791f;
-  color: #ffffff;
-  border-color: #b7791f;
+  background: #e6f4ee;
+  color: #25704b;
+  border-color: #99d1b5;
 }
 
 .ai-qa-rating-poor.selected {
-  background: #c0564d;
-  color: #ffffff;
-  border-color: #c0564d;
+  background: #faecea;
+  color: #a34038;
+  border-color: #e2aaa5;
 }
 
-.ai-qa-rating-btn:disabled {
-  opacity: 0.65;
+.ai-qa-action-btn:disabled {
+  opacity: 0.72;
   cursor: default;
 }
 
@@ -890,16 +980,213 @@
     font-size: 12px;
   }
 
-  .ai-qa-rating {
-    gap: 10px;
+  .ai-qa-action-bar {
+    align-items: flex-start;
+    gap: 8px;
   }
 
-  .ai-qa-rating-group {
+  .ai-qa-action-group {
     gap: 6px;
   }
 
-  .ai-qa-rating-btn {
-    min-width: 42px;
-    padding: 7px 10px;
+  .ai-qa-action-group-feedback {
+    margin-left: 0;
+  }
+
+  .ai-qa-action-status {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .ai-qa-action-btn {
+    min-height: 28px;
+    padding: 5px 7px;
   }
 }
+
+/* 右侧圆角方形快捷入口：AI 助手在上，提交反馈在下 */
+body.docs-ai-floating-actions {
+  --ai-quick-size: 64px;
+  --ai-quick-gap: 8px;
+  --ai-quick-right: 18px;
+  --ai-quick-bottom: 24px;
+  --ai-quick-radius: 8px;
+  --ai-quick-shadow: 0 10px 24px rgba(15, 23, 42, 0.2);
+}
+
+body.docs-ai-floating-actions .feedback-button,
+body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-toggle,
+body.docs-ai-floating-actions #ai-qa-widget.is-user-minimized .ai-qa-toggle {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: var(--ai-quick-size);
+  height: var(--ai-quick-size);
+  min-width: var(--ai-quick-size);
+  min-height: var(--ai-quick-size);
+  padding: 7px 4px;
+  border: 0;
+  border-radius: var(--ai-quick-radius);
+  background: var(--ai-nav-accent);
+  color: #ffffff;
+  box-shadow: var(--ai-quick-shadow);
+  font-family: "Lato", "proxima-nova", "Helvetica Neue", Arial, sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.15;
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+  transform: none;
+  transition: background-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+body.docs-ai-floating-actions .feedback-button {
+  right: var(--ai-quick-right);
+  bottom: var(--ai-quick-bottom);
+  z-index: 1000;
+}
+
+body.docs-ai-floating-actions .feedback-button::before {
+  content: "✎";
+  display: block;
+  height: 28px;
+  color: currentColor;
+  font-size: 27px;
+  font-weight: 700;
+  line-height: 27px;
+}
+
+body.docs-ai-floating-actions .docs-ai-shell.docs-ai-shell-with-rail .docs-ai-rail {
+  z-index: 1001;
+}
+
+body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-toggle,
+body.docs-ai-floating-actions #ai-qa-widget.is-user-minimized .ai-qa-toggle {
+  gap: 4px;
+}
+
+body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-toggle-icon,
+body.docs-ai-floating-actions #ai-qa-widget.is-user-minimized .ai-qa-toggle-icon {
+  width: 30px;
+  height: 28px;
+  border-radius: 0;
+  background: transparent;
+  color: currentColor;
+  line-height: 1;
+}
+
+body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-toggle-icon svg,
+body.docs-ai-floating-actions #ai-qa-widget.is-user-minimized .ai-qa-toggle-icon svg {
+  display: block;
+  width: 30px;
+  height: 28px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+}
+
+body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-toggle-label,
+body.docs-ai-floating-actions #ai-qa-widget.is-user-minimized .ai-qa-toggle-label {
+  color: currentColor;
+  font-size: 12px;
+  line-height: 1.15;
+}
+
+body.docs-ai-floating-actions .feedback-button:hover,
+body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-toggle:hover,
+body.docs-ai-floating-actions #ai-qa-widget.is-user-minimized .ai-qa-toggle:hover {
+  background: var(--ai-nav-accent-hover);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.24);
+  transform: translateY(-1px);
+}
+
+body.docs-ai-floating-actions .feedback-button:focus-visible,
+body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-toggle:focus-visible,
+body.docs-ai-floating-actions #ai-qa-widget.is-user-minimized .ai-qa-toggle:focus-visible {
+  outline: 2px solid rgba(41, 128, 185, 0.35);
+  outline-offset: 3px;
+}
+
+@media (min-width: 860px) {
+  body.docs-ai-rail-expanded.docs-ai-floating-actions .feedback-button {
+    right: calc(var(--ai-rail-width) + 24px);
+    bottom: var(--ai-quick-bottom);
+  }
+
+  body.docs-ai-assistant-minimized.docs-ai-floating-actions .docs-ai-shell.docs-ai-shell-with-rail .docs-ai-rail {
+    position: fixed;
+    right: var(--ai-quick-right);
+    bottom: calc(var(--ai-quick-bottom) + var(--ai-quick-size) + var(--ai-quick-gap));
+    top: auto;
+    width: var(--ai-quick-size);
+    height: var(--ai-quick-size);
+    margin-top: 0;
+    border-left: 0;
+    background: transparent;
+  }
+}
+
+@media (max-width: 1279px) {
+  body.docs-ai-floating-actions .docs-ai-shell.docs-ai-shell-with-rail .docs-ai-rail {
+    right: var(--ai-quick-right);
+    bottom: calc(var(--ai-quick-bottom) + var(--ai-quick-size) + var(--ai-quick-gap));
+    width: var(--ai-quick-size);
+    height: var(--ai-quick-size);
+  }
+
+  body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-panel {
+    bottom: calc(var(--ai-quick-bottom) + 150px);
+    height: min(640px, calc(100vh - var(--ai-quick-bottom) - 174px));
+  }
+}
+
+@media (max-width: 859px) {
+  body.docs-ai-floating-actions {
+    --ai-quick-size: 58px;
+    --ai-quick-gap: 7px;
+    --ai-quick-right: 14px;
+    --ai-quick-bottom: 14px;
+    --ai-quick-radius: 8px;
+  }
+
+  body.docs-ai-floating-actions .feedback-button,
+  body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-toggle,
+  body.docs-ai-floating-actions #ai-qa-widget.is-user-minimized .ai-qa-toggle {
+    gap: 4px;
+    padding: 6px 3px;
+    font-size: 11px;
+  }
+
+  body.docs-ai-floating-actions .feedback-button::before {
+    height: 25px;
+    font-size: 24px;
+    line-height: 24px;
+  }
+
+  body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-toggle-icon,
+  body.docs-ai-floating-actions #ai-qa-widget.is-user-minimized .ai-qa-toggle-icon,
+  body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-toggle-icon svg,
+  body.docs-ai-floating-actions #ai-qa-widget.is-user-minimized .ai-qa-toggle-icon svg {
+    width: 27px;
+    height: 25px;
+  }
+
+  body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-toggle-label,
+  body.docs-ai-floating-actions #ai-qa-widget.is-user-minimized .ai-qa-toggle-label {
+    font-size: 11px;
+  }
+
+  body.docs-ai-floating-actions #ai-qa-widget.is-collapsed-mode .ai-qa-panel {
+    right: 14px;
+    bottom: calc(var(--ai-quick-bottom) + 136px);
+    height: calc(100vh - var(--ai-quick-bottom) - 156px);
+  }
+}
+

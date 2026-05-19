@@ -390,6 +390,7 @@ class AIDocumentAssistant {
     widget.classList.toggle('is-open', isPanelOpen);
     document.body.classList.toggle('docs-ai-rail-expanded', isPanelOpen && !this.isCollapsedMode);
     document.body.classList.toggle('docs-ai-assistant-minimized', this.isUserMinimized);
+    document.body.classList.add('docs-ai-floating-actions');
 
     toggleButton.setAttribute('aria-expanded', String(isPanelOpen));
     toggleButton.setAttribute('aria-hidden', String(!this.isCollapsedMode && !this.isUserMinimized));
@@ -830,13 +831,19 @@ class AIDocumentAssistant {
     };
 
     if (role === 'assistant') {
+      const downgradedMessages = [];
       this.messages = this.messages.map(existingMessage => {
-        if (existingMessage.role !== 'assistant') {
+        if (existingMessage.role !== 'assistant' || !existingMessage.showRating) {
           return existingMessage;
         }
-        return { ...existingMessage, showRating: false };
+
+        const downgradedMessage = { ...existingMessage, showRating: false };
+        if (!downgradedMessage.isStreaming && downgradedMessage.content.trim()) {
+          downgradedMessages.push(downgradedMessage);
+        }
+        return downgradedMessage;
       });
-      this.clearRenderedRatings();
+      downgradedMessages.forEach(downgradedMessage => this.renderMessage(downgradedMessage));
       message.showRating = Boolean(options.showRating);
     }
 
@@ -948,7 +955,7 @@ class AIDocumentAssistant {
       return;
     }
 
-    const oldRatings = messagesEl.querySelectorAll('.ai-qa-rating');
+    const oldRatings = messagesEl.querySelectorAll('.ai-qa-action-bar');
     oldRatings.forEach(el => el.remove());
   }
 
@@ -963,6 +970,7 @@ class AIDocumentAssistant {
     }
     if (message.content.trim()) {
       contentDiv.innerHTML = this.formatMarkdown(message.content);
+      this.enhanceCodeBlocks(contentDiv);
     } else {
       contentDiv.innerHTML = '<p class="ai-qa-stream-placeholder">正在整理回答...</p>';
     }
@@ -985,9 +993,9 @@ class AIDocumentAssistant {
       stackDiv.appendChild(sourcesSection);
     }
 
-    if (message.showRating) {
-      const ratingDiv = this.createRatingButtons(message.id, message.rating);
-      stackDiv.appendChild(ratingDiv);
+    if (!message.isStreaming && message.content.trim()) {
+      const actionBar = this.createAnswerActions(message.id, message.rating, message.showRating ? 'full' : 'copy-only');
+      stackDiv.appendChild(actionBar);
     }
 
     return stackDiv;
@@ -1153,50 +1161,241 @@ class AIDocumentAssistant {
       .replace(/\n/g, '<br>');
   }
 
-  createRatingButtons(messageId, selectedRating = null) {
-    const ratingDiv = document.createElement('div');
-    ratingDiv.className = 'ai-qa-rating';
-    ratingDiv.dataset.messageId = messageId;
+  createActionIcon(name) {
+    const icons = {
+      newChat: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5H7.75A2.75 2.75 0 0 0 5 7.75v8.5A2.75 2.75 0 0 0 7.75 19h8.5A2.75 2.75 0 0 0 19 16.25V12"/><path d="M16.5 4.5h3v3"/><path d="m11.5 12.5 7.25-7.25"/></svg>',
+      copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="10" height="12" rx="2"/><path d="M6 16H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"/></svg>',
+      good: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10v10"/><path d="M15 6.5 14 10h4.75a2 2 0 0 1 1.95 2.45l-1.4 6A2 2 0 0 1 17.35 20H7"/><path d="M7 10H4.75A1.75 1.75 0 0 0 3 11.75v6.5A1.75 1.75 0 0 0 4.75 20H7"/><path d="M14 10V5.75A1.75 1.75 0 0 0 12.25 4h-.1a1 1 0 0 0-.9.55L8 11"/></svg>',
+      bad: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14V4"/><path d="m15 17.5-1-3.5h4.75a2 2 0 0 0 1.95-2.45l-1.4-6A2 2 0 0 0 17.35 4H7"/><path d="M7 14H4.75A1.75 1.75 0 0 1 3 12.25v-6.5A1.75 1.75 0 0 1 4.75 4H7"/><path d="M14 14v4.25A1.75 1.75 0 0 1 12.25 20h-.1a1 1 0 0 1-.9-.55L8 13"/></svg>',
+    };
 
-    const label = document.createElement('span');
-    label.className = 'ai-qa-rating-label';
-    label.textContent = '回答有帮助吗？';
-    ratingDiv.appendChild(label);
+    const icon = document.createElement('span');
+    icon.className = 'ai-qa-action-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = icons[name] || '';
+    return icon;
+  }
 
-    const btnGroup = document.createElement('div');
-    btnGroup.className = 'ai-qa-rating-group';
+  createActionButton({ label, icon, className }) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `ai-qa-action-btn ${className}`;
+    button.dataset.defaultLabel = label;
+    button.appendChild(this.createActionIcon(icon));
 
-    const ratings = [
-      { value: 'good', text: '优' },
-      { value: 'medium', text: '中' },
-      { value: 'poor', text: '差' },
-    ];
+    const labelEl = document.createElement('span');
+    labelEl.className = 'ai-qa-action-label';
+    labelEl.textContent = label;
+    button.appendChild(labelEl);
+    return button;
+  }
 
-    ratings.forEach(({ value, text }) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `ai-qa-rating-btn ai-qa-rating-${value}`;
-      btn.textContent = text;
-      btn.dataset.rating = value;
-      if (selectedRating === value) {
-        btn.classList.add('selected');
-      }
-      btn.addEventListener('click', event => {
+  setActionButtonLabel(button, label) {
+    const labelEl = button ? button.querySelector('.ai-qa-action-label') : null;
+    if (labelEl) {
+      labelEl.textContent = label;
+    }
+  }
+
+  resetActionButtonLabelSoon(button, delay = 1600) {
+    if (!button) {
+      return;
+    }
+    const defaultLabel = button.dataset.defaultLabel || '';
+    window.setTimeout(() => this.setActionButtonLabel(button, defaultLabel), delay);
+  }
+
+  createAnswerActions(messageId, selectedRating = null, mode = 'full') {
+    const actionBar = document.createElement('div');
+    actionBar.className = mode === 'copy-only' ? 'ai-qa-action-bar is-copy-only' : 'ai-qa-action-bar';
+    actionBar.dataset.messageId = messageId;
+
+    const leftGroup = document.createElement('div');
+    leftGroup.className = 'ai-qa-action-group ai-qa-action-group-primary';
+
+    if (mode === 'full') {
+      const newChatButton = this.createActionButton({
+        label: '新建会话',
+        icon: 'newChat',
+        className: 'ai-qa-action-new-chat',
+      });
+      newChatButton.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
-        this.submitRating(value, ratingDiv);
+        this.startNewChat();
       });
-      btnGroup.appendChild(btn);
-    });
-
-    if (selectedRating) {
-      const buttons = btnGroup.querySelectorAll('.ai-qa-rating-btn');
-      buttons.forEach(btn => { btn.disabled = true; });
-      label.textContent = '感谢反馈！';
+      leftGroup.appendChild(newChatButton);
     }
 
-    ratingDiv.appendChild(btnGroup);
-    return ratingDiv;
+    const copyButton = this.createActionButton({
+      label: '复制',
+      icon: 'copy',
+      className: 'ai-qa-action-copy',
+    });
+    copyButton.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.copyAssistantAnswer(messageId, copyButton);
+    });
+    leftGroup.appendChild(copyButton);
+    actionBar.appendChild(leftGroup);
+
+    if (mode === 'copy-only') {
+      return actionBar;
+    }
+
+    const rightGroup = document.createElement('div');
+    rightGroup.className = 'ai-qa-action-group ai-qa-action-group-feedback';
+
+    const feedbackActions = [
+      { value: 'good', label: '优', icon: 'good', className: 'ai-qa-rating-good' },
+      { value: 'poor', label: '差', icon: 'bad', className: 'ai-qa-rating-poor' },
+    ];
+
+    feedbackActions.forEach(({ value, label, icon, className }) => {
+      const button = this.createActionButton({
+        label,
+        icon,
+        className: `ai-qa-feedback-btn ${className}`,
+      });
+      button.dataset.rating = value;
+      if (selectedRating === value) {
+        button.classList.add('selected');
+      }
+      button.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.submitRating(value, actionBar);
+      });
+      rightGroup.appendChild(button);
+    });
+
+    const status = document.createElement('span');
+    status.className = 'ai-qa-action-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+
+    if (['good', 'poor'].includes(selectedRating)) {
+      const buttons = rightGroup.querySelectorAll('.ai-qa-feedback-btn');
+      buttons.forEach(button => { button.disabled = true; });
+    }
+
+    actionBar.appendChild(status);
+    actionBar.appendChild(rightGroup);
+    return actionBar;
+  }
+
+  startNewChat() {
+    Array.from(this.streamFlushHandles.keys()).forEach(messageId => this.clearStreamState(messageId));
+    this.messages = [];
+    this.persistMessages();
+    this.saveSessionId('');
+    this.updateStatus('');
+    this.isLoading = false;
+    this.setSendButtonState(true);
+    this.renderWelcomeState(document.getElementById('ai-qa-messages'));
+    this.focusInputSoon();
+  }
+
+  async copyAssistantAnswer(messageId, button) {
+    const message = this.messages.find(item => item.id === messageId && item.role === 'assistant');
+    const answerText = message && typeof message.content === 'string' ? message.content.trim() : '';
+    if (!answerText) {
+      this.setActionButtonLabel(button, 'Copy failed');
+      this.resetActionButtonLabelSoon(button);
+      return;
+    }
+
+    try {
+      await this.copyTextToClipboard(answerText);
+      this.setActionButtonLabel(button, 'Copied');
+    } catch (error) {
+      console.error('复制回答失败:', error);
+      this.setActionButtonLabel(button, 'Copy failed');
+    } finally {
+      this.resetActionButtonLabelSoon(button);
+    }
+  }
+
+  async copyTextToClipboard(text) {
+    const content = String(text || '');
+    if (!content) {
+      throw new Error('empty copy content');
+    }
+
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(content);
+      return;
+    }
+
+    const textarea = document.createElement('textarea');
+    textarea.value = content;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-1000px';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const copied = document.execCommand('copy');
+    textarea.remove();
+    if (!copied) {
+      throw new Error('copy command failed');
+    }
+  }
+
+  createCodeCopyButton(codeEl) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ai-qa-code-copy';
+    button.title = 'Copy code';
+    button.setAttribute('aria-label', 'Copy code');
+    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="10" height="12" rx="2"/><path d="M6 16H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"/></svg>';
+
+    button.addEventListener('click', async event => {
+      event.preventDefault();
+      event.stopPropagation();
+
+      try {
+        await this.copyTextToClipboard(codeEl.textContent || '');
+        button.classList.remove('is-error');
+        button.classList.add('is-copied');
+        button.title = 'Copied';
+        button.setAttribute('aria-label', 'Copied');
+      } catch (error) {
+        console.error('复制代码块失败:', error);
+        button.classList.remove('is-copied');
+        button.classList.add('is-error');
+        button.title = 'Copy failed';
+        button.setAttribute('aria-label', 'Copy failed');
+      } finally {
+        window.setTimeout(() => {
+          button.classList.remove('is-copied', 'is-error');
+          button.title = 'Copy code';
+          button.setAttribute('aria-label', 'Copy code');
+        }, 1600);
+      }
+    });
+
+    return button;
+  }
+
+  enhanceCodeBlocks(contentEl) {
+    if (!contentEl) {
+      return;
+    }
+
+    const codeBlocks = contentEl.querySelectorAll('pre > code');
+    codeBlocks.forEach(codeEl => {
+      const pre = codeEl.parentElement;
+      if (!pre || pre.parentElement?.classList.contains('ai-qa-code-block')) {
+        return;
+      }
+
+      const wrapper = document.createElement('div');
+      wrapper.className = 'ai-qa-code-block';
+      pre.replaceWith(wrapper);
+      wrapper.appendChild(pre);
+      wrapper.appendChild(this.createCodeCopyButton(codeEl));
+    });
   }
 
   updateMessageRating(messageId, rating) {
@@ -1210,12 +1409,12 @@ class AIDocumentAssistant {
   }
 
   async submitRating(rating, ratingDiv) {
-    const buttons = ratingDiv.querySelectorAll('.ai-qa-rating-btn');
-    const label = ratingDiv.querySelector('.ai-qa-rating-label');
+    const buttons = ratingDiv.querySelectorAll('.ai-qa-feedback-btn');
+    const status = ratingDiv.querySelector('.ai-qa-action-status');
 
     if (!this.sessionId) {
-      if (label) {
-        label.textContent = '当前会话未就绪，请先重新提问后再评分';
+      if (status) {
+        status.textContent = '当前会话未就绪，请先重新提问后再评分';
       }
       return;
     }
@@ -1244,14 +1443,14 @@ class AIDocumentAssistant {
 
       this.updateMessageRating(ratingDiv.dataset.messageId, rating);
 
-      if (label) {
-        label.textContent = '感谢反馈！';
+      if (status) {
+        status.textContent = '';
       }
     } catch (error) {
       console.error('提交评分失败:', error);
       buttons.forEach(btn => { btn.disabled = false; });
-      if (label) {
-        label.textContent = '评分失败，请重试';
+      if (status) {
+        status.textContent = '评分失败，请重试';
       }
     }
   }
