@@ -305,7 +305,6 @@ class AIDocumentAssistant {
     const input = document.getElementById('ai-qa-input');
     const toggleButton = document.getElementById('ai-qa-toggle');
     const minimizeButton = document.getElementById('ai-qa-minimize');
-    const closeButton = document.getElementById('ai-qa-close');
 
     if (sendBtn) {
       sendBtn.addEventListener('click', () => this.handleSend());
@@ -340,13 +339,6 @@ class AIDocumentAssistant {
       });
     }
 
-    if (closeButton) {
-      closeButton.addEventListener('click', event => {
-        event.preventDefault();
-        this.closeCollapsedPanel();
-      });
-    }
-
     document.addEventListener('click', event => {
       if (this.isCollapsedMode && this.isCollapsedOpen) {
         const widget = this.getWidget();
@@ -377,7 +369,6 @@ class AIDocumentAssistant {
     const widget = this.getWidget();
     const toggleButton = document.getElementById('ai-qa-toggle');
     const minimizeButton = document.getElementById('ai-qa-minimize');
-    const closeButton = document.getElementById('ai-qa-close');
 
     if (!widget || !toggleButton) {
       return;
@@ -398,10 +389,6 @@ class AIDocumentAssistant {
 
     if (minimizeButton) {
       minimizeButton.setAttribute('aria-expanded', String(isPanelOpen));
-    }
-
-    if (closeButton) {
-      closeButton.setAttribute('aria-hidden', String(!this.isCollapsedMode));
     }
   }
 

@@ -75,8 +75,7 @@
 }
 
 .ai-qa-toggle:focus-visible,
-.ai-qa-header-minimize:focus-visible,
-.ai-qa-close:focus-visible {
+.ai-qa-header-minimize:focus-visible {
   outline: 2px solid rgba(41, 128, 185, 0.3);
   outline-offset: 2px;
 }
@@ -832,24 +831,6 @@
   cursor: default;
 }
 
-.ai-qa-close {
-  display: none;
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-  transition: background 0.2s ease;
-}
-
-.ai-qa-close:hover {
-  background: rgba(255, 255, 255, 0.24);
-}
-
 @media (min-width: 860px) {
   body.docs-ai-rail-expanded .wy-nav-content {
     max-width: none;
@@ -935,13 +916,6 @@
     visibility: visible;
     pointer-events: auto;
     transform: translateY(0);
-  }
-
-  #ai-qa-widget.is-collapsed-mode .ai-qa-close {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
   }
 }
 
