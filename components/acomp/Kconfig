@@ -35,6 +35,9 @@ if ACOMP
 	config ACOMP_TUNER
 		bool "algo component tuner (EQ/DRC/Limiter)"
 
+	config ACOMP_CAE
+		bool "algo component cae"
+
 rsource "resmgr/Kconfig"
 rsource "wakeup/Kconfig"
 rsource "fd/Kconfig"
@@ -42,6 +45,7 @@ rsource "cv/Kconfig"
 rsource "xtts/Kconfig"
 rsource "translation/Kconfig"
 rsource "tuner/Kconfig"
+rsource "cae/Kconfig"
 endif
 
 if ACOMP_LOGGER

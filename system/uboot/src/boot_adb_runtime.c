@@ -11,6 +11,7 @@
 #endif
 #if CONFIG_ADB_SYNC
 #include "adb_sync.h"
+#include "boot_adb_disk_policy.h"
 #endif
 #include "arcs_ap.h"
 #include "boot_recovery_adb_gate.h"
@@ -124,9 +125,8 @@ boot_adb_runtime_result_t boot_adb_runtime_bringup(const boot_adb_runtime_ops_t 
 
     if (ops->sync_enabled && ops->storage_prepare != NULL) {
         boot_adb_runtime_trace_stage(ops, BOOT_ADB_RUNTIME_STAGE_STORAGE_PREPARE);
-        if (!ops->storage_prepare()) {
-            return BOOT_ADB_RUNTIME_RESULT_STORAGE_PREPARE_FAILED;
-        }
+        /* /SD: may be absent in recovery; keep ADB alive and let SD operations fail later. */
+        (void)ops->storage_prepare();
     }
 
     boot_adb_runtime_trace_stage(ops, BOOT_ADB_RUNTIME_STAGE_ADB_INIT);
@@ -177,26 +177,39 @@ static void boot_adb_runtime_enable_usb_clock(void)
     IP_CMN_SYS->REG_USB_CTRL1.bit.UTMI_DATABUS16_8 = 0x1;
 }
 
-#if CONFIG_ADB_SYNC && defined(CONFIG_BOOT_ADB_SDMMC_FS)
+#if CONFIG_ADB_SYNC && defined(CONFIG_BOOT_ADB_SDMMC_RAW)
 static bool boot_adb_runtime_storage_prepare_wrapper(void)
 {
     boot_adb_storage_result_t result;
 
+#if defined(CONFIG_BOOT_ADB_SDMMC_FS)
     printk("boot adb: storage-prepare start root=%s\n",
            BOOT_ADB_STORAGE_DEFAULT_ROOT);
+#else
+    printk("boot adb: storage-prepare start raw-only\n");
+#endif
 
     result = boot_adb_storage_prepare_default();
 
     if (result != BOOT_ADB_STORAGE_RESULT_READY) {
+#if defined(CONFIG_BOOT_ADB_SDMMC_FS)
         printk("boot adb: storage-prepare fail stage=%s root=%s\n",
                boot_adb_storage_result_string(result),
                BOOT_ADB_STORAGE_DEFAULT_ROOT);
+#else
+        printk("boot adb: storage-prepare fail stage=%s raw-only\n",
+               boot_adb_storage_result_string(result));
+#endif
         return false;
     }
 
+#if defined(CONFIG_BOOT_ADB_SDMMC_FS)
     printk("boot adb: mount ready path=%s\n", BOOT_ADB_STORAGE_MOUNT_POINT);
     printk("boot adb: storage-prepare ready root=%s\n",
            BOOT_ADB_STORAGE_DEFAULT_ROOT);
+#else
+    printk("boot adb: storage-prepare ready raw-only\n");
+#endif
     return true;
 }
 #endif
@@ -270,7 +283,7 @@ static bool boot_adb_runtime_build_default_ops(boot_adb_runtime_ops_t *ops)
 
 #if CONFIG_ADB_SYNC
     ops->sync_enabled = true;
-#if defined(CONFIG_BOOT_ADB_SDMMC_FS)
+#if defined(CONFIG_BOOT_ADB_SDMMC_RAW)
     ops->storage_prepare = boot_adb_runtime_storage_prepare_wrapper;
 #endif
     ops->sync_init = boot_adb_runtime_sync_init_wrapper;
@@ -312,6 +325,7 @@ boot_adb_runtime_result_t boot_adb_runtime_start(uint32_t boot_info_raw)
     }
 
 #if CONFIG_ADB_SYNC
+    boot_adb_disk_policy_register();
     sync_prepare_ret = adb_sync_prepare();
     if (sync_prepare_ret != 0) {
         printk("boot adb: sync-prepare reserve unavailable ret=%d\n",

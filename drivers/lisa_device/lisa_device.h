@@ -17,6 +17,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -83,6 +87,74 @@ typedef struct {
     uint32_t init_timestamp; /* 初始化时间戳 (ms) */
 } lisa_device_stats_t;
 
+#if CONFIG_LISA_PM
+/* forward declaration: lisa_device_t typedef 在文件下方，wakeup_ops callback
+ * 需要先看到 struct lisa_device 这个名字才能避免参数列表局部声明。 */
+struct lisa_device;
+
+/**
+ * @brief Device-side wakeup-source 能力 vtable
+ *
+ * 由支持作唤醒源的 device driver 实现并通过 LISA_DEVICE_REGISTER_PM 挂载。
+ * sub_idx / trigger 由 driver 自行解释（GPIO: sub_idx=pin, trigger=lisa_gpio_wakeup_trigger_t）。
+ *
+ * 强一致规则：configure / clear 仅更新 driver 内部缓存，不下发硬件。
+ * 硬件下发仅在 set_enabled(true) 发生；set_enabled(false) 撤销所有已下发的配置。
+ * 在线变更触发条件必须 set_enabled(false) → configure → set_enabled(true)。
+ */
+typedef struct {
+    /**
+     * @brief 配置 driver 内部 wakeup 缓存
+     *
+     * @param dev 设备指针
+     * @param sub_idx driver 自定义子索引（GPIO: pin）
+     * @param trigger driver 自定义触发条件
+     *
+     * @return 0 成功
+     * @return LISA_DEVICE_ERR_RANGE sub_idx 越界
+     * @return LISA_DEVICE_ERR_INVALID trigger 参数非法
+     * @return LISA_DEVICE_ERR_NOT_SUPPORT 该 trigger 在当前 SoC 上不支持
+     */
+    int32_t (*configure)(struct lisa_device *dev, uint32_t sub_idx, uint32_t trigger);
+
+    /**
+     * @brief 清除 driver 内部某子索引的 wakeup 缓存
+     *
+     * @param dev 设备指针
+     * @param sub_idx driver 自定义子索引
+     *
+     * @return 0 成功（含幂等清除未配置的 sub_idx）
+     * @return LISA_DEVICE_ERR_RANGE sub_idx 越界
+     */
+    int32_t (*clear)(struct lisa_device *dev, uint32_t sub_idx);
+
+    /**
+     * @brief 将 driver 内部缓存一次性下发到硬件，或撤销已下发的配置
+     *
+     * 缓存为空时 set_enabled(true) 约定返回 0（幂等空启用），不下发任何 HAL 调用。
+     *
+     * @param dev 设备指针
+     * @param enable true=下发并启用 / false=禁用并撤销
+     *
+     * @return 0 成功（含幂等空启用）
+     * @return <0 底层 HAL 调用失败
+     */
+    int32_t (*set_enabled)(struct lisa_device *dev, bool enable);
+} lisa_pm_wakeup_ops_t;
+
+/**
+ * @brief 设备 PM 描述
+ *
+ * 由 LISA_DEVICE_REGISTER_PM 宏在编译期构造并挂到 lisa_device_t::pm。
+ * 各 ops 槽位独立，NULL 表示不支持该能力。
+ */
+typedef struct {
+    const lisa_pm_system_ops_t *system_ops;     /* NULL = 不支持 system PM */
+    const lisa_pm_wakeup_ops_t *wakeup_ops;     /* NULL = 不支持 wakeup */
+    void *ctx;                                  /* 透传给所有 ops 回调 */
+} lisa_device_pm_t;
+#endif
+
 /**
  * @brief 设备结构
  */
@@ -101,6 +173,11 @@ typedef struct lisa_device {
     void *priv_data; /* 设备私有数据 */
     void *user_data; /* 用户自定义数据 */
 
+#if CONFIG_LISA_PM
+    /* ===== 可选 PM 能力 ===== */
+    const lisa_device_pm_t *pm; /* 设备 system PM 描述 */
+#endif
+
     /* ===== 链表节点 (用于设备管理) ===== */
     struct lisa_device *next;
 } lisa_device_t;
@@ -118,22 +195,13 @@ typedef struct {
 /* ===== 段属性定义 ===== */
 #define LISA_DEVICE_SECTION(x) __attribute__((used, section(".lisa_device_registry." #x)))
 
-/**
- * @brief 静态设备注册宏 - 统一声明和注册设备实例
- *
- * @param _name 设备名称标识符 (如 gpioa，用于生成变量名和设备名称字符串)
- * @param _api_ptr 设备 API 结构体指针
- * @param _priv_data_ptr 私有数据指针
- * @param _user_data_ptr 用户数据指针 (可选，传 NULL)
- * @param _init_fn 初始化函数（必须提供，返回0表示成功）
- * @param _level 初始化级别 (LISA_DEVICE_LEVEL_EARLY 或 LISA_DEVICE_LEVEL_NORMAL)
- * @param _priority 同级别内子优先级 (数值越小优先级越高，范围：0-99)
- *
- * @note EARLY 级别设备在 heap 之前初始化，不能使用日志/mutex
- * @note 推荐使用预定义常量：LISA_DEVICE_PRIORITY_CRITICAL/HIGH/NORMAL/LOW/LOWEST
- *
- */
-#define LISA_DEVICE_REGISTER(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority)             \
+#if CONFIG_LISA_PM
+#define LISA_DEVICE_PM_INIT(_pm_ptr) .pm = (_pm_ptr),
+#else
+#define LISA_DEVICE_PM_INIT(_pm_ptr)
+#endif
+
+#define LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, _pm_ptr) \
     typedef char __priority_range_check_##_name                                                                        \
         [((_priority) >= LISA_DEVICE_PRIORITY_CRITICAL && (_priority) <= LISA_DEVICE_PRIORITY_LOWEST) ? 1 : -1];       \
     static lisa_device_t __lisa_device_instance_##_name = {                                                            \
@@ -143,6 +211,7 @@ typedef struct {
         .api = (void *)(_api_ptr),                                                                                     \
         .priv_data = (_priv_data_ptr),                                                                                 \
         .user_data = (_user_data_ptr),                                                                                 \
+        LISA_DEVICE_PM_INIT(_pm_ptr)                                                                                   \
         .next = NULL,                                                                                                  \
     };                                                                                                                 \
     static const lisa_device_registry_entry_t __lisa_device_registry_##_name LISA_DEVICE_SECTION(_priority) = {        \
@@ -151,6 +220,24 @@ typedef struct {
         .init_level = (_level),                                                                                        \
         .priority = (_priority),                                                                                       \
     }
+
+#define LISA_DEVICE_REGISTER(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority)             \
+    LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, NULL)
+
+#if CONFIG_LISA_PM
+#define LISA_DEVICE_REGISTER_PM(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority,           \
+                                _system_ops, _wakeup_ops)                                                              \
+    static const lisa_device_pm_t __lisa_device_pm_##_name = {                                                         \
+        .system_ops = (_system_ops),                                                                                   \
+        .wakeup_ops = (_wakeup_ops),                                                                                   \
+        .ctx        = (_priv_data_ptr),                                                                                \
+    };                                                                                                                 \
+    LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, &__lisa_device_pm_##_name)
+#else
+#define LISA_DEVICE_REGISTER_PM(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority,           \
+                                _system_ops, _wakeup_ops)                                                              \
+    LISA_DEVICE_REGISTER(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority)
+#endif
 
 /* ===== 设备操作辅助函数 ===== */
 
@@ -257,6 +344,53 @@ void lisa_device_get_stats(const lisa_device_t *dev, lisa_device_stats_t *stats)
  * @param dev 设备指针
  */
 void lisa_device_reset_stats(lisa_device_t *dev);
+
+#if CONFIG_LISA_PM
+/* ========================================================================
+ * Device-side wakeup-source API（与源类型无关的总闸）
+ * ======================================================================== */
+
+/**
+ * @brief 查询某 device 是否硬件支持作唤醒源
+ *
+ * 实现等价：dev->pm != NULL && dev->pm->wakeup_ops != NULL
+ *
+ * @param dev 设备指针
+ *
+ * @retval true 该 device 已挂载 wakeup_ops vtable
+ * @retval false dev 为 NULL、未挂载 PM 描述、或未挂载 wakeup_ops
+ */
+bool lisa_device_wakeup_is_capable(lisa_device_t *dev);
+
+/**
+ * @brief 启用或禁用某 device 作为活跃唤醒源
+ *
+ * 必须先通过 device 自己的 configure API 配置好触发条件（如
+ * lisa_gpio_configure_wakeup）。否则 set_enabled(true) 在 driver 内部
+ * 会因 cache 为空返回 0（幂等空启用），实际硬件 wakeup 路径不开通。
+ *
+ * @param dev 设备指针
+ * @param enable true=启用 / false=禁用
+ *
+ * @retval 0 成功
+ * @retval LISA_DEVICE_ERR_INVALID dev 为 NULL
+ * @retval LISA_DEVICE_ERR_NOT_SUPPORT 该 device 不支持作唤醒源
+ * @retval <0 driver set_enabled 透传的错误
+ */
+int32_t lisa_device_wakeup_enable(lisa_device_t *dev, bool enable);
+
+/**
+ * @brief 查询某 device 当前是否处于"已启用 wakeup"状态
+ *
+ * 反映 device 框架维护的 per-device 状态，不实时向 driver 查询。
+ *
+ * @param dev 设备指针
+ *
+ * @retval true 上一次调用是 enable(true) 且未被 enable(false) 撤销
+ * @retval false 其他情况（含 dev 为 NULL、不 capable）
+ */
+bool lisa_device_wakeup_is_enabled(lisa_device_t *dev);
+#endif /* CONFIG_LISA_PM */
 
 /* ========================================================================
  * 遍历接口

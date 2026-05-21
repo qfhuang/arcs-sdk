@@ -175,6 +175,34 @@ int lisa_bluetooth_connect_by_name(const char *name);
 int lisa_bluetooth_connect_by_index(uint8_t index);
 
 /**
+ * @brief Connect to a bluetooth device by address
+ * @param addr Bluetooth device address. For BT Classic, addr_type is usually 0.
+ * @return 0 on success, non-zero on failure, -2 on invalid parameter
+ */
+int lisa_bluetooth_connect_by_addr(const gap_bdaddr_t *addr);
+
+/**
+ * @brief Disconnect from a bluetooth device by address
+ * @param addr Bluetooth device address
+ * @return 0 on success, -1 if device is not connected, -2 on invalid parameter
+ */
+int lisa_bluetooth_disconnect_by_addr(const gap_bdaddr_t *addr);
+
+/**
+ * @brief Disconnect from a bluetooth device by name in the discovered device list
+ * @param name Bluetooth device name
+ * @return 0 on success, -1 if device not found or not connected, -2 on invalid parameter
+ */
+int lisa_bluetooth_disconnect_by_name(const char *name);
+
+/**
+ * @brief Disconnect from a bluetooth device by index in the discovered device list
+ * @param index Index of the device in the discovered device list
+ * @return 0 on success, -1 if device is not connected, -2 on invalid parameter
+ */
+int lisa_bluetooth_disconnect_by_index(uint8_t index);
+
+/**
  * @brief Get the discovered device list
  * @param list Pointer to receive the device list
  * @param count Pointer to receive the device count

@@ -12,6 +12,8 @@
 #ifndef _AMP_SHARED_H_
 #define _AMP_SHARED_H_
 
+#include <stdint.h>
+
 #if defined(CONFIG_PM) && (CONFIG_PM == 1)
 #include "pm.h"
 #endif

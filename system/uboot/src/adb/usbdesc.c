@@ -1,4 +1,8 @@
-#include "xutils.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include "lisa_log.h"
+#define ASSERT(exp, fmt, ...) do { if (!(exp)) { LOGE("ASSERT: " fmt, ##__VA_ARGS__); assert(exp); } } while (0)
 
 #include "usb_config.h"
 #include "usbd_core.h"
@@ -9,8 +13,8 @@
 /*!< endpoint address */
 #define WINUSB_IN_EP       0x81
 #define WINUSB_OUT_EP      0x02
-#define USBD_VID           0x0483
-#define USBD_PID           0x0adb
+#define USBD_VID           0x0483  /* STMicroelectronics */
+#define USBD_PID           0x0adb  /* Android Debug Bridge (ADB) device */
 
 #define USB_CONFIG_SIZE    (9 + 9 + 7 + 7)  /*!< config descriptor size */
 #define WINUSB_MAX_MPS     512
