@@ -236,8 +236,8 @@ bool ec801e_endpoint_init(ec801e_endpoint_ctx_t *ctx)
 
     if (!ec801e_endpoint_ensure_socket_format(ctx->client,
                                               "AT+QICFG=\"dataformat\"",
-                                              "AT+QICFG=\"dataformat\",0,1",
-                                              "\"dataformat\",0,1") ||
+                                              EC801E_QICFG_DATAFORMAT_CMD,
+                                              EC801E_QICFG_DATAFORMAT_EXPECT) ||
         !ec801e_endpoint_ensure_socket_format(ctx->client,
                                               "AT+QICFG=\"viewmode\"",
                                               "AT+QICFG=\"viewmode\",0",

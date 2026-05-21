@@ -18,8 +18,7 @@ __light_sleep_entry:
     li      a0, 0x480000d4
     lw      a1, 0(a0)
     li      a2, 0x7E
-    not     a2, a2
-    and     a1, a1, a2
+    andn    a1, a1, a2
     sw      a1, 0(a0)
 
     /* To utilize the necessary 100μs transition time,
@@ -35,8 +34,8 @@ __light_sleep_entry:
     la gp, __global_pointer$
     la tp, __tls_base
     .option pop
-    la sp, _sp
 
+    la sp, _sp
     call  sleep_wakeup
 #else
 
@@ -137,7 +136,7 @@ sleep_wakeup:
     call pm_sleep_startup
 
 
-.section .bss
+.section .pm.startup_bss,"aw",@nobits
 .align 2
 __light_sleep_stash:
     .space 4

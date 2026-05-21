@@ -5,10 +5,13 @@
 #endif
 #define RUN_TEST(TestFunc, TestLineNum) UnityDefaultTestRun(TestFunc, #TestFunc, TestLineNum)
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
 #include "boot_config.h"
+#include "boot_control_store.h"
+#include "boot_info_store.h"
 #include "uboot_recovery_api.h"
 
 static uint32_t g_boot_info_raw;
@@ -16,29 +19,18 @@ static int g_hard_enter_call_count;
 static int g_hard_enter_result;
 static int g_persistent_recovery_armed;
 
-volatile uint32_t *uboot_recovery_api_boot_info_reg(void)
+/* boot_info_store_aon 暴露的 weak hook：测试中重定向到 fixture 变量，
+ * 让 put_raw / get_raw 作用在 g_boot_info_raw 上。 */
+volatile uint32_t *boot_info_store_aon_reg(void)
 {
     return &g_boot_info_raw;
 }
 
-void boot_recovery_software_enter(void)
-{
-    union {
-        struct boot_info info;
-        uint32_t raw;
-    } bits = {
-        .raw = g_boot_info_raw,
-    };
-
-    bits.info.req = 1u;
-    g_boot_info_raw = bits.raw;
-}
-
-int boot_recovery_hardware_enter(void)
+int boot_control_store_set_recovery(bool enabled)
 {
     g_hard_enter_call_count++;
     if (g_hard_enter_result == 0) {
-        g_persistent_recovery_armed = 1;
+        g_persistent_recovery_armed = enabled ? 1 : 0;
     }
 
     return g_hard_enter_result;

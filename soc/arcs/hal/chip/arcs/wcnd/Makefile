@@ -66,6 +66,10 @@ endif
 ifeq ($(CFG_RF_SELFCALI_WRITE_TO_NV), 1)
 CFLAGS += -DRF_SELF_CALI_WRITE_TO_NV
 endif
+CFG_MFG_RF_TEST ?= 0
+ifeq ($(CFG_MFG_RF_TEST), 1)
+CFLAGS += -DMFG_RF_TEST
+endif
 ifeq ($(CFG_USE_FLASH_OTP), 1)
 CFLAGS += -DUSE_FLASH_OTP=1
 endif
@@ -103,9 +107,9 @@ CFLAGS += -DRSSI_OFFSET_DSSS_GOLDEN_VAL=$(CFG_RSSI_OFFSET_DSSS_GOLDEN_VAL)
 CFG_RSSI_OFFSET_OFDM_GOLDEN_VAL ?= 0
 CFLAGS += -DRSSI_OFFSET_OFDM_GOLDEN_VAL=$(CFG_RSSI_OFFSET_OFDM_GOLDEN_VAL)
 
-# WIFI RF parameter configure address, could burn wf_conf.bin to the addr
-# the conf would include: mac address, xo_cap, power offset, rssi offset, power table, ppa gain...
-# the partition size should not less then 512 bytes
+# Factory RF parameter partition base address in flash.
+# The data may include: mac address, xo_cap, power offset, rssi offset, power table, ppa gain...
+# The reserved partition size should not be less than 512 bytes.
 CFG_FLASH_WF_MFG_CONF_BASE_ADDR ?= 0
 CFLAGS += -DFLASH_WF_MFG_CONF_BASE_ADDR=$(CFG_FLASH_WF_MFG_CONF_BASE_ADDR)
 

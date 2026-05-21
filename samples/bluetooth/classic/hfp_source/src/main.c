@@ -6,6 +6,7 @@
 
 #include <string.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include "audio_pcm.h"
 #include "audio_pcm_8k.h"
 
@@ -23,6 +24,7 @@
 #include "lisa_audio.h"
 #include "fs/user_fs.h"
 #include "bt_audio_interface_virtual.h"
+#include "bt_avrcp.h"
 
 #define WIFI_MGR_SEARCH_AP_BUFFER_SIZE 10
 #define WIFI_MGR_AUTO_CONNECT_INTERVAL_MS 2000
@@ -37,8 +39,70 @@ static TaskHandle_t audio_task_handle = NULL;
 static bool g_audio_start = false;
 static bt_audio_format_t g_audio_format = {0};
 
+static const char *avrcp_key_name(uint8_t key_id)
+{
+    switch (key_id) {
+    case BT_AVRCP_KEY_ID_PLAY:
+        return "PLAY";
+    case BT_AVRCP_KEY_ID_PAUSE:
+        return "PAUSE";
+    case BT_AVRCP_KEY_ID_STOP:
+        return "STOP";
+    case BT_AVRCP_KEY_ID_FORWARD:
+        return "FORWARD";
+    case BT_AVRCP_KEY_ID_BACKWARD:
+        return "BACKWARD";
+    case BT_AVRCP_KEY_ID_VOLUME_UP:
+        return "VOLUME_UP";
+    case BT_AVRCP_KEY_ID_VOLUME_DOWN:
+        return "VOLUME_DOWN";
+    case BT_AVRCP_KEY_ID_MUTE:
+        return "MUTE";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+static void bt_avrcp_key_cb(uint8_t conidx, uint8_t key_id)
+{
+    LOGI("AVRCP key: conidx=%u key_id=0x%02x (%s)",
+         conidx, key_id, avrcp_key_name(key_id));
+}
+
 lisa_device_t *audio_dev;
 #define LISA_AUDIO_DEVICE_NAME "audio0"
+
+static int parse_bt_addr(const char *str, gap_bdaddr_t *addr)
+{
+    char *end = NULL;
+    unsigned long value;
+
+    if (!str || !addr) {
+        return -1;
+    }
+
+    memset(addr, 0, sizeof(*addr));
+    addr->addr_type = 0;
+
+    for (int i = 0; i < 6; i++) {
+        value = strtoul(str, &end, 16);
+        if ((end == str) || (value > 0xFF)) {
+            return -1;
+        }
+
+        addr->addr[i] = (uint8_t)value;
+        if (i < 5) {
+            if (*end != ':') {
+                return -1;
+            }
+            str = end + 1;
+        } else if (*end != '\0') {
+            return -1;
+        }
+    }
+
+    return 0;
+}
 
 /* 转换采样率 */
 static lisa_audio_rate_t convert_sample_rate(uint32_t rate)
@@ -221,6 +285,86 @@ static int cmd_bt_connect_by_index(int argc, char *argv[])
      return ret;
 }
 
+static int cmd_bt_connect_by_addr(int argc, char *argv[])
+{
+    gap_bdaddr_t addr;
+    int ret;
+
+    if (argc < 2) {
+        LOGE("Usage: bt_connect_addr <XX:XX:XX:XX:XX:XX>");
+        return -1;
+    }
+
+    if (parse_bt_addr(argv[1], &addr) != 0) {
+        LOGE("Invalid bluetooth address: %s", argv[1]);
+        LOGE("Usage: bt_connect_addr <XX:XX:XX:XX:XX:XX>");
+        return -1;
+    }
+
+    ret = lisa_bluetooth_connect_by_addr(&addr);
+    if (ret != 0) {
+        LOGE("Failed to connect to device addr '%s': %d", argv[1], ret);
+    }
+    return ret;
+}
+
+static int cmd_bt_disconnect(int argc, char *argv[])
+{
+    int ret;
+
+    if (argc < 2) {
+        LOGE("Usage: bt_disconnect <device_name>");
+        return -1;
+    }
+
+    ret = lisa_bluetooth_disconnect_by_name(argv[1]);
+    if (ret != 0) {
+        LOGE("Failed to disconnect device '%s': %d", argv[1], ret);
+    }
+    return ret;
+}
+
+static int cmd_bt_disconnect_by_index(int argc, char *argv[])
+{
+    uint8_t device_index;
+    int ret;
+
+    if (argc < 2) {
+        LOGE("Usage: bt_disconnect_index <device_index>");
+        return -1;
+    }
+
+    device_index = (uint8_t)atoi(argv[1]);
+    ret = lisa_bluetooth_disconnect_by_index(device_index);
+    if (ret != 0) {
+        LOGE("Failed to disconnect device at index %d: %d", device_index, ret);
+    }
+    return ret;
+}
+
+static int cmd_bt_disconnect_by_addr(int argc, char *argv[])
+{
+    gap_bdaddr_t addr;
+    int ret;
+
+    if (argc < 2) {
+        LOGE("Usage: bt_disconnect_addr <XX:XX:XX:XX:XX:XX>");
+        return -1;
+    }
+
+    if (parse_bt_addr(argv[1], &addr) != 0) {
+        LOGE("Invalid bluetooth address: %s", argv[1]);
+        LOGE("Usage: bt_disconnect_addr <XX:XX:XX:XX:XX:XX>");
+        return -1;
+    }
+
+    ret = lisa_bluetooth_disconnect_by_addr(&addr);
+    if (ret != 0) {
+        LOGE("Failed to disconnect device addr '%s': %d", argv[1], ret);
+    }
+    return ret;
+}
+
 static int cmd_bt_audio_start(int argc, char *argv[])
 {
     bt_audio_error_t err;
@@ -240,9 +384,10 @@ static int cmd_bt_audio_start(int argc, char *argv[])
     err = vintf_profile_open(&info);
     if (err != BT_AUDIO_OK) {
         LOGE("vintf_profile_open failed: %d", err);
+        return -1;
     }
     
-    LOGI("Virtual interface opened successfully");
+    LOGI("Virtual interface open requested");
 
     return 0;
 }
@@ -302,6 +447,7 @@ int main(int argc, char **argv)
 
     vTaskDelay(pdMS_TO_TICKS(50));
     lisa_bluetooth_register_discovery_callback(bt_stack_classic_discover_ind);
+    lisa_bt_classic_register_avrcp_cb(bt_avrcp_key_cb);
 
     audio_dev = lisa_device_get(LISA_AUDIO_DEVICE_NAME);
 
@@ -329,6 +475,18 @@ SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN), 
                  bt_connect_index, cmd_bt_connect_by_index, bt connect to device by index);
 
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_connect_addr, cmd_bt_connect_by_addr, bt connect to device by address);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_disconnect, cmd_bt_disconnect, bt disconnect device by name);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_disconnect_index, cmd_bt_disconnect_by_index, bt disconnect device by index);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_disconnect_addr, cmd_bt_disconnect_by_addr, bt disconnect device by address);
+
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN), 
                  bt_audio_start, cmd_bt_audio_start, start bt audio);
 
@@ -347,4 +505,3 @@ static int at_passthrough_handler(char *data, unsigned short len)
 //   Interactive mode: AT (then input AT+?, no space needed)
 //   Single-line mode: AT AT+? (execute at once)
 SHELL_EXPORT_PASSTROUGH(SHELL_CMD_PERMISSION(0), AT, AT>>, at_passthrough_handler, AT command passthrough mode);
-

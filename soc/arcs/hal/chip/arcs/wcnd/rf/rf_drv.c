@@ -265,8 +265,8 @@ void rf_por_config(uint8_t rf_ver)
     /* Following code piece is generated from Arcs_D0_POR.xls (modem, register/bt_modem_reg.h) */
     /* Following code piece is generated from Arcs_D0_POR.xls (link, register/ble_reg.h) */
     /* Following code piece is generated from Arcs_D0_POR.xls (aon_ctrl, register/aon_ctrl_reg.h) */
-    IP_AON_CTRL->REG_XO24M_CTRL.bit.XO24M_IBIT = 6; // xyshi1@2024-12-04
-    IP_AON_CTRL->REG_XO24M_CTRL.bit.XO24M_LDO_OUT = 0; //xiaoyang @2025-04-24
+    IP_AON_CTRL->REG_XO24M_CTRL.bit.XO24M_IBIT = 4; // xyshi1@2026-04-03
+    IP_AON_CTRL->REG_XO24M_CTRL.bit.XO24M_LDO_OUT = 3; //xiaoyang @2026-04-03
     /* Following code piece is generated from Arcs_D0_POR.xls (CMN_SYSCFG, register/cmn_syscfg_reg.h) */
     IP_CMN_SYS->REG_SYS_EFUSE_SEL.bit.LDEFU_RF_TX_PA_BIASL_WF = 1; // fkxiong@2025-03-24
     IP_CMN_SYS->REG_SYS_EFUSE_SEL.bit.LDEFU_RF_TX_PPA_CAP_SW_BT = 1; // fkxiong@2025-03-24

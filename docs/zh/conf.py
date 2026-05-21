@@ -153,6 +153,17 @@ def get_version_from_git():
         pass
     return 'latest'
 
+
+def load_ai_assistant_build_config():
+    defaults = {
+        "apiEndpoint": "https://staging-api-docs2.listenai.com/api/v1/ask",
+        "versionsEndpoint": "https://staging-api-docs2.listenai.com/api/v1/versions",
+    }
+    return {
+        "apiEndpoint": os.environ.get("AI_ASSISTANT_API_ENDPOINT", str(defaults.get("apiEndpoint"))),
+        "versionsEndpoint": os.environ.get("AI_ASSISTANT_VERSIONS_ENDPOINT", str(defaults.get("versionsEndpoint"))),
+    }
+
 html_context = {
     # 当前版本（从环境变量或 Git tag 自动检测，默认 'latest'）
     'current_version': get_version_from_git(),
@@ -166,11 +177,14 @@ html_context = {
 html_css_files = [
     'version-switcher.css',
     'feedback-widget.css',
+    'ai-qa.css',
 ]
 
 html_js_files = [
     'version-switcher.js',
     'feedback-widget.js',
+    'markdown-it.min.js',
+    'ai-qa.js',
 ]
 
 suppress_warnings = ['toc.excluded',
@@ -201,7 +215,7 @@ myst_enable_extensions = [
 ]
 
 def setup(app):
-    """Sphinx setup hook to add custom HTML for version switcher"""
+    """Sphinx setup hook to add custom HTML for version switcher and AI widget."""
     def add_version_switcher(app, pagename, templatename, context, doctree):
         """Add version switcher HTML to every page"""
         current_version = context.get('current_version', 'latest')
@@ -223,8 +237,19 @@ def setup(app):
 </div>
 '''
         context['version_switcher_html'] = version_html
-    
+
+    def add_ai_qa_widget(app, pagename, templatename, context, doctree):
+        ai_qa_html_path = Path(__file__).resolve().parents[1] / "assets" / "ai-qa.html"
+        if ai_qa_html_path.exists():
+            context['ai_qa_widget'] = ai_qa_html_path.read_text(encoding='utf-8')
+
+        context['ai_qa_config'] = {
+            **load_ai_assistant_build_config(),
+            'version': context.get('current_version', 'latest'),
+        }
+
     app.connect('html-page-context', add_version_switcher)
+    app.connect('html-page-context', add_ai_qa_widget)
 
 
 # -- Source Link Configuration -----------------------------------------------

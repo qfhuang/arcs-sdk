@@ -1,0 +1,3 @@
+tests:
+  samples.subsys.lisa_pm.wifi_ps.mqtt:
+    build_only: true

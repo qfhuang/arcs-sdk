@@ -23,8 +23,3 @@ ARCS SDK 文档
    thirds
    api_doc
    CHANGELOG
-
-.. toctree::
-   :hidden:
-
-   boards/index_zh
