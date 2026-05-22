@@ -51,8 +51,20 @@ int main(int argc, char **argv)
     }
     LISA_LOGI(LOG_TAG, "%s device ready", PWM_DEVICE);
 
+    /* 配置通道 0 为边沿对齐 + 正常极性 */
+    lisa_pwm_config_t config = {
+        .polarity = LISA_PWM_POLARITY_NORMAL,
+        .mode = LISA_PWM_MODE_EDGE_ALIGNED,
+    };
+    int ret = lisa_pwm_configure(pwm_dev, PWM_CHANNEL, &config);
+    if (ret != 0) {
+        LISA_LOGE(LOG_TAG, "Error: PWM configure failed (code: %d)", ret);
+        return -1;
+    }
+
     /* 设置 PWM 频率和占空比 */
-    int ret = lisa_pwm_set(pwm_dev, PWM_CHANNEL, 5000, 50);
+    uint32_t duty_cycle = 50; // 占空比百分比
+    ret = lisa_pwm_set(pwm_dev, PWM_CHANNEL, 5000, duty_cycle);
     if (ret != 0) {
         LISA_LOGE(LOG_TAG, "Error: PWM set failed (code: %d)", ret);
         return -1;
@@ -65,7 +77,7 @@ int main(int argc, char **argv)
         return -1;
     }
 
-    LISA_LOGI(LOG_TAG, "PWM enabled: 5kHz, 50%% duty cycle");
+    LISA_LOGI(LOG_TAG, "PWM enabled: 5kHz, %u%% duty cycle", duty_cycle);
 
     /* 保持运行 */
     while (1) {

@@ -1853,6 +1853,149 @@ SPI_Receive_PIO_Lite(void *spi_dev, void *data, uint32_t num, uint32_t no_endint
 }
 */
 
+// Set SPI pin mode: Unidirectional/Bidirectional Single, Dual, or Quad.
+// Ported from vegah driver.
+int32_t
+SPI_Set_Pin_Mode(void *spi_dev, SPI_PIN_MODE pin_mode)
+{
+    SPI_DEV *spi = safe_spi_dev(spi_dev);
+    if (spi == NULL) {
+        LOGD("%s: invalid SPI device (0x%08x)!", __func__, spi_dev);
+        return CSK_DRIVER_ERROR_PARAMETER;
+    }
+
+    if (pin_mode >= SPI_PIN_MODE_COUNT)
+        return CSK_DRIVER_ERROR_PARAMETER;
+
+    if (!(spi->info->flags & SPI_FLAG_CONFIGURED))
+        return CSK_DRIVER_ERROR;
+
+    if (spi->info->status.bit.busy)
+        return CSK_DRIVER_ERROR_BUSY;
+
+    switch (pin_mode) {
+    case SPI_PIN_UNIDIR_SINGLE:
+    case SPI_PIN_BIDIR_SINGLE:
+        spi->reg->TRANSCTRL &= ~DQ_IO_MASK;
+        spi->reg->TRANSCTRL |= DQ_IO_SINGLE;
+        if (pin_mode == SPI_PIN_UNIDIR_SINGLE)
+            spi->reg->TRANSFMT &= ~SPI_BIDIR;
+        else
+            spi->reg->TRANSFMT |= SPI_BIDIR;
+        break;
+
+    case SPI_PIN_DUAL:
+        spi->reg->TRANSCTRL |= DQ_IO_DUAL;
+        break;
+
+    case SPI_PIN_QUAD:
+        spi->reg->TRANSCTRL |= DQ_IO_QUAD;
+        break;
+
+    default:
+        return CSK_DRIVER_ERROR_PARAMETER;
+    }
+
+    return CSK_DRIVER_OK;
+}
+
+
+// export SPI API function: SPI_TxRx_Polling
+// Half-duplex polling: write data_out first, then read data_in, with optional dummy cycles in between.
+// Ported from vegah driver.
+int32_t
+SPI_TxRx_Polling(void *spi_dev, const void *data_out, uint32_t num_out,
+        void *data_in, uint32_t num_in, uint8_t interval_dummy_cnt)
+{
+    SPI_DEV *spi = safe_spi_dev(spi_dev);
+    if (spi == NULL || interval_dummy_cnt > 4) {
+        LOGD("%s: invalid SPI device (0x%08x) or DUMMY_CNT (%d)!", __func__, spi_dev, interval_dummy_cnt);
+        return CSK_DRIVER_ERROR_PARAMETER;
+    }
+
+    bool is_slave = ((spi->info->txrx_mode & CSK_SPI_MODE_Msk) == CSK_SPI_MODE_SLAVE);
+
+    if ((data_out == NULL) || (data_in == NULL))
+        return CSK_DRIVER_ERROR_PARAMETER;
+
+    if (!(spi->info->flags & SPI_FLAG_CONFIGURED))
+        return CSK_DRIVER_ERROR;
+
+    if (spi->info->status.bit.busy)
+        return CSK_DRIVER_ERROR_BUSY;
+
+    // set busy flag
+    spi->info->status.all = 0;
+    spi->info->status.bit.busy = 1;
+
+    spi->info->xfer.rx_buf = data_in;
+    spi->info->xfer.tx_buf = data_out;
+    spi->info->xfer.rx_cnt = 0U;
+    spi->info->xfer.tx_cnt = 0U;
+    spi->info->xfer.req_rx_cnt = num_in;
+    spi->info->xfer.req_tx_cnt = num_out;
+    spi->info->xfer.cur_op = SPI_SEQ_TX_RX;
+
+    // wait prior transfer finish
+    if (!is_slave)
+        spi_polling_spiactive(spi);
+
+    // disable interrupts and DMA — pure polling mode
+    spi->reg->INTREN = 0;
+    spi->reg->CTRL &= ~(TXDMAEN | RXDMAEN);
+
+    spi_fill_tx_fifo(spi, num_out);
+
+    // set transfer mode: write-then-read, with optional dummy cycles
+    if (interval_dummy_cnt > 0)
+        spi->reg->TRANSCTRL = (SPI_TRANSMODE_WR_DMY_RD | DUMMY_CNT(interval_dummy_cnt) |
+                              (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN));
+    else
+        spi->reg->TRANSCTRL = (SPI_TRANSMODE_WR_RD | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN));
+
+    spi->reg->WR_LEN = WR_TRANCNT(num_out);
+    spi->reg->RD_LEN = RD_TRANCNT(num_in);
+
+    // trigger transfer
+    if (is_slave) {
+        CLR_SLV_RDWRCNT(spi);
+        spi->reg->SLVST |= SLVST_READY;
+    } else {
+        spi->reg->CMD = 0;
+    }
+
+    // polling TX: send remaining data
+    int32_t delta = spi->info->xfer.req_tx_cnt - spi->info->xfer.tx_cnt;
+    while (delta > 0) {
+        spi_fill_tx_fifo(spi, delta);
+        delta = spi->info->xfer.req_tx_cnt - spi->info->xfer.tx_cnt;
+    }
+
+    // polling RX: receive all data
+    delta = spi->info->xfer.req_rx_cnt;
+    while (delta > 0) {
+        uint32_t i = SPI_RXFIFO_ENTRIES(spi);
+        while (i > 0 && delta > 0) {
+            uint32_t data = spi->reg->DATA;
+
+            if (spi->info->data_bits <= 8) {
+                uint8_t *rx_buf8 = (uint8_t *)spi->info->xfer.rx_buf;
+                rx_buf8[spi->info->xfer.rx_cnt++] = data & 0xff;
+            } else if (spi->info->data_bits <= 16) {
+                uint16_t *rx_buf16 = (uint16_t *)spi->info->xfer.rx_buf;
+                rx_buf16[spi->info->xfer.rx_cnt++] = data & 0xffff;
+            } else {
+                uint32_t *rx_buf32 = (uint32_t *)spi->info->xfer.rx_buf;
+                rx_buf32[spi->info->xfer.rx_cnt++] = data;
+            }
+
+            i--; delta--;
+        }
+    }
+
+    spi->info->status.bit.busy = 0;
+    return CSK_DRIVER_OK;
+}
 
 // export SPI API function: SPI_Transfer
 //NOTE: start address and size (NOT num!) of the buffer pointed by 'data_in' and

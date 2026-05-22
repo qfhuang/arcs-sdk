@@ -4,7 +4,7 @@ if(CONFIG_ARCS_HAL_WCND)
     # 静态库目标
     listenai_library_named(arcs_hal_wcnd)
 
-    if (CONFIG_WIFI AND CONFIG_BT)
+    if (CONFIG_WIFI AND CONFIG_BT_DUAL)
         listenai_compile_definitions(WCN_TYPE=both)
         listenai_compile_definitions(RFCALI_BT_EN=1 WCN_TYPE_BT=1)
         listenai_compile_definitions(RFCALI_WF_EN=1 WCN_TYPE_WF=1)
@@ -28,7 +28,7 @@ if(CONFIG_ARCS_HAL_WCND)
         listenai_library_sources(${CMAKE_CURRENT_SOURCE_DIR}/misc/ls_misc.c)
     endif()
 
-    if (CONFIG_BLE OR CONFIG_BT)
+    if (CONFIG_BLE OR CONFIG_BT_DUAL)
         listenai_library_sources(
             ${CMAKE_CURRENT_SOURCE_DIR}/bt_drv/bt_drv_alarm.c
             ${CMAKE_CURRENT_SOURCE_DIR}/bt_drv/bt_drv_debug.c

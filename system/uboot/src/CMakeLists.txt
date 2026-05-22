@@ -54,6 +54,18 @@ listenai_include_directories(
     ${ARCS_SDK_BASE}/modules/letter-shell/src
 )
 
+# letter-shell overlay: expose this directory so letter-shell core's
+# `#include SHELL_CFG_USER` (driven by CONFIG_SDK_MODULE_LETTER_SHELL_CONFIG_FILE)
+# can resolve `boot_shell_cfg_user.h`. The boot-unique filename prevents
+# collision with the app-side `shell_cfg_user.h` from components/lisa_shell;
+# the ExternalProject boundary that wraps boot builds further isolates this
+# include from the outer app cmake configuration.
+if(CONFIG_SDK_MODULE_LETTER_SHELL)
+    listenai_include_directories(
+        ${CMAKE_CURRENT_SOURCE_DIR}/letter_shell
+    )
+endif()
+
 if(CONFIG_BOOT_SECOND_STAGE)
     listenai_library_sources(
         start.S
@@ -110,6 +122,20 @@ set(BOOT_EARLY_SRAM_SOURCES
     ${BOOT_PRE_PSRAM_SOURCES}
     ${BOOT_RUNTIME_SRAM_SOURCES}
 )
+# boot_info_store 按 Kconfig.public 二选一编译：
+#   BOOT_INFO_STORE_FLASH (default with OTA/Recovery) → embed in boot_control_store sector
+#   BOOT_INFO_STORE_AON   (legacy fallback)           → REG_AON_DIG_RSVD4
+# FLASH 实现在 boot_f 直接调 boot_control_store_flash.c 的 internal hooks
+# (PSRAM shadow 上线前)，所以 boot_control_store_flash.c 也跟着钉
+# .boot_f.ramcode。
+if(DEFINED CONFIG_BOOT_INFO_STORE_FLASH)
+    list(APPEND BOOT_EARLY_SRAM_SOURCES
+        boot_info_store_flash.c
+        boot_control_store_flash.c
+    )
+else()
+    list(APPEND BOOT_EARLY_SRAM_SOURCES boot_info_store_aon.c)
+endif()
 
 # These sources run before the second-stage PSRAM runtime is fully safe to
 # execute, so keep their prologues self-contained instead of calling relocated
@@ -158,6 +184,7 @@ set(BOOT_RUNTIME_PSRAM_SOURCES
     boot_remap.c
     boot_crc32.c
     boot_ota.c
+    boot_ota_target.c
     boot_control_store_flash.c
     boot_control_store_none.c
     boot_control_store_test.c
@@ -167,6 +194,26 @@ set(BOOT_RUNTIME_PSRAM_SOURCES
     xz_dec_lzma2.c
     xz_dec_bcj.c
 )
+
+if(CONFIG_BOOT_DISPLAY)
+    # 二阶段 OTA 路径会调到 boot_display.c 及它依赖的 lisa_semaphore /
+    # lisa_thread；这些源文件本身在 boot_app 普通 sources 里，链接默认会
+    # 落到 flash XIP 区，但 second stage 此时 flash 已被擦/写，必须在
+    # PSRAM 跑。check_stage2_no_flash_xip.py 会兜底校验。
+    list(APPEND BOOT_RUNTIME_PSRAM_SOURCES
+        boot_display.c
+        ${ARCS_SDK_BASE}/system/os/lisa_semaphore.c
+        ${ARCS_SDK_BASE}/system/os/lisa_thread.c
+    )
+endif()
+
+if(CONFIG_BOOT_OTA_TARGET_SDRAW)
+    # 与上面 boot_display.c 同理：SDRAW backend 在 OTA APPLY 阶段被调用，
+    # 此时 flash 已被擦写，函数必须从 PSRAM 跑。
+    list(APPEND BOOT_RUNTIME_PSRAM_SOURCES
+        boot_ota_target_sdraw.c
+    )
+endif()
 
 # Early PSRAM runtime still hits unstable entry stubs on real hardware, so keep
 # these prologues self-contained just like the SRAM bring-up path.
@@ -290,6 +337,7 @@ listenai_library_sources_ifdef(CONFIG_BOOT_OTA_PACKAGE
     boot_remap.c
     boot_crc32.c
     boot_ota.c
+    boot_ota_target.c
     ${ARCS_SDK_BASE}/modules/cjson/cJSON.c
     xzdec/xz_crc32.c
     xzdec/xz_dec_stream.c
@@ -297,25 +345,37 @@ listenai_library_sources_ifdef(CONFIG_BOOT_OTA_PACKAGE
     xzdec/xz_dec_bcj.c
 )
 
-if(DEFINED CONFIG_BOOT_OTA_PACKAGE AND DEFINED CONFIG_BOOT_CONTROL_STORE_FLASH)
-    listenai_library_sources(
-        boot_control_store_flash.c
-    )
-endif()
+listenai_library_sources_ifdef(CONFIG_BOOT_OTA_TARGET_SDRAW
+    boot_ota_target_sdraw.c
+)
 
-if(DEFINED CONFIG_BOOT_OTA_PACKAGE AND DEFINED CONFIG_BOOT_CONTROL_STORE_NONE)
-    listenai_library_sources(
-        boot_control_store_none.c
-    )
-endif()
+# boot_control_store 仅 flash 后端：boot_recovery_clear() 等 caller 在
+# boot_config.c 中无条件链接，必须有可执行实现；stub/test 后端已移除。
+listenai_library_sources(
+    boot_control_store_flash.c
+)
 
-if(DEFINED CONFIG_BOOT_OTA_PACKAGE AND DEFINED CONFIG_BOOT_CONTROL_STORE_TEST)
+# boot_info_store 按 Kconfig 二选一，详见 BOOT_EARLY_SRAM_SOURCES 上方注释。
+if(DEFINED CONFIG_BOOT_INFO_STORE_FLASH)
     listenai_library_sources(
-        boot_control_store_test.c
+        boot_info_store_flash.c
+    )
+else()
+    listenai_library_sources(
+        boot_info_store_aon.c
     )
 endif()
 
 target_link_libraries(boot_app PUBLIC arcs-hal freertos heap)
+
+# Hardware-accelerated SHA-256 (HSU) is only consumed in second-stage boot:
+# the OTA verify path and the recovery `sha256_bench` shell command. The
+# first-stage boot_f build has no FreeRTOS, so depending on it from there
+# would drag in unresolvable RTOS symbols at link time.
+if(CONFIG_BOOT_SECOND_STAGE)
+    add_subdirectory(sha256)
+    target_link_libraries(boot_app PUBLIC sha256)
+endif()
 
 if(BOOT_USES_FILE_SYNC_STORAGE)
     target_link_libraries(boot_app PUBLIC lsfs)
@@ -353,6 +413,9 @@ if(CONFIG_BOOT_SECOND_STAGE)
     listenai_code_relocate(LIBRARY heap LOCATION SRAM)
     listenai_code_relocate(LIBRARY module_boards LOCATION PSRAM)
     listenai_code_relocate(LIBRARY lisa_device LOCATION PSRAM)
+    # SHA-256 only runs once flash is back online (OTA verify / shell bench),
+    # so PSRAM is fine. SRAM is the scarce resource here.
+    listenai_code_relocate(LIBRARY sha256 LOCATION PSRAM)
 
     if(DEFINED CONFIG_BOOT_ADB)
         listenai_code_relocate(LIBRARY adb LOCATION PSRAM)

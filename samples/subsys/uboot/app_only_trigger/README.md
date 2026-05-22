@@ -70,8 +70,10 @@ python3 system/uboot/tools/package_ota.py \
   - 来源：一个单独编译的“升级后目标固件”，不是 `app_only_trigger` 自己
   - 用途：被打进 OTA 包，升级成功后由 recovery boot 写入目标分区
 - `res/config.json`
-  - 来源：与上面这个 bin 配套的静态打包配置
+  - 来源：与上面这个 bin 配套的静态打包配置（NOR-only 最小用法）
   - 用途：提供 `package_ota.py` 生成 OTA 包时需要的镜像路径和烧录地址
+- `res/config.mixed_example.json`
+  - 用途：nor + sdraw 混合 OTA 模板，仅供参考，默认不打包；详见下文「扩展」一节
 
 如果你要重新生成 `res/uboot_ota_app_only_upgrade_fw.bin.without.boot`，需要注意：
 
@@ -79,11 +81,33 @@ python3 system/uboot/tools/package_ota.py \
 - 它必须是 APP-only 固件，也就是保持：
   - `CONFIG_BOOT=n`
   - `CONFIG_BOOT_HART=n`
-- 它的链接地址必须和 `res/config.json` 中的 `flash_addr` 一致；当前固定为 `0x30040000`
+- 它的链接地址必须和 `res/config.json` 中 `target.addr` 一致；当前固定为 `0x30040000`
 - 它应保留 `.bin.without.boot` 这种纯 app payload 形式，再覆盖到
   `samples/subsys/uboot/app_only_trigger/res/uboot_ota_app_only_upgrade_fw.bin.without.boot`
 - 如果你替换了这个 bin，并且升级目标地址也变了，需要同步修改
   `samples/subsys/uboot/app_only_trigger/res/config.json`
+
+## 扩展：在同一个 OTA 包里写入 SD 裸扇区
+
+`res/config.json` 走的是“只写 NOR Flash”的最小用法，使用显式
+`target = { "type": "nor", "addr": ... }` 字段，behavior 与旧 `flash_addr` 写法
+完全一致。
+
+boot 侧 OTA 还支持把镜像写到 SD 卡裸扇区（`sdraw`），同一 `ota.txz` 内可以混合
+nor + sdraw 两类条目。仓内提供完整模板：
+
+- 模板文件：`res/config.mixed_example.json`
+- 用法：参考模板内 `//doc` 字段（描述字段、对齐规则、打包命令），把 sdraw 镜像
+  替换成自己的 payload 后用 `package_ota.py --config <模板路径>` 打包
+
+关键约束：
+
+- `target.type == "sdraw"` 时 `addr` 是 SD 卡的字节偏移（必须按运行时查询的
+  sector_size 对齐）；末尾不足整 sector 由 boot 侧自动 0xFF 填充
+- 旧的 `flash_addr` 字段继续被 `package_ota.py` 接受，等价于
+  `target = { "type": "nor", "addr": flash_addr }`，无需改动现有 res 即可继续用
+- 需要 boot 侧启用 `CONFIG_BOOT_OTA_TARGET_SDRAW`（在 `LISA_SDMMC_DEVICE` 已开启
+  的工程里默认 on，例如 `recovery_basic`）
 
 ## 烧录
 

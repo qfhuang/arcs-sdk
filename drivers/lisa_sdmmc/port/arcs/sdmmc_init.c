@@ -5,6 +5,7 @@
  */
 
 #include <errno.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "lib_sdc.h"
 #include "drv_sdc.h"
@@ -15,6 +16,8 @@
 #include "arcs_ap.h"
 #include "FreeRTOS.h"
 
+#include "sdmmc_init.h"
+
 #define LOG_TAG "sdmmc_init"
 #include <lisa_log.h>
 
@@ -22,7 +25,11 @@
 
 /* 默认扫描超时时间 */
 #ifndef CONFIG_LISA_SDMMC_SCAN_TIMEOUT_MS
+#if defined(CONFIG_BOOT_ADB)
+#define CONFIG_LISA_SDMMC_SCAN_TIMEOUT_MS 1000
+#else
 #define CONFIG_LISA_SDMMC_SCAN_TIMEOUT_MS 3000
+#endif
 #endif
 
 static SDCardInfo sd_info;
@@ -68,10 +75,11 @@ static void sdmmc_clock_power_init(void)
  */
 int sdmmc_platform_init(void)
 {
-    u32 option = SDC_OPTION_ENABLE | SDC_OPTION_FIXED | SDC_OPTION_SDIO_STD_FUNC;
+    u32 option = SDC_OPTION_ENABLE | SDC_OPTION_SDIO_STD_FUNC;
 
 #if !defined(CONFIG_BOOT_ADB)
-    option |= SDC_OPTION_SDIO_FORCE_3_3_V;
+    /* App-side SD/FS flows still rely on the legacy fixed-card sequence. */
+    option |= SDC_OPTION_FIXED | SDC_OPTION_SDIO_FORCE_3_3_V;
 #endif
 
     /* Platform init with clock/power callback */
@@ -86,20 +94,71 @@ int sdmmc_platform_init(void)
     return 0;
 }
 
+static const struct sdmmc_runtime_ops *g_sdmmc_runtime_ops;
+
+void sdmmc_set_runtime_ops(const struct sdmmc_runtime_ops *ops)
+{
+    g_sdmmc_runtime_ops = ops;
+}
+
+/* 长循环 yield 派发：驱动不反向依赖任何 wdt 实现，由 caller 通过
+ * runtime_ops->yield 注入；未注册即 no-op。 */
+static void sdmmc_yield(void)
+{
+    if (g_sdmmc_runtime_ops != NULL && g_sdmmc_runtime_ops->yield != NULL) {
+        g_sdmmc_runtime_ops->yield();
+    }
+}
+
 #if defined(CONFIG_BOOT_ADB)
+static uint32_t sdmmc_elapsed_ms(TickType_t start_ticks)
+{
+    return (uint32_t)pdTICKS_TO_MS(xTaskGetTickCount() - start_ticks);
+}
+
+static int sdmmc_card_exists(void)
+{
+    return (int)gm_sdc_api_action(SD_PORT, GM_SDC_ACTION_IS_CARD_EXIST, NULL, NULL);
+}
+
+/*
+ * arcs_evb 没有把 SD 卡座的 CD# 引脚布到 SoC，PresentState.CARD_INSERT
+ * 直接读会一直为 0，让上层误判"卡不在"。用 SDHCI 标准的软件 override 把
+ * CD 信号源切到 CD_TEST_LV，并把 TEST_LV 设为 1，等价于"控制器侧永远看到
+ * 卡在"——卡真不在的话，后续 CMD8/CMD0 自然 timeout 走错误返回，不依赖
+ * 物理 CD 引脚。注意：必须在 IP 级复位与 SDHCI SOFT_RESET 之后调用，否则
+ * 会被复位清掉。
+ */
+static void sdmmc_force_card_present(void)
+{
+    IP_SDIOH->REG_HC1_PCR_BGCR.bit.CD_TEST_LV = 1;
+    IP_SDIOH->REG_HC1_PCR_BGCR.bit.CD_SEL = 1;
+}
+
 static int sdmmc_scan_card(uint32_t bus_speed)
 {
     int ret = ERR_SD_CARD_NOT_EXIST;
+    TickType_t start_ticks = xTaskGetTickCount();
 
-    for (uint32_t elapsed_ms = 0; elapsed_ms < CONFIG_LISA_SDMMC_SCAN_TIMEOUT_MS; elapsed_ms += 100U) {
+    if (sdmmc_card_exists() != ERR_SD_NO_ERROR) {
+        return ERR_SD_CARD_NOT_EXIST;
+    }
+
+    while (sdmmc_elapsed_ms(start_ticks) < CONFIG_LISA_SDMMC_SCAN_TIMEOUT_MS) {
+        sdmmc_yield();
         ret = (int)gm_sdc_api_action(SD_PORT, GM_SDC_ACTION_CARD_SCAN, &bus_speed, NULL);
         if (ret == ERR_SD_NO_ERROR) {
             return 0;
         }
-
-        if (ret != ERR_SD_CARD_NOT_EXIST) {
-            LISA_LOGW(LOG_TAG, "Card scan failed at speed=%u, ret=%d", (unsigned int)bus_speed, ret);
+        if (ret == ERR_SD_CARD_NOT_EXIST) {
+            return ret;
         }
+
+        LISA_LOGW(LOG_TAG, "Card scan failed at speed=%u, ret=%d", (unsigned int)bus_speed, ret);
+        if (sdmmc_elapsed_ms(start_ticks) >= CONFIG_LISA_SDMMC_SCAN_TIMEOUT_MS) {
+            break;
+        }
+        sdmmc_yield();
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 
@@ -138,9 +197,16 @@ int sdmmc_hard_init(void)
         return -EIO;
     }
 
+    /* 必须在上面两个复位之后调用，详见函数处注释。 */
+    sdmmc_force_card_present();
+
     ret = sdmmc_scan_card(selected_speed);
     if (ret != 0) {
-        LISA_LOGE(LOG_TAG, "SD card scan timeout, last ret=%d", ret);
+        if (ret == ERR_SD_CARD_NOT_EXIST) {
+            LISA_LOGE(LOG_TAG, "SD card not present, last ret=%d", ret);
+        } else {
+            LISA_LOGE(LOG_TAG, "SD card scan timeout, last ret=%d", ret);
+        }
         return -EIO;
     }
 #else

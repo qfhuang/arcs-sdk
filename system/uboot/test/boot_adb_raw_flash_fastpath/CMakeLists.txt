@@ -29,6 +29,7 @@ add_executable(tests
 target_include_directories(tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/disk
+    ${PRJ_ROOT}/include
     ${PRJ_ROOT}/src
     ${PRJ_ROOT}/src/adb
 )
