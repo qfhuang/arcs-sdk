@@ -30,6 +30,14 @@ boot 侧能力：
 ./build.sh -C -S samples/subsys/uboot/recovery_basic -DBOARD=arcs_evb
 ```
 
+ARCS_EVB 带屏幕显示配置：
+
+```bash
+./build.sh -C -S samples/subsys/uboot/recovery_basic -c prj_arcs_evb_display.conf -DBOARD=arcs_evb
+```
+
+该配置用于 ARCS_EVB Flash OTA UI 验证，不启用 recovery ADB/TF。
+
 ## 烧录
 
 1. 烧 `samples/subsys/uboot/recovery_basic/build/boot.bin` 到 `0x0`，boot image 本身掌控恢复 OTA 的执行逻辑。

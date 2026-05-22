@@ -3,22 +3,14 @@
 #include "Driver_WDT.h"
 #include "PowerManager.h"
 #include "stdio.h"
-#include "boot_config.h"
 
+/* WDT ISR 只关 IRQ + 兜底软复位。复位原因由硬件 SYSRST_STATUS latch，
+ * boot_reset_cause_apply 之后再读出来写 boot_info，所以这里不在 IRQ
+ * context 碰任何持久化存储 */
 static void boot_watchdog_handler(void)
 {
     ECLIC_DisableIRQ(IRQ_AP_WDT_VECTOR);
-    struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
-    info->boot_wdt = 1;
-    info->recover_reason = RECOVER_REASON_BOOT_WDT_TIMEOUT;
-    __asm__ volatile("fence.i");
     printf("boot_watchdog_handler\n");
-
-    volatile int i = 0;
-    while(i++ < 10000);
-
-    /* 为防止看门狗无法复位, 冗余软件复位 */
-    info->req = 1;
     __HAL_PMU_WholeChip_RST_ENABLE();
 }
 
@@ -43,11 +35,20 @@ int boot_watchdog_init(void)
 
     register_ISR(IRQ_AP_WDT_VECTOR, boot_watchdog_handler, NULL);
     ECLIC_EnableIRQ(IRQ_AP_WDT_VECTOR);
+    return 0;
 }
 
-int boot_watchdog_feed(void)
+__attribute__((section(".boot_f.ramcode"))) int boot_watchdog_feed(void)
 {
     WDT_RegDef *wdt_hw = (WDT_RegDef *)IP_CP_WDT;
     wdt_hw->REG_WREN.all = 0x5AA5;
     wdt_hw->REG_RESTART.all = 0xCAFE;
+    return 0;
+}
+
+/* boot 走 CP_WDT，app 的 uboot_wdt_api 走 AP_WDT，两套硬件实例。
+ * 同时被两边 link 的组件统一调 uboot_wdt_feed，这里转发到正确的 wdt */
+int uboot_wdt_feed(void)
+{
+    return boot_watchdog_feed();
 }

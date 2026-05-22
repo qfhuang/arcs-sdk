@@ -51,7 +51,24 @@ extern void ipc_dbg_init(volatile struct ipc_dbg_tag *buffer);
 
 #if defined(CONFIG_ARCS_HAL_IPC_PRINT)
 extern void ipc_dbg_output_string(const char *string, uint32_t len);
+#endif
 
+static uint32_t ipc_master_print_payload_len(const struct ipc_msg_hdr *msg)
+{
+    uint32_t len = msg->len;
+    const uint32_t max_len = IPC_C2A_MSG_BUF_SIZE - sizeof(*msg);
+    const char *buf = (const char*)msg->data;
+
+    if (len > max_len)
+        len = max_len;
+
+    if ((len > 0) && (buf[len - 1] == '\0'))
+        len--;
+
+    return len;
+}
+
+#if defined(CONFIG_ARCS_HAL_IPC_PRINT)
 static int32_t ipc_master_print_indication_handler(struct ipc_msg_desc *desc, void *arg)
 {
     uint32_t len;
@@ -60,15 +77,8 @@ static int32_t ipc_master_print_indication_handler(struct ipc_msg_desc *desc, vo
     if (msg->id != IPC_IND_PRINT)
         return IPC_MSG_RELEASE;
 
-    if (msg->len >= (IPC_A2C_MSG_BUF_SIZE - sizeof(struct ipc_msg_hdr)))
-        len = IPC_A2C_MSG_BUF_SIZE - sizeof(struct ipc_msg_hdr) - 1;
-    else
-        len = msg->len;
-
-    if ((len > 0) && (((char*)msg->data)[len - 1] == 0))
-        len--;
-
-    ipc_dbg_output_string((char*)msg->data, len);
+    len = ipc_master_print_payload_len(msg);
+    ipc_dbg_output_string((const char*)msg->data, len);
 
     return IPC_MSG_RELEASE;
 }
@@ -82,9 +92,8 @@ static void ipc_master_event_handler(struct cfg_ind_event *event)
 
 int32_t ipc_master_indication_handler(struct ipc_msg_desc *desc, void *arg)
 {
-    char *buf;
-    uint16_t id;
-    uint32_t res, len;
+    const char *buf;
+    uint32_t len;
     struct ipc_msg_hdr *msg = (struct ipc_msg_hdr*)desc->data;
 
     switch (msg->id)
@@ -93,20 +102,9 @@ int32_t ipc_master_indication_handler(struct ipc_msg_desc *desc, void *arg)
             ipc_master_event_handler((struct cfg_ind_event*)msg);
             break;
         case IPC_IND_PRINT:
-            if (msg->len >= (IPC_A2C_MSG_BUF_SIZE - sizeof(struct ipc_msg_hdr)))
-                len = IPC_A2C_MSG_BUF_SIZE - sizeof(struct ipc_msg_hdr) - 1;
-            else
-                len = msg->len;
-#if 0
-            id  = (uint16_t)msg->data[0];
-            buf = (char*)msg->data;
-            buf[len] = 0;
-            buf += sizeof(msg->id);
-#else
-            buf = (char*)msg->data;
-            buf[len] = 0;
-#endif
-            logDbg("%s", buf);
+            len = ipc_master_print_payload_len(msg);
+            buf = (const char*)msg->data;
+            logDbg("%.*s", (int)len, buf);
             break;
         default:
             break;

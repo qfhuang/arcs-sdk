@@ -7,7 +7,6 @@ listenai_library_named(startup)
 
 listenai_library_sources(
     backtrace_arch.c
-    boot_watchdog.c
     cache_ap.c
     freertos_hook.c
     startup.S

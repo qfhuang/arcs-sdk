@@ -50,6 +50,45 @@ struct adb_sync_raw_flash_stats {
     uint32_t write_ms;
 };
 
+/* Policy injection: callers (boot/recovery) install a vtable to gate
+ * (name, addr, size, write) tuples ADB sync may touch and to receive
+ * write lifecycle hooks. NULL ops or NULL members fall back to defaults:
+ * can_access -> true, write_start -> 0, write_done -> no-op.
+ *
+ * Implementation comes from the linked ADB sync backend (e.g.
+ * components/cherryusb-appclass/adb/adb_sync_ext_disk.c). The mirror
+ * here keeps boot_adb_disk_policy.c compilable independent of which
+ * backend ends up on the link line.
+ *
+ * Lifetime / threading contract:
+ *   - The pointer is stored as-is (no deep copy). The pointee MUST outlive
+ *     every ADB sync transfer that may consult the policy — typically a
+ *     `static const` object with program lifetime.
+ *   - Intended to be called once from a single-threaded init path before
+ *     ADB sync starts serving (see boot_adb_runtime_start() for the boot
+ *     side). There is no internal locking; do not race set_policy() with
+ *     in-flight transfers, and do not swap or NULL-out ops while a
+ *     transfer is mid-flight. */
+struct adb_sync_ext_disk_policy_ops {
+    bool (*can_access)(const char *name, uint64_t addr, uint64_t size, bool write);
+    int (*write_start)(const char *name, uint64_t addr, uint64_t size);
+    void (*write_done)(const char *name, uint64_t addr, uint64_t size);
+};
+
+void adb_sync_ext_disk_set_policy(const struct adb_sync_ext_disk_policy_ops *ops);
+
+/*
+ * 长操作协作 hooks（与 policy_ops 正交）。Mirror 自 components/.../adb 内
+ * 的同名定义；boot 阶段的 caller 通过 boot_adb_disk_policy 注册具体实现
+ * （yield -> boot_watchdog_feed），让 adb_sync_ext_disk 在长块 erase/write
+ * 期间能协作喂狗，而 adb_sync_ext_disk 本身不需要知道 wdt 是什么。
+ */
+struct adb_sync_ext_disk_runtime_ops {
+    void (*yield)(void);
+};
+
+void adb_sync_ext_disk_set_runtime_ops(const struct adb_sync_ext_disk_runtime_ops *ops);
+
 int adb_sync_ext_disk_ctx_init(const char *name,
                                uint64_t start_addr,
                                uint64_t size,

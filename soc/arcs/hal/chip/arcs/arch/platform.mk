@@ -355,3 +355,8 @@ endif
 ifeq ("$(strip $(CONFIG_GPIO_ADC_TEST))", "1")
 CFLAGS += -DCONFIG_GPIO_ADC_TEST=1
 endif
+
+ifeq ($(CONFIG_PSRAM), 1)
+CFLAGS += -DCONFIG_PSRAM=1
+export CONFIG_PSRAM
+endif
