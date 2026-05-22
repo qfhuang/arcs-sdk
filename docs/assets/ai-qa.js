@@ -7,17 +7,8 @@
 const ASK_REQUEST_TIMEOUT_MS = 240000;
 const UNIFIED_ERROR_MESSAGE = '连接超时';
 
-function shouldShowAiFromUrl() {
-  const params = new URLSearchParams(window.location.search);
-  const value = (params.get('showAi') || '').trim().toLowerCase();
-  if (!value) {
-    return false;
-  }
-  return value === 'true' || value === 'ture';
-}
-
 function shouldEnableAssistant(config = {}) {
-  return shouldShowAiFromUrl();
+  return true;
 }
 
 function toggleAssistantVisibility(visible) {
