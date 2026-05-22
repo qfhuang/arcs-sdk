@@ -15,6 +15,10 @@
 #include <string.h>
 #include <lisa_mutex.h>
 
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#endif
+
 #define LOG_TAG "arcs_dual_timer"
 #include <lisa_log.h>
 
@@ -371,24 +375,143 @@ static const lisa_hwtimer_api_t dual_timer_api = {
     .set_callback = dual_timer_set_callback,
 };
 
-/* Dual Timer 初始化函数 */
-static int arcs_dual_timer_init(void)
+/**
+ * @brief OS 资源初始化（mutex），仅 _init 阶段调用一次，跨 suspend/resume 保留
+ */
+static int arcs_dual_timer_init_resources(lisa_hwtimer_dual_data_t *priv)
 {
-    /* 创建互斥锁 */
-    dual_timer_priv.mutex = lisa_mutex_create();
-    if (!dual_timer_priv.mutex) {
+    priv->mutex = lisa_mutex_create();
+    if (!priv->mutex) {
         LISA_LOGE(LOG_TAG, "Failed to create mutex");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
+    return LISA_DEVICE_OK;
+}
 
-    dual_timer_priv.dual_timer_handler = DUALTIMERS0();
-    DUALTIMERS_Initialize(dual_timer_priv.dual_timer_handler);
-    DUALTIMERS_PowerControl(dual_timer_priv.dual_timer_handler, CSK_POWER_FULL);
+/**
+ * @brief 幂等的 Dual Timer HAL 硬件初始化
+ *
+ * 启动期 _init 与唤醒后 resume_restore 共用；只动 HAL，不分配 mutex / 堆内存。
+ * suspend 路径已先调 DUALTIMERS_PowerControl(OFF) + DUALTIMERS_Uninitialize，
+ * HAL 状态被清零，重复 Initialize 无副作用。
+ */
+static int arcs_dual_timer_init_hw(lisa_hwtimer_dual_data_t *priv)
+{
+    priv->dual_timer_handler = DUALTIMERS0();
+    if (!priv->dual_timer_handler) {
+        return LISA_DEVICE_ERR_INIT_FAIL;
+    }
 
-    LISA_LOGI(LOG_TAG, "Dual Timer initialized base clock: %d Hz", dual_timer_priv.base_clock_hz);
+    if (DUALTIMERS_Initialize(priv->dual_timer_handler) != CSK_DRIVER_OK) {
+        return LISA_DEVICE_ERR_INIT_FAIL;
+    }
+    if (DUALTIMERS_PowerControl(priv->dual_timer_handler, CSK_POWER_FULL) != CSK_DRIVER_OK) {
+        return LISA_DEVICE_ERR_INIT_FAIL;
+    }
+
+    /* 唤醒路径下硬件已被 PowerControl(OFF) 重置，逻辑通道运行态也必须清零。 */
+    for (int i = 0; i < DUAL_TIMER_CHANNEL_COUNT; ++i) {
+        priv->channels[i].is_running = false;
+    }
+
+    LISA_LOGI(LOG_TAG, "Dual Timer initialized base clock: %d Hz", priv->base_clock_hz);
 
     return LISA_DEVICE_OK;
 }
 
-LISA_DEVICE_REGISTER(dual_timer, &dual_timer_api, &dual_timer_priv, NULL, arcs_dual_timer_init,
-                     LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+/* Dual Timer 初始化函数 */
+static int arcs_dual_timer_init(void)
+{
+    int ret = arcs_dual_timer_init_resources(&dual_timer_priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    return arcs_dual_timer_init_hw(&dual_timer_priv);
+}
+
+#if CONFIG_LISA_PM
+/* ===== System PM 三回调 =====
+ *
+ * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
+ * - check_idle 只读 priv->channels[i].is_running；任一通道在跑即代表应用要求
+ *   Dual Timer 持续计数，禁止 AUTO_LIGHT_SLEEP。不取 mutex / 不读 HAL。
+ * - prepare_suspend 调 DUALTIMERS_PowerControl(OFF) + DUALTIMERS_Uninitialize 清
+ *   HAL 时钟门 / 寄存器；priv->mutex 跨睡眠保留（PM 临界区禁中断，绝不在此
+ *   销毁 OS 句柄）。各通道 is_running 清零，强制应用 wake 后重新 start() 才能
+ *   恢复定时器，但回调 / 频率 / 计数 / 模式等纯应用配置保留，便于复用。
+ * - resume_restore 复用 arcs_dual_timer_init_hw，把 HAL 拉回 _init 出口形态。
+ *
+ * Red-line check（spec §5）：
+ *   1) _init_hw 不调 lisa_mutex_create / sem_create / 堆分配          ✓
+ *   2) prepare_suspend 不释放 mutex                                    ✓
+ *   3) prepare_suspend 不调 lisa_mem_free（本驱动无堆 buffer）          ✓
+ *   4) prepare_suspend memset 不动 priv->mutex / priv->base_clock_hz   ✓
+ *   5) resume_restore 不重建 OS 资源                                    ✓
+ *   6) check_idle 只读 priv，无 lock / HAL / log                        ✓
+ *   7) _init_hw 幂等：suspend 已先 PowerControl(OFF) + Uninitialize     ✓
+ */
+static int32_t arcs_dual_timer_pm_check_idle(void *ctx)
+{
+    lisa_hwtimer_dual_data_t *priv = (lisa_hwtimer_dual_data_t *)ctx;
+    if (priv == NULL) {
+        return 1; /* 上下文异常时允许睡眠，不阻塞整机 */
+    }
+    for (int i = 0; i < DUAL_TIMER_CHANNEL_COUNT; ++i) {
+        if (priv->channels[i].is_running) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int32_t arcs_dual_timer_pm_prepare_suspend(void *ctx)
+{
+    lisa_hwtimer_dual_data_t *priv = (lisa_hwtimer_dual_data_t *)ctx;
+    if (priv == NULL || priv->dual_timer_handler == NULL) {
+        return 0;
+    }
+
+    /* 顺序：先 PowerControl(OFF) 再 Uninitialize（与 lisa_pwm / lisa_uart 同）。*/
+    DUALTIMERS_PowerControl(priv->dual_timer_handler, CSK_POWER_OFF);
+    DUALTIMERS_Uninitialize(priv->dual_timer_handler);
+
+    /* 清通道运行态；保留 callback/user_data/frequency_hz/count/mode 等应用配置。*/
+    for (int i = 0; i < DUAL_TIMER_CHANNEL_COUNT; ++i) {
+        priv->channels[i].is_running = false;
+    }
+
+    return 0;
+}
+
+static int32_t arcs_dual_timer_pm_resume_restore(void *ctx)
+{
+    lisa_hwtimer_dual_data_t *priv = (lisa_hwtimer_dual_data_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+    return arcs_dual_timer_init_hw(priv);
+}
+
+static const lisa_pm_system_ops_t arcs_dual_timer_pm_ops = {
+    .check_idle      = arcs_dual_timer_pm_check_idle,
+    .prepare_suspend = arcs_dual_timer_pm_prepare_suspend,
+    .resume_restore  = arcs_dual_timer_pm_resume_restore,
+};
+#endif /* CONFIG_LISA_PM */
+
+#if CONFIG_LISA_PM
+#define ARCS_DUAL_TIMER_PM_OPS_PTR (&arcs_dual_timer_pm_ops)
+#else
+#define ARCS_DUAL_TIMER_PM_OPS_PTR NULL
+#endif
+
+LISA_DEVICE_REGISTER_PM(dual_timer,                  /* 设备名称 */
+                        &dual_timer_api,             /* API指针 */
+                        &dual_timer_priv,            /* 私有数据指针 */
+                        NULL,                        /* 用户数据 */
+                        arcs_dual_timer_init,        /* 初始化函数 */
+                        LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
+                        LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
+                        ARCS_DUAL_TIMER_PM_OPS_PTR,  /* system PM ops */
+                        NULL);                       /* wakeup ops */

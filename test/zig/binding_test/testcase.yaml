@@ -1,0 +1,9 @@
+tests:
+  test.zig.binding_test:
+    programmer: arcs
+    runner: uart
+    platform_allow:
+      - arcs_evb
+    log_analyzer:
+      type: "regex"
+      pattern: "=== ALL [0-9]+ BINDING TESTS PASSED ==="

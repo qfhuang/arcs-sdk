@@ -81,6 +81,16 @@ int32_t pm_register_gpio_retention(uint32_t pad, uint32_t gpio)
 
     return ret;
 }
+
+int32_t pm_register_snapshort_region(uint32_t dst_addr, uint32_t size, uint32_t flags)
+{
+    #ifdef CONFIG_PSRAM
+    return pm_snapshot_add_region(dst_addr, size, flags);
+    #else
+    return PM_SNAPSHOT_ERR_STATE;
+    #endif
+}
+
 #if CONFIG_PM_CLOSE_AP
 void pm_force_ap_off(void)
 {

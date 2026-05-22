@@ -3,6 +3,7 @@
 # 用法: source env.sh [command]
 #
 # 默认行为（无参数）: 检测环境 → 缺失则安装 → 设置环境变量 → 检测子模块并提示
+# 注意：Zig adapter (`labs/zig/adapter`) 已随主仓源码分发，不再作为 git 子模块同步。
 # 子命令:
 #   check              完整环境检测报告
 #   setup              安装工具链（即使已存在也重新安装）

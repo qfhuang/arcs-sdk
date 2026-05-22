@@ -224,11 +224,25 @@ _start:
     /* Enable mcycle and minstret counter */
     csrci CSR_MCOUNTINHIBIT, 0x5
 
+    /* Early startup hook — runs after sp/gp/tp/MTVT setup but BEFORE scatload.
+     * .data NOT copied, .bss NOT zeroed: hook must NOT use globals/.bss/.data,
+     * only registers + MMIO. Default impl returns immediately; apps that need
+     * a very early branch (e.g. AP-side PM wakeup dispatch) override the
+     * symbol with a strong definition. Hook may also not return (e.g. enter
+     * WFI loop) to skip the rest of startup. */
+    call arcs_early_startup_hook
+
     /* ===== Startup Stage 3 ===== */
     /* Load each prev-stage section from ROM to RAM when the LMA!=VMA and LEN > 0 */
     call scatload
     /* Enter system C code — never returns */
     call system_entry
+
+/* Default weak no-op for the early startup hook. */
+.weak arcs_early_startup_hook
+.type arcs_early_startup_hook, @function
+arcs_early_startup_hook:
+    ret
 
 /* Early boot exception entry before main */
 .align 6

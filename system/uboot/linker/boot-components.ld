@@ -67,7 +67,12 @@
         PROVIDE(_boot_f_data_end = .);
     } >SRAM AT>ROM
 
-    .boot_f.bss : ALIGN(4) {
+    /* (NOLOAD): 防止 objcopy 把这段当 PROGBITS 输出到 boot.bin。
+     * 该段由 SCATZERO 在启动早期清零，没有 ROM image bytes；
+     * 没有 NOLOAD 时，如果有用户显式 __attribute__((section(".boot_f.bss")))
+     * 的 4 KB 级 BSS 变量，objcopy 会按 LMA=SRAM 在 bin 里填出 SRAM~FLASH
+     * 间的 256 MB 空洞，mkhdr 直接报 unsupported binary files。 */
+    .boot_f.bss (NOLOAD) : ALIGN(4) {
         . = ALIGN(4);
         PROVIDE(_boot_f_bss_start = .);
         KEEP(* (.boot_f.bss))
@@ -79,3 +84,14 @@
         . = ALIGN(4);
         PROVIDE(_boot_f_bss_end = .);
     } >SRAM AT>SRAM
+
+    /* 4 KB boot_control_store sector mirror。借 WIFI_RAM 避免顶破 CMN_RAM1，
+     * NOLOAD：boot_f 入口由 boot_flash_read 重填，不依赖初值。 */
+    .boot_f.scratch (NOLOAD) : ALIGN(4) {
+        . = ALIGN(4);
+        PROVIDE(_boot_f_scratch_start = .);
+        KEEP(* (.boot_f.scratch))
+        KEEP(* (.boot_f.scratch.*))
+        . = ALIGN(4);
+        PROVIDE(_boot_f_scratch_end = .);
+    } >WIFI_RAM AT>WIFI_RAM

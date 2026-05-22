@@ -303,6 +303,132 @@ int lisa_device_foreach(lisa_device_iterator_cb callback, void *user_data)
     return count;
 }
 
+#if CONFIG_LISA_PM
+/* ========================================================================
+ * Device-side wakeup-source 实现
+ *
+ * 维护 per-device enabled 状态的静态节点池。容量小（典型 1-3 个 device），
+ * 用静态池避免 heap 依赖；wakeup 配置是启动期一次性行为，并发场景罕见，
+ * 沿用 lisa_device 模块在快速路径外的轻量惯例，不加额外锁。
+ * ======================================================================== */
+
+#ifndef CONFIG_LISA_DEVICE_WAKEUP_STATE_POOL_SIZE
+#define CONFIG_LISA_DEVICE_WAKEUP_STATE_POOL_SIZE 8
+#endif
+
+/* used_mask 是 uint32_t 位图，池容量上限受其位宽约束 */
+_Static_assert(CONFIG_LISA_DEVICE_WAKEUP_STATE_POOL_SIZE > 0 &&
+               CONFIG_LISA_DEVICE_WAKEUP_STATE_POOL_SIZE <= 32,
+               "CONFIG_LISA_DEVICE_WAKEUP_STATE_POOL_SIZE must be in [1, 32]");
+
+typedef struct lisa_device_wakeup_state_node {
+    lisa_device_t *dev;
+    struct lisa_device_wakeup_state_node *next;
+} lisa_device_wakeup_state_node_t;
+
+static lisa_device_wakeup_state_node_t s_wakeup_state_pool[CONFIG_LISA_DEVICE_WAKEUP_STATE_POOL_SIZE];
+static uint32_t s_wakeup_state_pool_used_mask = 0;
+static lisa_device_wakeup_state_node_t *s_wakeup_enabled_head = NULL;
+
+static lisa_device_wakeup_state_node_t *lisa_device_wakeup_state_alloc(void)
+{
+    for (uint32_t i = 0; i < CONFIG_LISA_DEVICE_WAKEUP_STATE_POOL_SIZE; ++i) {
+        if (!(s_wakeup_state_pool_used_mask & (1U << i))) {
+            s_wakeup_state_pool_used_mask |= (1U << i);
+            s_wakeup_state_pool[i].dev = NULL;
+            s_wakeup_state_pool[i].next = NULL;
+            return &s_wakeup_state_pool[i];
+        }
+    }
+    return NULL;
+}
+
+static void lisa_device_wakeup_state_free(lisa_device_wakeup_state_node_t *node)
+{
+    uint32_t idx = (uint32_t)(node - s_wakeup_state_pool);
+    if (idx < CONFIG_LISA_DEVICE_WAKEUP_STATE_POOL_SIZE) {
+        s_wakeup_state_pool_used_mask &= ~(1U << idx);
+    }
+}
+
+bool lisa_device_wakeup_is_capable(lisa_device_t *dev)
+{
+    if (dev == NULL) {
+        return false;
+    }
+    if (dev->pm == NULL) {
+        return false;
+    }
+    if (dev->pm->wakeup_ops == NULL) {
+        return false;
+    }
+    return true;
+}
+
+bool lisa_device_wakeup_is_enabled(lisa_device_t *dev)
+{
+    if (!lisa_device_wakeup_is_capable(dev)) {
+        return false;
+    }
+    for (lisa_device_wakeup_state_node_t *p = s_wakeup_enabled_head; p != NULL; p = p->next) {
+        if (p->dev == dev) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int32_t lisa_device_wakeup_enable(lisa_device_t *dev, bool enable)
+{
+    if (dev == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    if (!lisa_device_wakeup_is_capable(dev)) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+
+    const lisa_pm_wakeup_ops_t *ops = dev->pm->wakeup_ops;
+    bool currently_enabled = lisa_device_wakeup_is_enabled(dev);
+
+    if (enable && !currently_enabled) {
+        int32_t ret = (ops->set_enabled != NULL) ? ops->set_enabled(dev, true) : 0;
+        if (ret != 0) {
+            return ret;
+        }
+        lisa_device_wakeup_state_node_t *node = lisa_device_wakeup_state_alloc();
+        if (node == NULL) {
+            /* 池满：已下发硬件但记不下状态，撤回保持一致 */
+            if (ops->set_enabled != NULL) {
+                ops->set_enabled(dev, false);
+            }
+            return LISA_DEVICE_ERR_NO_MEM;
+        }
+        node->dev = dev;
+        node->next = s_wakeup_enabled_head;
+        s_wakeup_enabled_head = node;
+        return 0;
+    }
+    if (!enable && currently_enabled) {
+        int32_t ret = (ops->set_enabled != NULL) ? ops->set_enabled(dev, false) : 0;
+        if (ret != 0) {
+            return ret;
+        }
+        lisa_device_wakeup_state_node_t **pp = &s_wakeup_enabled_head;
+        while (*pp != NULL) {
+            if ((*pp)->dev == dev) {
+                lisa_device_wakeup_state_node_t *victim = *pp;
+                *pp = (*pp)->next;
+                lisa_device_wakeup_state_free(victim);
+                break;
+            }
+            pp = &(*pp)->next;
+        }
+        return 0;
+    }
+    return 0;  /* 目标状态已达成，幂等 */
+}
+#endif /* CONFIG_LISA_PM */
+
 /* ========================================================================
  * 通过 SYS_INIT 自动注册设备初始化到系统启动流程
  * ======================================================================== */

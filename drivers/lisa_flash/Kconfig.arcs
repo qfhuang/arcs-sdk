@@ -4,7 +4,6 @@
 config LISA_FLASH_ARCS
 	bool "Enable LISA Flash ARCS support"
 	select ARCS_HAL_FLASH_IF
-	select ARCS_HAL_IPC
 	select RTOS_AL
 	help
 		Enable LISA Flash ARCS support.
@@ -13,6 +12,7 @@ if LISA_FLASH_ARCS
 
 config LISA_FLASH_ARCS_HALT_REMOTE_CORE
 	bool "Enable HAL IPC halt remote core support"
+	select ARCS_HAL_IPC
 	select ARCS_HAL_IPC_HALT_PEER_CORE
 	select ARCS_HAL_IPC_FLASH_AGENT
 	help

@@ -61,6 +61,18 @@ typedef enum {
     LISA_CAMERA_BUS_SPI = 1,         /* SPI 串行接口 */
 } lisa_camera_bus_type_e;
 
+typedef enum {
+    LISA_CAMERA_SENSOR_0 = 0,
+    LISA_CAMERA_SENSOR_1 = 1,
+    LISA_CAMERA_SENSOR_MAX,
+} lisa_camera_sensor_index_t;
+
+typedef struct {
+    lisa_device_t *pwdn_gpio_dev;
+    uint8_t pwdn_pin;
+    uint8_t pwdn_active_level;
+} lisa_camera_sensor_pwdn_t;
+
 /**
  * @brief Camera DVP 总线配置
  */
@@ -120,6 +132,8 @@ typedef struct {
     uint32_t pwdn_delay_us;          /* PWDN 延时 (微秒) */
     uint32_t xclk_delay_us;          /* 时钟输出后延时 (微秒) */
     lisa_device_t *i2c_dev;          /* I2C 设备 */
+    bool multiplex_camera;
+    lisa_camera_sensor_pwdn_t sensor_pwdn[LISA_CAMERA_SENSOR_MAX];
 } lisa_camera_hw_config_t;
 
 /**
@@ -199,6 +213,8 @@ typedef struct {
     int (*get_reg)(lisa_device_t *dev, int reg, int mask);
     int (*set_callback)(lisa_device_t *dev, lisa_camera_frame_callback_t callback, void *user_data);
     lisa_camera_pixel_format_t (*get_pixformat)(lisa_device_t *dev);
+    int (*switch_sensor)(lisa_device_t *dev, lisa_camera_sensor_index_t index);
+    int (*get_current_sensor)(lisa_device_t *dev, lisa_camera_sensor_index_t *index);
 } lisa_camera_api_t;
 
 /* ========================================================================
@@ -524,6 +540,24 @@ static inline int lisa_camera_set_callback(lisa_device_t *dev, lisa_camera_frame
     }
     lisa_camera_api_t *api = (lisa_camera_api_t *)dev->api;
     return api->set_callback ? api->set_callback(dev, callback, user_data) : LISA_DEVICE_ERR_NOT_SUPPORT;
+}
+
+static inline int lisa_camera_switch_sensor(lisa_device_t *dev, lisa_camera_sensor_index_t index)
+{
+    if (!dev || !dev->api) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    lisa_camera_api_t *api = (lisa_camera_api_t *)dev->api;
+    return api->switch_sensor ? api->switch_sensor(dev, index) : LISA_DEVICE_ERR_NOT_SUPPORT;
+}
+
+static inline int lisa_camera_get_current_sensor(lisa_device_t *dev, lisa_camera_sensor_index_t *index)
+{
+    if (!dev || !dev->api || !index) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    lisa_camera_api_t *api = (lisa_camera_api_t *)dev->api;
+    return api->get_current_sensor ? api->get_current_sensor(dev, index) : LISA_DEVICE_ERR_NOT_SUPPORT;
 }
 
 /* ========================================================================

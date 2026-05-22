@@ -12,6 +12,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #define LOG_TAG "adb.sh"
 
@@ -25,6 +26,15 @@
 #endif
 
 #define ETX 0x03 /* ctrl+c */
+
+/* Recovery handshake hooks (boot only). App builds get the weak defaults
+ * below, so the handshake gate in adb_shell_open() is a no-op outside
+ * uboot recovery. boot_recovery_shell_cmds.c provides the strong symbols
+ * that drive the actual handshake state machine. */
+__attribute__((weak)) bool boot_handshake_is_need(void) { return false; }
+__attribute__((weak)) bool boot_handshake_is_ok(void) { return false; }
+__attribute__((weak)) void boot_handshake(bool ok) { (void)ok; }
+__attribute__((weak)) const char *device_id_str_get(void) { return NULL; }
 
 static struct adb_service *curr_service = NULL;
 
@@ -272,6 +282,39 @@ static int adb_shell_open(struct adb_service *s, const uint8_t *args)
         return -1;
     }
 
+    /* Recovery handshake gate. Active only when boot is in wdt-loop state
+     * (boot_handshake_is_need() == true). The first shell open must carry
+     * the device id (printed at boot as "serial num: ...") as args; on
+     * match we mark handshake ok so conn_timer_callback skips the reboot
+     * path. App builds use the weak default that returns false and bypass
+     * this entirely.
+     *
+     * The adb_service_handle interface passes args as a bare pointer with
+     * no length, but the gate only treats inputs as valid when args is
+     * exactly code_len bytes followed by NUL. To stay safe even if a
+     * malformed OPEN payload arrives without a terminator, we cap the
+     * length probe at code_len + 1 via strnlen — anything longer than
+     * the device id (or missing NUL within the window) trips the length
+     * compare and is rejected before any further read.
+     *
+     * Comparison is case-insensitive: device_id_str_get() returns a
+     * hex serial number and the human user typing it should not have
+     * to mind the casing. */
+    if (boot_handshake_is_need() && !boot_handshake_is_ok()) {
+        const char *code = device_id_str_get();
+        size_t code_len = (code != NULL) ? strlen(code) : 0;
+        size_t args_len = (args != NULL) ? strnlen((const char *)args, code_len + 1) : 0;
+        if (code_len == 0 ||
+            args_len != code_len ||
+            strncasecmp((const char *)args, code, code_len) != 0) {
+            boot_handshake(false);
+            ADB_LOGE("adb shell handshake rejected\n");
+            return -1;
+        }
+        boot_handshake(true);
+        args = (const uint8_t *)"";
+    }
+
     if (curr_service != NULL) {
         ADB_LOGE("adb shell already open, close and reopen\n");
         adb_service_close(curr_service->local_id, curr_service->remote_id);
@@ -318,7 +361,9 @@ static int adb_shell_open(struct adb_service *s, const uint8_t *args)
         return -1;
     }
 
-    BaseType_t xReturn = xTaskCreate(shell_task, "shell_task", 1024 * 1, ctx, CONFIG_ADB_TASK_PRIORITY - 1, &ctx->task);
+    /* 2048-word stack: `recovery exit` -> boot_control_store_set_recovery()
+     * places a 4 KB sector buffer on the stack. */
+    BaseType_t xReturn = xTaskCreate(shell_task, "shell_task", 1024 * 2, ctx, CONFIG_ADB_TASK_PRIORITY - 1, &ctx->task);
     if (xReturn != pdPASS) {
         vStreamBufferDelete(ctx->rx_stream);
         vStreamBufferDelete(ctx->tx_stream);

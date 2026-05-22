@@ -20,6 +20,30 @@ ARCS SDK 采用 **CMake + Ninja + Kconfig** 三位一体的构建系统：
 构建流程
 ========
 
+Zig 工程附加要求
+----------------
+
+绝大多数基于 C 的 sample 或 app 不需要额外安装 Zig。
+但如果工程涉及 `labs/zig/adapter`、`samples/libraries/zig/*` 或 `test/zig/*`，则开发机必须预先安装 **Zig 0.13.0**。`labs/zig/adapter` 源码已随主仓分发，无需额外初始化 Zig 子模块。
+
+建议在开始构建前先执行：
+
+.. code-block:: shell
+
+   zig version
+
+期望输出应为：
+
+.. code-block:: text
+
+   0.13.0
+
+如果 `zig` 命令不存在，或者版本与文档要求不一致，Zig 相关 sample 在 CMake 配置阶段就可能失败。
+更完整的安装步骤和验证方法，请参见 `实验室 -> Zig 实验室 -> Zig 模块使用指南`。
+
+构建流程
+========
+
 完整的构建流程如下：
 
 ::

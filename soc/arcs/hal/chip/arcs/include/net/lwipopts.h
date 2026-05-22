@@ -82,7 +82,11 @@ extern uint16_t net_ip_chksum(const void *dataptr, int len);
 #define LWIP_FUNC_ALIGN
 
 #endif
-#define LWIP_TCPIP_CORE_LOCKING_INPUT 1
+
+#ifndef CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT
+#define CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT 1
+#endif
+#define LWIP_TCPIP_CORE_LOCKING_INPUT CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT
 
 #ifdef TX_BUF_COPY
 #if NX_WAPI
@@ -122,7 +126,10 @@ extern uint16_t net_ip_chksum(const void *dataptr, int len);
 #define MEMP_NUM_TCP_SEG              ((4 * TCP_SND_BUF) / TCP_MSS)
 #define MEMP_NUM_PBUF_NET             (TCP_SND_BUF / TCP_MSS)
 #define MEMP_NUM_PBUF                 (MEMP_NUM_PBUF_NET + 20) //20 for internal msg
-#define PBUF_POOL_SIZE                0
+#ifndef CONFIG_LWIP_PBUF_POOL_SIZE
+#define CONFIG_LWIP_PBUF_POOL_SIZE 0
+#endif
+#define PBUF_POOL_SIZE                CONFIG_LWIP_PBUF_POOL_SIZE
 #define LWIP_WND_SCALE                1
 #define TCP_RCV_SCALE                 2
 #define TCP_SNDLOWAT                  LWIP_MIN(LWIP_MAX(((TCP_SND_BUF)/4),               \
@@ -179,6 +186,8 @@ extern uint16_t net_ip_chksum(const void *dataptr, int len);
 #endif
 #define MEMP_MEM_MALLOC   1
 #endif
+
+#define LWIP_FREERTOS_SYS_ARCH_PROTECT_USES_MUTEX    0
 
 #if 0
 /* Prevent having to link sys_arch.c (we don't test the API layers in unit tests) */
