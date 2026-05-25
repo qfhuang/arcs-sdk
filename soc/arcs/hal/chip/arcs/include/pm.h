@@ -16,9 +16,11 @@
 
 #include <stdint.h>
 
-
-#define PM_GPIO_PIN_MAX        10
-#define PM_GPIO_RETENTION_MAX  4
+#define PM_GPIO_PIN_MAX              10
+#define PM_GPIO_RETENTION_MAX        4
+#define PM_RAM_REGIN_RETENTION_MAX   4
+#define PM_SNAPSHOT_MAX_REGION       4
+#define PM_UART_IDLE_TIME            1000000
 
 typedef enum {
     PM_MODE_ACTIVE = 0,
@@ -35,12 +37,12 @@ typedef enum {
 } pm_clock_level_t;
 
 typedef enum {
-	PM_WAKEUP_TIMER = 0,
-	PM_WAKEUP_RTC,
-	PM_WAKEUP_BT,
-	PM_WAKEUP_WIFI,
+    PM_WAKEUP_TIMER = 0,
+    PM_WAKEUP_RTC,
+    PM_WAKEUP_BT,
+    PM_WAKEUP_WIFI,
     PM_WAKEUP_GPIO,
-	PM_WAKEUP_MAX
+    PM_WAKEUP_MAX
 } pm_wakeup_source_t;
 
 typedef enum {
@@ -49,7 +51,7 @@ typedef enum {
 } pm_gpio_wakeup_mode_t;
 
 enum {
-    PM_DBG_OFF,
+    PM_DBG_OFF = 0,
     PM_DBG_CRT,
     PM_DBG_INF,
     PM_DBG_VRB,
@@ -60,6 +62,38 @@ typedef struct {
     uint32_t gpio_idx;
     uint32_t val;
 } pm_gpio_retention_t;
+
+enum {
+    PM_SNAPSHOT_OK = 0,
+    PM_SNAPSHOT_ERR_STATE = -1,
+    PM_SNAPSHOT_ERR_ARG = -2,
+    PM_SNAPSHOT_ERR_FULL = -3,
+    PM_SNAPSHOT_ERR_OVERLAP = -4,
+    PM_SNAPSHOT_ERR_NOSPACE = -5,
+    PM_SNAPSHOT_ERR_MAGIC = -6,
+    PM_SNAPSHOT_ERR_CHECK = -7,
+    PM_SNAPSHOT_ERR_RESERVED = -8,
+};
+
+enum {
+    PM_SNAPSHOT_REGION_VALID      = (1U << 0),
+    PM_SNAPSHOT_REGION_RESTORE_EN = (1U << 1),
+};
+
+typedef struct {
+    uint32_t dst_addr;
+    uint32_t size;
+    uint32_t psram_addr;
+    uint32_t checksum;
+    uint32_t flags;
+} pm_image_desc_t;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t region_num;
+    uint32_t total_size;
+    pm_image_desc_t region[PM_SNAPSHOT_MAX_REGION];
+} pm_image_header_t;
 
 typedef struct {
     pm_mode_t mode;
@@ -82,7 +116,7 @@ typedef enum {
     PM_LOCK_BT,
     PM_LOCK_FLASH,
     PM_LOCK_APP,
-	PM_LOCK_MAX = 32
+    PM_LOCK_MAX = 32
 } pm_lock_t;
 
 typedef enum {
@@ -157,7 +191,10 @@ int32_t pm_get_sleep_config(pm_sleep_config_t *sleep_config);
 
 int32_t pm_set_sleep_config(pm_sleep_config_t *sleep_config);
 
+int32_t pm_register_snapshort_region(uint32_t dst_addr, uint32_t size, uint32_t flags);
+
 void pm_force_ap_off(void);
+
 void pm_force_ap_on(void);
 
 #endif  /* _PM_IMPL_H_ */

@@ -18,12 +18,19 @@ add_subdirectory(heap)
 add_subdirectory(workq)
 add_subdirectory(log)
 add_subdirectory(os)
+add_subdirectory(sys)
 
+# 是否编 uboot/api 组件，由「有人要用 boot API」驱动。
+# 注意：BOOT_INFO_STORE_{AON,FLASH} 来自 Kconfig.public 里没有 disabled
+# 选项的 choice，必有一个 =y，不能作为触发条件，否则等同无条件编入，
+# 与 app 端 BUILD_BOOT_API 预编译的 libuboot_api.a 产生符号重定义。
 if(DEFINED CONFIG_BOOT
    OR DEFINED CONFIG_BOOT_OTA_PACKAGE
    OR DEFINED CONFIG_BOOT_RECOVERY_API
    OR DEFINED CONFIG_BOOT_WDT_API
-   OR DEFINED CONFIG_BOOT_OTA_API)
+   OR DEFINED CONFIG_BOOT_OTA_API
+   OR DEFINED CONFIG_BOOT_POWER_API
+   OR DEFINED CONFIG_BOOT_FEATURES_API)
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/uboot/api/CMakeLists.txt)
         add_subdirectory(uboot/api)
     endif()

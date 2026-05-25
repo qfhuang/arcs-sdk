@@ -3,11 +3,11 @@
   "apps": [
     {
       "app_name": "uboot_ota_app_only_trigger",
-      "description": "APP-only OTA payload",
+      "description": "APP-only OTA payload (NOR-only minimal sample)",
       "images": [
         {
           "bin_path": "uboot_ota_app_only_upgrade_fw.bin.without.boot",
-          "flash_addr": "0x30040000"
+          "target": { "type": "nor", "addr": "0x30040000" }
         }
       ]
     }
