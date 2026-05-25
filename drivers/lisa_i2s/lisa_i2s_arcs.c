@@ -22,6 +22,10 @@
 #define LOG_TAG "lisa_i2s_arcs"
 #include <lisa_log.h>
 
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#endif
+
 #define I2S_CLK_IN_24M 24000000
 
 typedef enum {
@@ -1081,45 +1085,56 @@ static int arcs_i2s_trigger(lisa_device_t *dev, lisa_i2s_direction_t dir, lisa_i
 /* ===== 设备初始化函数 ===== */
 
 #ifdef CONFIG_LISA_I2S0
-static int arcs_i2s0_init(void)
+/**
+ * @brief 幂等的 I2S0 HAL 硬件初始化
+ *
+ * 启动期 _init 与唤醒后 resume_restore 共用；只配置 hal_dev / id 与 pinmux，
+ * I2S_Initialize / I2S_PowerControl 由 configure() 阶段按业务参数完成。
+ * 不分配 mutex / 堆内存。
+ */
+static int arcs_i2s0_init_hw(lisa_i2s_priv_t *priv)
 {
-    int ret = 0;
-    lisa_i2s_priv_t *priv = &i2s0_priv;
-
-    memset(priv, 0, sizeof(lisa_i2s_priv_t));
-
     priv->hal_dev = I2S0();
     priv->id = 0;
 
     lisa_i2s0_pinmux();
 
+    priv->state = LISA_I2S_STATE_IDLE;
+
     LISA_LOGD(LOG_TAG, "I2S0 initialized");
 
-    priv->state = LISA_I2S_STATE_IDLE;
-    
     return LISA_DEVICE_OK;
+}
 
+static int arcs_i2s0_init(void)
+{
+    memset(&i2s0_priv, 0, sizeof(i2s0_priv));
+    return arcs_i2s0_init_hw(&i2s0_priv);
 }
 #endif
 
 #ifdef CONFIG_LISA_I2S1
-static int arcs_i2s1_init(void)
+/**
+ * @brief 幂等的 I2S1 HAL 硬件初始化（同 arcs_i2s0_init_hw 注释）
+ */
+static int arcs_i2s1_init_hw(lisa_i2s_priv_t *priv)
 {
-    int ret = 0;
-    lisa_i2s_priv_t *priv = &i2s1_priv;
-
-    memset(priv, 0, sizeof(lisa_i2s_priv_t));
-
     priv->hal_dev = I2S1();
     priv->id = 1;
 
     lisa_i2s1_pinmux();
 
+    priv->state = LISA_I2S_STATE_IDLE;
+
     LISA_LOGD(LOG_TAG, "I2S1 initialized");
 
-    priv->state = LISA_I2S_STATE_IDLE;
-    
     return LISA_DEVICE_OK;
+}
+
+static int arcs_i2s1_init(void)
+{
+    memset(&i2s1_priv, 0, sizeof(i2s1_priv));
+    return arcs_i2s1_init_hw(&i2s1_priv);
 }
 #endif
 
@@ -1133,11 +1148,120 @@ static const lisa_i2s_api_t arcs_i2s_api = {
     .trigger = arcs_i2s_trigger,
 };
 
-/* ===== 设备注册 ===== */
+#if CONFIG_LISA_PM
+/* ===== System PM 三回调 =====
+ *
+ * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.10）：
+ * - check_idle 只读 tx_stream.state / rx_stream.state；任一非 IDLE 即视为占用
+ *   总线、阻塞 AUTO_LIGHT_SLEEP。不取 mutex、不访问 HAL，避免 PM 临界区阻塞。
+ * - prepare_suspend 调 I2S_PowerControl(OFF) + I2S_Uninitialize 清 HAL 时钟门 /
+ *   DMA / IRQ；清 priv->config 业务字段并将 stream.state 复位为 IDLE，
+ *   强制应用唤醒后重新 configure()。stream queue / fifo / mutex 等 OS / 堆
+ *   资源跨睡眠保留（由 configure() 自身的 reconfigure 路径回收）。
+ * - resume_restore 复用 arcs_i2s{0,1}_init_hw，把 HAL 拉回 _init 出口形态；
+ *   不重建 OS 资源。
+ *
+ * Red-line check（spec §5）：
+ *   1) _init_hw 不调 lisa_mutex_create / xQueueCreate / psram_calloc        ✓
+ *   2) prepare_suspend 不释放 mutex / stream.queue                          ✓
+ *   3) prepare_suspend 不调 psram_free（fifo 等堆资源保留）                  ✓
+ *   4) prepare_suspend memset 只清 priv->config；不动 mutex / queue / fifo  ✓
+ *   5) resume_restore 不重建 OS 资源                                        ✓
+ *   6) check_idle 只读 priv，无 lock / HAL / log                            ✓
+ *   7) _init_hw 幂等：suspend 已先 PowerControl(OFF) + Uninitialize；
+ *      _init_hw 内不调 HAL Initialize，仅写 hal_dev/id/pinmux                ✓
+ */
+static int32_t arcs_i2s_pm_check_idle(void *ctx)
+{
+    lisa_i2s_priv_t *priv = (lisa_i2s_priv_t *)ctx;
+    if (priv == NULL) {
+        return 1; /* 上下文异常时允许睡眠，不阻塞整机 */
+    }
+    if (priv->tx_stream.state != LISA_I2S_STREAM_STATE_IDLE) {
+        return 0;
+    }
+    if (priv->rx_stream.state != LISA_I2S_STREAM_STATE_IDLE) {
+        return 0;
+    }
+    return 1;
+}
+
+static int32_t arcs_i2s_pm_prepare_suspend(void *ctx)
+{
+    lisa_i2s_priv_t *priv = (lisa_i2s_priv_t *)ctx;
+    if (priv == NULL || priv->hal_dev == NULL) {
+        return 0;
+    }
+
+    /* 顺序：先 PowerControl(OFF) 再 Uninitialize */
+    I2S_PowerControl(priv->hal_dev, CSK_POWER_OFF);
+    I2S_Uninitialize(priv->hal_dev);
+
+    /* 仅清业务字段；mutex / tx_stream.queue / rx_stream.queue / fifo[] 保留 */
+    priv->tx_stream.state = LISA_I2S_STREAM_STATE_IDLE;
+    priv->rx_stream.state = LISA_I2S_STREAM_STATE_IDLE;
+    memset(&priv->config, 0, sizeof(priv->config));
+
+    return 0;
+}
+
 #ifdef CONFIG_LISA_I2S0
-LISA_DEVICE_REGISTER(i2s0, &arcs_i2s_api, &i2s0_priv, NULL, arcs_i2s0_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+static int32_t arcs_i2s0_pm_resume_restore(void *ctx)
+{
+    lisa_i2s_priv_t *priv = (lisa_i2s_priv_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+    return arcs_i2s0_init_hw(priv);
+}
+
+static const lisa_pm_system_ops_t arcs_i2s0_pm_ops = {
+    .check_idle      = arcs_i2s_pm_check_idle,
+    .prepare_suspend = arcs_i2s_pm_prepare_suspend,
+    .resume_restore  = arcs_i2s0_pm_resume_restore,
+};
 #endif
 
 #ifdef CONFIG_LISA_I2S1
-LISA_DEVICE_REGISTER(i2s1, &arcs_i2s_api, &i2s1_priv, NULL, arcs_i2s1_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+static int32_t arcs_i2s1_pm_resume_restore(void *ctx)
+{
+    lisa_i2s_priv_t *priv = (lisa_i2s_priv_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+    return arcs_i2s1_init_hw(priv);
+}
+
+static const lisa_pm_system_ops_t arcs_i2s1_pm_ops = {
+    .check_idle      = arcs_i2s_pm_check_idle,
+    .prepare_suspend = arcs_i2s_pm_prepare_suspend,
+    .resume_restore  = arcs_i2s1_pm_resume_restore,
+};
+#endif
+#endif /* CONFIG_LISA_PM */
+
+/* ===== 设备注册 ===== */
+
+#if CONFIG_LISA_PM && defined(CONFIG_LISA_I2S0)
+#define ARCS_I2S0_PM_OPS_PTR (&arcs_i2s0_pm_ops)
+#else
+#define ARCS_I2S0_PM_OPS_PTR NULL
+#endif
+
+#if CONFIG_LISA_PM && defined(CONFIG_LISA_I2S1)
+#define ARCS_I2S1_PM_OPS_PTR (&arcs_i2s1_pm_ops)
+#else
+#define ARCS_I2S1_PM_OPS_PTR NULL
+#endif
+
+#ifdef CONFIG_LISA_I2S0
+LISA_DEVICE_REGISTER_PM(i2s0, &arcs_i2s_api, &i2s0_priv, NULL, arcs_i2s0_init,
+                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                        ARCS_I2S0_PM_OPS_PTR, NULL);
+#endif
+
+#ifdef CONFIG_LISA_I2S1
+LISA_DEVICE_REGISTER_PM(i2s1, &arcs_i2s_api, &i2s1_priv, NULL, arcs_i2s1_init,
+                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                        ARCS_I2S1_PM_OPS_PTR, NULL);
 #endif

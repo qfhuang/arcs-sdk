@@ -23,6 +23,38 @@
 #include "lisa_bt_classic_api.h"
 #include "fs/user_fs.h"
 
+static int parse_bt_addr(const char *str, gap_bdaddr_t *addr)
+{
+    char *end = NULL;
+    unsigned long value;
+
+    if (!str || !addr) {
+        return -1;
+    }
+
+    memset(addr, 0, sizeof(*addr));
+    addr->addr_type = 0;
+
+    for (int i = 0; i < 6; i++) {
+        value = strtoul(str, &end, 16);
+        if ((end == str) || (value > 0xFF)) {
+            return -1;
+        }
+
+        addr->addr[i] = (uint8_t)value;
+        if (i < 5) {
+            if (*end != ':') {
+                return -1;
+            }
+            str = end + 1;
+        } else if (*end != '\0') {
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 static int cmd_bt_scan(int argc, char **argv)
 {
     char *end = NULL;
@@ -49,6 +81,29 @@ static int cmd_bt_scan(int argc, char **argv)
 
     LOGI("bt_scan %lu\n", value);
     return 0;
+}
+
+static int cmd_bt_disconnect_by_addr(int argc, char *argv[])
+{
+    gap_bdaddr_t addr;
+    int ret;
+
+    if (argc < 2) {
+        LOGE("Usage: bt_disconnect_addr <XX:XX:XX:XX:XX:XX>");
+        return -1;
+    }
+
+    if (parse_bt_addr(argv[1], &addr) != 0) {
+        LOGE("Invalid bluetooth address: %s", argv[1]);
+        LOGE("Usage: bt_disconnect_addr <XX:XX:XX:XX:XX:XX>");
+        return -1;
+    }
+
+    ret = lisa_bluetooth_disconnect_by_addr(&addr);
+    if (ret != 0) {
+        LOGE("Failed to disconnect device addr '%s': %d", argv[1], ret);
+    }
+    return ret;
 }
 
 int main(int argc, char **argv)
@@ -105,3 +160,6 @@ SHELL_EXPORT_PASSTROUGH(SHELL_CMD_PERMISSION(0), AT, AT>>, at_passthrough_handle
 
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
                  bt_scan, cmd_bt_scan, enable or disable bt classic scan);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_disconnect_addr, cmd_bt_disconnect_by_addr, bt disconnect device by address);

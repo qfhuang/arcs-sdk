@@ -1,15 +1,24 @@
 #include "boot_adb_storage.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 
 boot_adb_storage_result_t boot_adb_storage_prepare(const boot_adb_storage_ops_t *ops)
 {
     boot_adb_storage_path_state_t state;
+    bool fs_ops_present;
 
     if (ops == NULL || ops->default_root == NULL || ops->sdmmc_init == NULL ||
-        ops->disk_init == NULL || ops->lsfs_init == NULL || ops->mount_sd == NULL ||
-        ops->root_state == NULL || ops->mkdir == NULL) {
+        ops->disk_init == NULL) {
+        return BOOT_ADB_STORAGE_RESULT_INVALID_OPS;
+    }
+
+    fs_ops_present = ops->lsfs_init != NULL || ops->mount_sd != NULL ||
+                     ops->root_state != NULL || ops->mkdir != NULL;
+    if (fs_ops_present &&
+        (ops->lsfs_init == NULL || ops->mount_sd == NULL ||
+         ops->root_state == NULL || ops->mkdir == NULL)) {
         return BOOT_ADB_STORAGE_RESULT_INVALID_OPS;
     }
 
@@ -23,6 +32,12 @@ boot_adb_storage_result_t boot_adb_storage_prepare(const boot_adb_storage_ops_t 
 
     if (ops->disk_init(NULL) != 0) {
         return BOOT_ADB_STORAGE_RESULT_DISK_INIT_FAILED;
+    }
+
+    /* RAW-only: skip lsfs/mount/root setup. Caller asked for SDMMC sector
+     * access without FAT, so disk_access registry being populated is enough. */
+    if (!fs_ops_present) {
+        return BOOT_ADB_STORAGE_RESULT_READY;
     }
 
     if (ops->lsfs_init() != 0) {
@@ -77,20 +92,24 @@ const char *boot_adb_storage_result_string(boot_adb_storage_result_t result)
 
 #ifndef BOOT_ADB_STORAGE_UNIT_TEST
 
-#if CONFIG_ADB_SYNC && defined(CONFIG_BOOT_ADB_SDMMC_FS)
+#if CONFIG_ADB_SYNC && defined(CONFIG_BOOT_ADB_SDMMC_RAW)
 #include "lisa_device.h"
 #include "lisa_sdmmc.h"
-#include "lsfs.h"
 
 extern int disk_init(const void *dev);
-extern int lsfs_init(void);
 extern int boot_watchdog_feed(void);
+
+#if defined(CONFIG_BOOT_ADB_SDMMC_FS)
+#include "lsfs.h"
+
+extern int lsfs_init(void);
 
 static struct lsfs_mount_t boot_adb_storage_sd_mount = {
     .type = LSFS_FATFS,
     .mnt_point = BOOT_ADB_STORAGE_MOUNT_POINT,
     .fs_data = NULL,
 };
+#endif
 
 static int boot_adb_storage_sdmmc_init_wrapper(void)
 {
@@ -129,6 +148,7 @@ static int boot_adb_storage_disk_init_wrapper(const void *dev)
     return disk_init(dev);
 }
 
+#if defined(CONFIG_BOOT_ADB_SDMMC_FS)
 static int boot_adb_storage_lsfs_init_wrapper(void)
 {
     return lsfs_init();
@@ -188,19 +208,22 @@ static int boot_adb_storage_mkdir_wrapper(const char *path)
 {
     return lsfs_mkdir(path);
 }
-#endif
+#endif /* CONFIG_BOOT_ADB_SDMMC_FS */
+#endif /* CONFIG_ADB_SYNC && CONFIG_BOOT_ADB_SDMMC_RAW */
 
 boot_adb_storage_result_t boot_adb_storage_prepare_default(void)
 {
-#if CONFIG_ADB_SYNC && defined(CONFIG_BOOT_ADB_SDMMC_FS)
+#if CONFIG_ADB_SYNC && defined(CONFIG_BOOT_ADB_SDMMC_RAW)
     static const boot_adb_storage_ops_t ops = {
         .default_root = BOOT_ADB_STORAGE_DEFAULT_ROOT,
         .sdmmc_init = boot_adb_storage_sdmmc_init_wrapper,
         .disk_init = boot_adb_storage_disk_init_wrapper,
+#if defined(CONFIG_BOOT_ADB_SDMMC_FS)
         .lsfs_init = boot_adb_storage_lsfs_init_wrapper,
         .mount_sd = boot_adb_storage_mount_sd_wrapper,
         .root_state = boot_adb_storage_root_state_wrapper,
         .mkdir = boot_adb_storage_mkdir_wrapper,
+#endif
     };
 
     return boot_adb_storage_prepare(&ops);

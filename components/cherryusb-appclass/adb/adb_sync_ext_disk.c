@@ -36,7 +36,7 @@ static uint32_t adb_sync_ext_disk_ticks_to_ms(uint32_t ticks)
 #endif
 
 #ifdef CONFIG_BOOT_ADB
-#include "../../../system/uboot/src/boot_flash.h"
+#include "boot_flash.h"
 #include "cache.h"
 #include "lib_sdc.h"
 #if defined(CONFIG_BOOT_ADB_SDMMC_RAW)
@@ -118,22 +118,55 @@ static void adb_sync_ext_disk_boot_flash_stage_buf_put(void)
     boot_flash_stage_buf_from_psram = false;
 }
 
-static void adb_sync_ext_disk_boot_watchdog_feed(void)
-{
-    extern int boot_watchdog_feed(void);
-
-    boot_watchdog_feed();
-}
 #endif
 
-__attribute__((weak)) bool adb_sync_ext_disk_policy_can_access(const char *name, uint64_t addr, uint64_t size,
-                                                               bool write)
+/* Policy ops registered by the caller (NULL = no caller has registered yet,
+ * see adb_sync_ext_disk.h for default semantics). */
+static const struct adb_sync_ext_disk_policy_ops *g_policy_ops;
+
+void adb_sync_ext_disk_set_policy(const struct adb_sync_ext_disk_policy_ops *ops)
 {
-    (void)name;
-    (void)addr;
-    (void)size;
-    (void)write;
+    g_policy_ops = ops;
+}
+
+/* Runtime hooks 与 policy 正交，单独 setter。 */
+static const struct adb_sync_ext_disk_runtime_ops *g_runtime_ops;
+
+void adb_sync_ext_disk_set_runtime_ops(const struct adb_sync_ext_disk_runtime_ops *ops)
+{
+    g_runtime_ops = ops;
+}
+
+/* 长块 erase/write 中的协作 yield 点：组件不反向依赖任何 wdt 实现，
+ * 由 caller 通过 runtime_ops->yield 注入；未注册即 no-op。 */
+static void adb_sync_ext_disk_yield(void)
+{
+    if (g_runtime_ops != NULL && g_runtime_ops->yield != NULL) {
+        g_runtime_ops->yield();
+    }
+}
+
+static bool adb_sync_ext_disk_policy_can_access(const char *name, uint64_t addr, uint64_t size, bool write)
+{
+    if (g_policy_ops != NULL && g_policy_ops->can_access != NULL) {
+        return g_policy_ops->can_access(name, addr, size, write);
+    }
     return true;
+}
+
+static int adb_sync_ext_disk_policy_write_start(const char *name, uint64_t addr, uint64_t size)
+{
+    if (g_policy_ops != NULL && g_policy_ops->write_start != NULL) {
+        return g_policy_ops->write_start(name, addr, size);
+    }
+    return 0;
+}
+
+static void adb_sync_ext_disk_policy_write_done(const char *name, uint64_t addr, uint64_t size)
+{
+    if (g_policy_ops != NULL && g_policy_ops->write_done != NULL) {
+        g_policy_ops->write_done(name, addr, size);
+    }
 }
 
 static bool adb_sync_ext_disk_is_sdmmc_raw(const char *name)
@@ -163,21 +196,6 @@ __attribute__((weak)) int adb_sync_ext_disk_prepare_sdmmc_raw(void)
 #else
     return -1;
 #endif
-}
-
-__attribute__((weak)) int adb_sync_ext_disk_policy_write_start(const char *name, uint64_t addr, uint64_t size)
-{
-    (void)name;
-    (void)addr;
-    (void)size;
-    return 0;
-}
-
-__attribute__((weak)) void adb_sync_ext_disk_policy_write_done(const char *name, uint64_t addr, uint64_t size)
-{
-    (void)name;
-    (void)addr;
-    (void)size;
 }
 
 static uint64_t adb_sync_ext_disk_final_size(const struct adb_sync_ext_disk_ctx *ctx)
@@ -251,9 +269,9 @@ static int adb_sync_ext_disk_boot_flash_ensure_erased(struct adb_sync_ext_disk_c
 
     erase_len = (uint32_t)(required_size - ctx->erased_size);
     begin_tick = adb_sync_ext_disk_ticks_now();
-    adb_sync_ext_disk_boot_watchdog_feed();
+    adb_sync_ext_disk_yield();
     r = boot_flash_erase(adb_sync_ext_disk_boot_flash_ptr(ctx->start_addr + ctx->erased_size), erase_len);
-    adb_sync_ext_disk_boot_watchdog_feed();
+    adb_sync_ext_disk_yield();
     if (r) {
         ADB_LOGE("boot raw flash erase failed, addr:0x%08x size:0x%08x err:%d\n",
                  (uint32_t)(ctx->start_addr + ctx->erased_size), erase_len, r);
@@ -282,9 +300,9 @@ static int adb_sync_ext_disk_boot_flash_program(struct adb_sync_ext_disk_ctx *ct
     }
 
     begin_tick = adb_sync_ext_disk_ticks_now();
-    adb_sync_ext_disk_boot_watchdog_feed();
+    adb_sync_ext_disk_yield();
     r = boot_flash_write(adb_sync_ext_disk_boot_flash_ptr(flash_addr), (uint8_t *)data, len);
-    adb_sync_ext_disk_boot_watchdog_feed();
+    adb_sync_ext_disk_yield();
     if (r) {
         ADB_LOGE("boot raw flash write failed, addr:0x%08x size:0x%08x err:%d\n",
                  (uint32_t)flash_addr, len, r);
@@ -455,10 +473,10 @@ adb_sync_ext_disk_ctx_init(const char *name, uint64_t start_addr, uint64_t size,
 
 #ifdef CONFIG_BOOT_ADB
     if (ctx->direct_flash && write) {
-        adb_sync_ext_disk_boot_watchdog_feed();
+        adb_sync_ext_disk_yield();
         boot_flash_session_begin();
         ctx->direct_flash_session_active = true;
-        adb_sync_ext_disk_boot_watchdog_feed();
+        adb_sync_ext_disk_yield();
     }
 #endif
 
@@ -500,7 +518,9 @@ static int adb_sync_ext_disk_flush(struct adb_sync_ext_disk_ctx *ctx)
     }
 #endif
 
+    adb_sync_ext_disk_yield();
     r = disk_access_write(ctx->name, ctx->buf, ctx->curr_sec, 1);
+    adb_sync_ext_disk_yield();
     if (r) {
         return r;
     }
@@ -596,7 +616,9 @@ static int adb_sync_ext_disk_write_align_start_sector(struct adb_sync_ext_disk_c
             }
         }
 #endif
+        adb_sync_ext_disk_yield();
         r = disk_access_write(ctx->name, write_ptr, ctx->curr_sec, sector_count);
+        adb_sync_ext_disk_yield();
 #if defined(CONFIG_BOOT_ADB) && defined(CONFIG_BOOT_ADB_BACKEND_CHERRYUSB)
         if (shadow_buf != NULL && shadow_buf != ctx->align_buf) {
             inram_free(shadow_buf);
@@ -637,7 +659,7 @@ int adb_sync_ext_disk_write(struct adb_sync_ext_disk_ctx *ctx, const uint8_t *da
 
 #ifdef CONFIG_BOOT_ADB
     if (ctx->direct_flash) {
-        adb_sync_ext_disk_boot_watchdog_feed();
+        adb_sync_ext_disk_yield();
         while (len != 0U) {
             if (ctx->buf_idx == 0U && len >= BOOT_FLASH_ERASE_SIZE) {
                 uint32_t direct_len = (len / BOOT_FLASH_ERASE_SIZE) * BOOT_FLASH_ERASE_SIZE;
@@ -741,10 +763,12 @@ adb_sync_ext_disk_read(struct adb_sync_ext_disk_ctx *ctx, uint8_t *data, uint32_
 
     if (adb_sync_ext_disk_is_sdmmc_raw(ctx->name)) {
         sector_count = (len / ctx->sec_size) + ((len % ctx->sec_size) ? 1u : 0u);
+        adb_sync_ext_disk_yield();
         r = (int)gm_sdc_api_sdcard_sector_read(ADB_SYNC_EXT_DISK_SD_PORT,
                                                (u32)ctx->curr_sec,
                                                sector_count,
                                                data);
+        adb_sync_ext_disk_yield();
         if (r != 0) {
             return r;
         }
@@ -756,7 +780,9 @@ adb_sync_ext_disk_read(struct adb_sync_ext_disk_ctx *ctx, uint8_t *data, uint32_
 #endif
 
     sector_count = (len / ctx->sec_size) + ((len % ctx->sec_size) ? 1u : 0u);
+    adb_sync_ext_disk_yield();
     r = disk_access_read(ctx->name, data, ctx->curr_sec, sector_count);
+    adb_sync_ext_disk_yield();
     if (r) {
         return r;
     }

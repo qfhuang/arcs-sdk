@@ -45,6 +45,23 @@ config LWIP_SOCKET_UDP_TX_COPY
         Copy UDP and RAW socket payloads into lwIP-owned buffers in
         sendto/sendmsg without enabling the broader WiFi/L2 TX_BUF_COPY path.
 
+config LWIP_TCPIP_CORE_LOCKING_INPUT
+    int "lwIP TCP/IP core locking input"
+    default 1
+    range 0 1
+    help
+        Value assigned to LWIP_TCPIP_CORE_LOCKING_INPUT in lwipopts.h.
+        The default keeps the existing input processing model.
+
+config LWIP_PBUF_POOL_SIZE
+    int "lwIP pbuf pool size"
+    default 0
+    range 0 4096
+    help
+        Value assigned to PBUF_POOL_SIZE in lwipopts.h.
+        The default keeps the existing project behavior. Increasing this
+        value allocates more lwIP pbuf pool memory and may affect RAM usage.
+
 config LWIP_NETAL_TX_BUF_SIZE
     int "lwip net-al tx buffer size"
     default 1536

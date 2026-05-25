@@ -474,8 +474,6 @@ ota.tar:
 
 - `CONFIG_BOOT_CONTROL_STORE_EASYFLASH`
   - 选择 EasyFlash 作为 request 默认后端
-- `CONFIG_BOOT_CONTROL_STORE_TEST`
-  - 选择内存 test backend，仅用于 Unity 测试构建
 - `CONFIG_BOOT_OTA_SOURCE_TF`
   - 启用 TF 文件 reader
   - 依赖 `CONFIG_BOOT_SECOND_STAGE`

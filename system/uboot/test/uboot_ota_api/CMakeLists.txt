@@ -25,8 +25,8 @@ add_executable(tests
     ${PRJ_ROOT}/api/uboot_ota_api.c
     ${PRJ_ROOT}/src/boot_ota_lifecycle.c
     ${PRJ_ROOT}/src/boot_ota_request.c
-    ${PRJ_ROOT}/src/boot_control_store_test.c
     ${PRJ_ROOT}/src/boot_ota_source.c
+    boot_control_store_test.c
     test_uboot_ota_api.c
 )
 

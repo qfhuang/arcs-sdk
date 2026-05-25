@@ -22,7 +22,6 @@ endif()
 set(PRJ_ROOT ../..)
 
 add_executable(tests
-    ${PRJ_ROOT}/src/boot_adb_disk_policy.c
     ${PRJ_ROOT}/src/adb/adb_sync_ext_disk.c
     test_boot_adb_raw_policy.c
 )
@@ -30,6 +29,7 @@ add_executable(tests
 target_include_directories(tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/disk
+    ${PRJ_ROOT}/include
     ${PRJ_ROOT}/src
     ${PRJ_ROOT}/src/adb
 )
