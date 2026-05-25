@@ -2786,9 +2786,10 @@ static void adb_sync_task(void *arg)
 	if (!ctx->closing) {
 		adb_close(s->local_id, s->remote_id);
 	}
-	ctx->task = NULL;
 	xSemaphoreGive(ctx->exit_sem);
-	vTaskDelete(NULL);
+	for (;;) {
+		vTaskSuspend(NULL);
+	}
 }
 
 static int adb_sync_open(struct adb_service *s, const uint8_t *args)
@@ -2910,9 +2911,10 @@ static int adb_sync_close(struct adb_service *s)
 		if (ctx->exit_sem != NULL &&
 		    xSemaphoreTake(ctx->exit_sem, pdMS_TO_TICKS(3000)) != pdTRUE) {
 			ADB_LOGE("sync task exit timeout, force delete\n");
-			vTaskDelete(ctx->task);
-			ctx->task = NULL;
 		}
+		vTaskDelete(ctx->task);
+		ctx->task = NULL;
+		vTaskDelay(pdMS_TO_TICKS(5));
 	}
 
 	if (ctx->curr_pkt) {

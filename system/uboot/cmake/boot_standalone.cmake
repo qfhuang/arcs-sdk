@@ -134,11 +134,23 @@ _boot_standalone_bool_from_configs(
     BOOT_ADB_BACKEND_CHERRYUSB
     ${_BOOT_STANDALONE_CONFIG_SCAN_FILES}
 )
+if(NOT DEFINED BOARD)
+    set(BOARD arcs_evb CACHE STRING "Target board")
+endif()
 
 set(_BOOT_STANDALONE_REQUIRED_CONFIGS "")
 list(APPEND _BOOT_STANDALONE_REQUIRED_CONFIGS
     "# CONFIG_LINK_OPTION_LISTENAI_LIBRARY_WHOLE_ARCHIVE is not set"
     "CONFIG_LINK_OPTION_LISTENAI_LIBRARY_GROUP=y"
+)
+
+# Boot 自身的 Kconfig 树不引入板级 Kconfig（避免 SoC 默认值冲掉 boot link
+# script 期望的内存布局），但仍然需要让 Kconfig.public 里 select if
+# BOARD_<X> 之类的判定可见当前板。把 CMake BOARD 提升成对应的 CONFIG
+# 符号注入即可，不依赖 BOARD_KCONFIG_PATH。
+string(TOUPPER "${BOARD}" _BOOT_STANDALONE_BOARD_UPPER)
+list(APPEND _BOOT_STANDALONE_REQUIRED_CONFIGS
+    "CONFIG_BOARD_${_BOOT_STANDALONE_BOARD_UPPER}=y"
 )
 
 if(_BOOT_STANDALONE_ENABLE_BOOT_ADB OR _BOOT_STANDALONE_ENABLE_BOOT_ADB_SYNC)
@@ -233,10 +245,6 @@ find_package(listenai-cmake REQUIRED HINTS ${BOOT_STANDALONE_UBOOT_ROOT} ${_BOOT
 project(${BOOT_STANDALONE_PROJECT_NAME} C CXX ASM)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
-if(NOT DEFINED BOARD)
-    set(BOARD arcs_evb CACHE STRING "Target board")
-endif()
-
 message(STATUS "boot target board: ${BOARD}")
 
 listenai_include_directories(
@@ -298,6 +306,11 @@ if(DEFINED CONFIG_BOOT_DISPLAY)
     endforeach()
 endif()
 
+listenai_add_linker_memory(
+    FILE ${BOOT_STANDALONE_UBOOT_ROOT}/linker/boot-wifi-memory.ld
+    SORT_KEY "05-boot"
+)
+
 listenai_add_linker_section(
     FILE ${BOOT_STANDALONE_UBOOT_ROOT}/linker/boot-components.ld
     SLOT COMPONENTS
@@ -328,7 +341,9 @@ listenai_compile_definitions(
     CONFIG_MEM_ILM_SIZE=0x4000
     CONFIG_MEM_DLM_BASE=0x00100000
     CONFIG_MEM_DLM_SIZE=0x2000
-    CONFIG_MEM_INTERRUPT_STACK_SIZE=0x2000
+    CONFIG_MEM_IPC_BASE=0x2004E000
+    CONFIG_MEM_IPC_SIZE=0x2000
+    CONFIG_MEM_INTERRUPT_STACK_SIZE=0x1800
     CONFIG_MEM_HEAP_SIZE=512
 )
 

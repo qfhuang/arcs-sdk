@@ -8,7 +8,16 @@
 #include <string.h>
 
 #include "arcs_ap.h"
+#include "boot_info_store.h"
 #include "chip.h"
+
+/* boot_info bit layout (mirrors struct boot_info in uboot/boot_config.h):
+ *   reboot_cnt : bits 0..7
+ *   req        : bit 31
+ * We touch only those two bits via raw R/M/W to keep this file independent
+ * of the uboot-internal boot_config.h. */
+#define BOOT_INFO_REBOOT_CNT_MASK 0xFFu
+#define BOOT_INFO_REQ_BIT         (1u << 31)
 
 static void do_reboot(void)
 {
@@ -18,20 +27,14 @@ static void do_reboot(void)
 
 static void do_recovery(void)
 {
-	struct boot_info {
-		uint32_t reboot_cnt: 8;
-		uint32_t recover_reason: 8;
-		uint32_t reserved: 15;
-		uint32_t req: 1;
-	};
-
 	uint32_t rstCause;
 	rstCause = IP_AON_CTRL->REG_SYSRST_STATUS.all;
 	IP_AON_CTRL->REG_SYSRST_STATUS.all = rstCause;
 
-	struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
-	info->req = 1;
-	info->reboot_cnt = 0;
+	uint32_t raw = boot_info_store_get_raw();
+	raw &= ~BOOT_INFO_REBOOT_CNT_MASK;
+	raw |= BOOT_INFO_REQ_BIT;
+	boot_info_store_put_raw(raw);
 
 	IP_AON_IOMUX->REG_PAD_AON_GPIOB_03.all &= ~(0b1111 << 21);
 	IP_AON_IOMUX->REG_PAD_AON_GPIOB_03.all |= (0b1110 << 21);

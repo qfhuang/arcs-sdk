@@ -159,18 +159,8 @@ def check_kconfig_public() -> None:
     assert_contains(content, "menuconfig BOOT_OTA_PACKAGE", "缺少 BOOT_OTA_PACKAGE 总开关")
     assert_contains(
         content,
-        "default BOOT_CONTROL_STORE_FLASH if BOOT_OTA_API",
-        "BOOT_OTA_API 路径应默认 flash store，避免 APP 显式配置 backend",
-    )
-    assert_contains(
-        content,
         "select LISA_FLASH",
         "BOOT_OTA_API 应内部吸收 flash backend 依赖，避免 APP 额外显式开启",
-    )
-    assert_contains(
-        content,
-        "BOOT_CONTROL_STORE_FLASH || BOOT_OTA_API",
-        "BOOT_CONTROL_STORE_BASE_ADDR 需要在 BOOT_OTA_API 启用时可配置",
     )
     assert_contains(
         content,
@@ -434,25 +424,10 @@ def check_api_cmake() -> None:
         "listenai_library_sources_ifdef(\n    CONFIG_BOOT\n",
         "uboot/api/CMakeLists.txt 不应再依赖 CONFIG_BOOT 才编译 API",
     )
-    assert_not_contains(
-        content,
-        "CONFIG_BOOT_OTA_API\n    uboot_ota_api.c\n    ../src/boot_ota_lifecycle.c\n    ../src/boot_ota_request.c\n    boot_control_store_lisa_flash.c",
-        "uboot/api/CMakeLists.txt 不应在 OTA API 路径硬编码 flash backend",
-    )
     assert_contains(
         content,
-        "CONFIG_BOOT_CONTROL_STORE_FLASH",
-        "uboot/api/CMakeLists.txt 必须支持 flash backend 条件编译",
-    )
-    assert_contains(
-        content,
-        "CONFIG_BOOT_CONTROL_STORE_NONE",
-        "uboot/api/CMakeLists.txt 必须支持 none backend 条件编译",
-    )
-    assert_contains(
-        content,
-        "CONFIG_BOOT_CONTROL_STORE_TEST",
-        "uboot/api/CMakeLists.txt 必须支持 test backend 条件编译",
+        "boot_control_store_lisa_flash.c",
+        "uboot/api/CMakeLists.txt 必须在 OTA / Recovery 路径编入 flash backend",
     )
     assert_contains(
         content,

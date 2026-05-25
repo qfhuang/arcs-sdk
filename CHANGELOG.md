@@ -1,5 +1,105 @@
 # Change Log
 
+## [0.1.7] - 2026-05-22:
+
+- All changes since 0.1.6
+
+### Changed:
+  - boot/uboot:
+    - 多轮子模块升级，引入 store-based recovery、SHA-256 HSU OTA 校验和 CRC32 hardening
+    - 支持 mixed nor+sdraw OTA target、SDMMC RAW-only 与 BOOT_OTA_SKIP_UNCHANGED 开关
+    - libuboot_api.a 拆库、arcs_evb 接入 display OTA UI
+    - 优化 boot 占用 SRAM，引入 boot_info_store 抽象层与 flash 默认后端
+  - runtime_ops 解耦:
+    - lisa_sdmmc 和 components/adb 改用 runtime_ops，消除对 boot_watchdog/uboot 的反向依赖
+    - 删除过时 boot_watchdog 并下沉 uboot 资源
+    - lisa_flash 移除对 ARCS_HAL_IPC 的强制依赖
+  - hal:
+    - wifi_bt 库多版本滚动更新到 20260430
+    - 修复 IPC print bounds 与 sdmmc erase 问题
+  - modem/4G:
+    - 优化 ml307 4G 传输速率与默认传输编码模式
+    - 规整 modem 速率测试示例命名与文档
+  - drivers:
+    - lisa_pwm 支持模式极性配置
+    - cherryusb/adb 接入 boot recovery handshake 校验
+  - soc/dual_core: 双核 WiFi 内存布局抽到 Kconfig，跨核地址访问加固
+  - soc/arcs/hal: urpc 线程 stack 支持 Kconfig 配置
+  - ci:
+    - AI review 从 Anthropic Messages API 迁移到 OpenAI Responses API
+    - 大 MR 自动切换概要审查模式并跳过 modules/ 第三方库
+    - submodule 缓存清理 stale lock，AI review 切换至 docker_codex_cli runner
+  - modules/mbedtls: 优化 socket 适配
+  - docs:
+    - 前端文档站接入 AI 助手
+    - 补充 CV/XTTS/Translation/Tuner/WSP 算法组件文档
+    - cAT 示例提取为独立索引页，规整示例目录与标题
+
+### Fixed:
+  - adb:
+    - 修复 task 自删导致的静态 TCB use-after-free
+    - NAND/SDMMC raw 慢 IO 路径补 yield 喂狗
+    - 忽略 USB 零长度包避免虚假 malloc error
+    - shell_task stack 提升至 8 KB
+    - ADB sync ext disk policy 改为显式 ops 注册
+    - 改用公共 boot_flash.h 头文件
+  - sdmmc: 修复 arcs_evb 无 TF 卡时误触发 boot recovery
+  - soc: soc_pre_init 阶段清除 ROM code 遗留的 GPIO 中断使能
+  - lwip: 适配 hal 2.2.1 socket 接口
+  - 4G/ml307: 修复文本模式下数据解析异常
+  - bt_audio: 改进 lifecycle 处理
+  - acomp/xtts: do_cleanup 释放 IPC stream channel
+  - tinyusb: 修复导出错误的包含目录导致 letter_shell 误用 uboot 配置头
+  - drivers/lisa_camera: 修正 tc6036 VGA 窗口配置与 UVC 格式设置时序
+  - samples:
+    - mqtt sample 与 wifi_pm demo 移除硬编码 WiFi 凭据
+    - recovery_basic 默认 app 地址对齐到 0x40000
+    - flash OTA 包大小默认更新为 0xFE1C
+  - ci/ai-review: 流式请求 UTF-8、429 重试、错误日志增强，移除推理痕迹泄漏
+
+### Added:
+  - 语言绑定:
+    - lua: 新增 Lua 解释器接入
+      - 提供 shell 交互式 REPL
+      - 支持 USB MSC 导入并运行 Lua 脚本
+      - 自动生成 LISA driver FFI bindings，启用 GPIOA/GPIOB/I2C
+      - 新增 LVGL display/touch binding 工程
+      - 提供 blink.lua 示例与 lisa.msleep helper
+    - zig: 新增实验性 Zig 语言支持
+      - 完整 Zig 工具链与 sample adapter 接入
+      - adapter 作为 modules/zig 子模块独立维护
+      - CI 切换到 Zig-enabled Ubuntu runner，兼容 Zig 0.13
+      - 配套实验性 Zig 文档与 sample 验证规范
+  - lisa_pm: 新增低功耗管理框架
+    - 应用级 sleep callback 与 API 收敛
+    - ILM/DLM snapshot 与 PSRAM NOLOAD 段管理
+    - 设备侧 wakeup-source API
+    - 各 lisa 驱动接入 system PM 三回调
+    - console flush 链路与 vrtc_init 初始化内化
+    - 新增 wifi_ps 示例（basic/mqtt/gpio_wakeup 三子工程）与设计文档
+  - samples:
+    - demo: 新增 NES 游戏 demo，支持 LVGL 显示、LISA_AUDIO、SD 卡 ROM 加载和 USB Host 键盘输入
+    - network: 新增 4G 速率测试示例
+    - drivers: 新增 lisa_pwm 对齐模式示例
+    - bluetooth: 新增 AVRCP key 日志，a2dp_source NVS 初始化，wifi+a2dp coex threads 命令
+    - subsys/cae: 新增 CAE UAC 验证示例
+  - drivers:
+    - 新增 GC9307 显示驱动和 CHSC6540 触摸驱动
+    - lisa_camera 支持 dvp+i2c 双摄切换
+    - lite_adc 新增 MIC1 增益配置
+  - acomp: 新增 CAE 组件
+  - system:
+    - 新增 sys_chip_id_get 跨芯片 API
+    - 新增 sys_reset_reason 跨芯片 API
+    - PMU 接管 SYSRST_STATUS snapshot，应用层可读复位原因
+  - bluetooth:
+    - 新增 BLE netcfg 自定义操作处理与数据发送
+    - 新增 classic shell connect 命令
+    - 新增 playback drain API
+  - coex: 支持运行时 wifi 与 iperf 参数配置
+
+### Deprecated:
+
 ## [0.1.6] - 2026-04-22:
 
 - All changes since 0.1.5
