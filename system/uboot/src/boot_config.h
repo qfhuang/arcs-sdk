@@ -8,9 +8,6 @@
 
 #define BOOT_PROTECT_AREA_SIZE (256 * 1024)
 
-#define BOOT_CONFIG_AREA_BASE 0x3003d000
-#define BOOT_CONFIG_AREA_SIZE (4096)
-
 #ifndef CONFIG_MEM_FLASH_BASE
 #define CONFIG_MEM_FLASH_BASE 0x30000000UL
 #endif
@@ -28,36 +25,6 @@ static inline uint32_t boot_default_app_addr_get(void)
 {
     return BOOT_DEFAULT_APP_ADDRESS;
 }
-
-
-#if BOOT_CONFIG_AREA_BASE % 4096 != 0
-#error "BOOT_CONFIG_AREA_BASE must be aligned to 4096"
-#endif
-
-#if BOOT_CONFIG_AREA_SIZE < 4096
-#error "BOOT_CONFIG_AREA_SIZE must be greater than 4096"
-#endif
-
-#if BOOT_CONFIG_AREA_SIZE % 4096 != 0
-#error "BOOT_CONFIG_AREA_SIZE must be aligned to 4096"
-#endif
-
-#define BOOT_CONFIG_VERSION 1
-#define BOOT_CONFIG_TAG     0x4C534243
-
-#define FLASH_ERASE_EVERY_TIME 1
-
-struct boot_cfg_hr {
-    uint32_t tag;
-    uint8_t version;
-    uint8_t size;
-    uint8_t sum;
-} __attribute__((packed));
-
-struct boot_config {
-    struct boot_cfg_hr hr;
-    uint8_t recover;
-} __attribute__((packed));
 
 struct boot_info {
     uint32_t reboot_cnt: 8;
@@ -80,83 +47,6 @@ enum {
     RECOVER_REASON_MAX,
 };
 
-static inline struct boot_cfg_hr *boot_config_load_by_addr(uint8_t *addr)
-{
-    struct boot_cfg_hr *cfg = (struct boot_cfg_hr *)addr;
-    if (cfg->tag != BOOT_CONFIG_TAG) {
-        return NULL;
-    }
-
-    return cfg;
-}
-
-static inline const struct boot_cfg_hr *boot_config_load(uint8_t **next_addr)
-{
-    uint8_t *base = (uint8_t *)BOOT_CONFIG_AREA_BASE;
-    uint8_t *end = base + BOOT_CONFIG_AREA_SIZE;
-    struct boot_cfg_hr *cfg;
-    struct boot_cfg_hr *cfg_next;
-
-    cfg = boot_config_load_by_addr(base);
-
-#if !FLASH_ERASE_EVERY_TIME
-    while (cfg != NULL && base < end) {
-        base += sizeof(struct boot_cfg_hr);
-        base += cfg->size;
-
-        cfg_next = boot_config_load_by_addr(base);
-        if (cfg_next == NULL) {
-            break;
-        }
-
-        cfg = cfg_next;
-    }
-#endif
-
-    if (next_addr) {
-        *next_addr = base;
-    }
-
-    return cfg;
-}
-
-static inline bool boot_config_is_valid(const struct boot_config *cfg)
-{
-    if (cfg == NULL) {
-        return false;
-    }
-
-    if (cfg->hr.tag != BOOT_CONFIG_TAG) {
-        return false;
-    }
-
-    if (cfg->hr.version != BOOT_CONFIG_VERSION) {
-        return false;
-    }
-
-    if (cfg->hr.size != (sizeof(struct boot_config) - sizeof(struct boot_cfg_hr))) {
-        return false;
-    }
-
-    return true;
-}
-
-static inline const struct boot_config *boot_config_load_valid(uint8_t **next_addr)
-{
-    const struct boot_config *cfg = (const struct boot_config *)boot_config_load(next_addr);
-
-    if (!boot_config_is_valid(cfg)) {
-        return NULL;
-    }
-
-    return cfg;
-}
-
-static inline bool boot_config_has_recovery_request(const struct boot_config *cfg)
-{
-    return boot_config_is_valid(cfg) && cfg->recover != 0;
-}
-
 #ifdef CONFIG_BOOT_VADDR_REMAP
 
 /* Runtime partition descriptor stored in AON register */
@@ -171,12 +61,18 @@ struct boot_partition_info {
 
 #endif
 
-/* 注意: 不要在BOOT第一阶段使用以下API */
-void boot_config_init(void);
-void boot_config_set_recover(uint8_t mode);
-int boot_config_save(void);
-int boot_recovery_hardware_enter(void);
-int boot_recovery_hardware_exit(void);
+/* AON-only: arms recovery for the next boot via the AON request bit. Not persisted. */
 void boot_recovery_software_enter(void);
+
+/*
+ * Clear the persistent recovery flag in boot_control_store and reset the
+ * transient AON markers (req / recover_reason / reboot_cnt) so the next boot
+ * exits recovery and runs the application.
+ *
+ * Internal helper for boot/recovery shell commands; intentionally not exposed
+ * via the public uboot_recovery_api header so app code cannot exit hard
+ * recovery silently — the user must re-enter recovery shell to call this.
+ */
+int boot_recovery_clear(void);
 
 #endif

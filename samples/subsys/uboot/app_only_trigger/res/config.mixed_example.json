@@ -1,0 +1,40 @@
+{
+  "//doc": [
+    "完整的 nor + sdraw 混合 OTA 示例（仅作模板，不被默认构建打包）",
+    "",
+    "用法：",
+    "  1) 准备 sdraw 用 payload，放到本目录或用 --base-dir 指定路径",
+    "  2) 复制本文件为 config.json 后再修改，或通过 --config 指定本文件：",
+    "       python3 system/uboot/tools/package_ota.py \\",
+    "         --config samples/subsys/uboot/app_only_trigger/res/config.mixed_example.json \\",
+    "         --txz build/ota_mixed.txz",
+    "",
+    "字段说明：",
+    "  target.type=\"nor\"   addr 是 NOR Flash 物理地址（>= CONFIG_MEM_FLASH_BASE）",
+    "  target.type=\"sdraw\" addr 是 SD 卡的字节偏移，必须按运行时查询的 sector_size 对齐",
+    "                      末尾不足整 sector 由 boot 侧自动 0xFF 填充",
+    "",
+    "兼容旧字段：把 target 换成 \"flash_addr\": \"0xXXXXXXXX\" 等价于 nor 目标，",
+    "package_ota.py 会自动转换。",
+    "",
+    "boot 侧需启用 CONFIG_BOOT_OTA_TARGET_SDRAW（在 LISA_SDMMC_DEVICE 已开启的工程",
+    "里默认 on，例如 samples/subsys/uboot/recovery_basic）。"
+  ],
+  "version": "1.0",
+  "apps": [
+    {
+      "app_name": "uboot_ota_app_only_trigger",
+      "description": "Mixed nor+sdraw OTA template",
+      "images": [
+        {
+          "bin_path": "uboot_ota_app_only_upgrade_fw.bin.without.boot",
+          "target": { "type": "nor", "addr": "0x30040000" }
+        },
+        {
+          "bin_path": "your_sdraw_payload.bin",
+          "target": { "type": "sdraw", "addr": "0x10000000" }
+        }
+      ]
+    }
+  ]
+}

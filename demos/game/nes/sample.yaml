@@ -1,0 +1,7 @@
+tests:
+  demos.game.nes:
+    programmer: arcs
+    runner: uart
+    log_analyzer:
+      type: "regex"
+      pattern: "Game NES sample start"

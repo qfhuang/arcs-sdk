@@ -2,10 +2,7 @@
 # tree so standalone boot builds can reference them.
 config BOOT_CONTROL_STORE_BASE_ADDR
     hex
-    default 0x3003E000 if BOOT_ADB_SYNC
-    default 0x30026000 if BOOT_OTA_SOURCE_TF
-    default 0x3001A000 if BOOT_SECOND_STAGE && BOOT_OTA_PACKAGE
-    default 0x30F00000
+    default 0x3003F000
 
 config BOOT_CONTROL_STORE_SIZE
     int

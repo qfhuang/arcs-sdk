@@ -139,7 +139,7 @@ void bt_stack_ble_disconnect(uint8_t conidx, uint8_t reason)
 void bt_stack_ble_scan_start(uint8_t scan_id, uint8_t type, uint8_t phy, uint16_t scan_intv, uint16_t scan_win)
 {
     ble_gap_scan_prepare(scan_id);
-    ble_gap_scan_start(scan_id, type, phy, scan_intv, scan_win);
+    ble_gap_scan_start(scan_id, type, phy, scan_intv, scan_win, 0);
 }
 
 void bt_stack_ble_scan_stop(uint8_t scan_id)
