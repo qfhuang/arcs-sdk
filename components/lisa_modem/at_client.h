@@ -80,15 +80,22 @@ typedef at_line_stream_claim_t (*at_line_stream_claim_fn)(const uint8_t *line_pr
                                                           void *user_data,
                                                           void **claim_ctx);
 
+/* Return the number of bytes consumed from data, or a negative value on error. */
 typedef int (*at_line_stream_consume_fn)(void *claim_ctx, const uint8_t *data,
                                          size_t len, bool line_complete,
                                          void *user_data);
+
+typedef bool (*at_line_stream_is_complete_fn)(void *claim_ctx, void *user_data);
+
+typedef bool (*at_line_stream_raw_mode_fn)(void *claim_ctx, void *user_data);
 
 typedef void (*at_line_stream_finish_fn)(void *claim_ctx, bool success, void *user_data);
 
 typedef struct {
     at_line_stream_claim_fn claim;
     at_line_stream_consume_fn consume;
+    at_line_stream_is_complete_fn is_complete;
+    at_line_stream_raw_mode_fn raw_mode;
     at_line_stream_finish_fn finish;
 } at_line_stream_handler_t;
 
@@ -270,6 +277,14 @@ bool at_client_exec_cmd(at_client_t *client, const at_cmd_desc_t *desc, void *us
  */
 bool at_client_exec_text_cmd(at_client_t *client, const char *command,
                              char *response, size_t size, uint32_t timeout_ms);
+
+/**
+ * @brief Execute an AT command whose URC is followed by fixed-length binary data
+ */
+bool at_client_exec_binary_cmd(at_client_t *client, const char *command,
+                               const char *data_urc, uint8_t *response,
+                               size_t size, size_t *out_len,
+                               uint32_t timeout_ms);
 
 /**
  * @brief Execute AT command with formatted command string

@@ -15,6 +15,10 @@
 #include <string.h>
 #include <lisa_mutex.h>
 
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#endif
+
 #define LOG_TAG "arcs_aon_timer"
 #include <lisa_log.h>
 
@@ -297,33 +301,105 @@ static const lisa_hwtimer_api_t arcs_aon_timer_api = {
     .set_callback = arcs_aon_timer_set_callback,
 };
 
-/* AON Timer 初始化函数 */
-static int arcs_aon_timer_init(void)
+/**
+ * @brief OS 资源初始化（mutex），仅 _init 阶段调用一次，跨 suspend/resume 保留
+ */
+static int arcs_aon_timer_init_resources(arcs_aon_timer_priv_data_t *priv)
 {
     /* 根据配置选择时钟源 */
 #ifdef CONFIG_LISA_HWTIMER_ARCS_AON_TIMER_CLK_XO32K
     /* 使用外部32K晶振，固定频率 */
-    arcs_aon_timer_priv.frequency_hz = AON_TIMER_CLK_XO32K;
+    priv->frequency_hz = AON_TIMER_CLK_XO32K;
 #else
     /* 使用内部RC32K，通过CRM动态获取频率 */
-    arcs_aon_timer_priv.frequency_hz = CRM_GetSrcFreq(CRM_IpSrcAon32kClk);
+    priv->frequency_hz = CRM_GetSrcFreq(CRM_IpSrcAon32kClk);
 #endif
 
-    /* 创建互斥锁 */
-    arcs_aon_timer_priv.mutex = lisa_mutex_create();
-    if (!arcs_aon_timer_priv.mutex) {
+    priv->mutex = lisa_mutex_create();
+    if (!priv->mutex) {
         LISA_LOGE(LOG_TAG, "Failed to create mutex");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
+    return LISA_DEVICE_OK;
+}
 
-    /* 初始化 AON Timer 硬件 */
-    arcs_aon_timer_priv.aon_timer_handler = AON_TIMER();
-    AON_TIMER_Initialize(arcs_aon_timer_priv.aon_timer_handler, arcs_aon_timer_event_callback,
-                         &arcs_aon_timer_priv);
-    AON_TIMER_PowerControl(arcs_aon_timer_priv.aon_timer_handler, CSK_POWER_FULL);
+/**
+ * @brief 幂等的 AON Timer HAL 硬件初始化
+ *
+ * always-on 域硬件 retention，启动期 _init 与（如有）唤醒后 resume_restore 共用。
+ * 这里仍按 Setup S.2 拆分，保持与其他驱动一致的形态。
+ */
+static int arcs_aon_timer_init_hw(arcs_aon_timer_priv_data_t *priv)
+{
+    priv->aon_timer_handler = AON_TIMER();
+    if (!priv->aon_timer_handler) {
+        return LISA_DEVICE_ERR_INIT_FAIL;
+    }
+
+    AON_TIMER_Initialize(priv->aon_timer_handler, arcs_aon_timer_event_callback, priv);
+    AON_TIMER_PowerControl(priv->aon_timer_handler, CSK_POWER_FULL);
 
     return LISA_DEVICE_OK;
 }
 
-LISA_DEVICE_REGISTER(aon_timer, &arcs_aon_timer_api, &arcs_aon_timer_priv, NULL, arcs_aon_timer_init,
-                     LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+/* AON Timer 初始化函数 */
+static int arcs_aon_timer_init(void)
+{
+    int ret = arcs_aon_timer_init_resources(&arcs_aon_timer_priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    return arcs_aon_timer_init_hw(&arcs_aon_timer_priv);
+}
+
+#if CONFIG_LISA_PM
+/* ===== System PM 三回调 =====
+ *
+ * AON Timer 位于 always-on 域，硬件 retention，跨 sleep 不掉电；因此：
+ * - check_idle 恒返 1（始终允许睡眠），不读 is_running——AON 的常见用法就是
+ *   作为唤醒源 / 长周期心跳，禁睡眠会破坏其设计语义。
+ * - prepare_suspend / resume_restore 最小占位（空实现），无需触碰 HAL。
+ *
+ * Red-line check（spec §5）：所有项天然满足，因为本驱动 PM 路径无副作用。
+ */
+static int32_t arcs_aon_timer_pm_check_idle(void *ctx)
+{
+    (void)ctx;
+    return 1;
+}
+
+static int32_t arcs_aon_timer_pm_prepare_suspend(void *ctx)
+{
+    (void)ctx;
+    return 0;
+}
+
+static int32_t arcs_aon_timer_pm_resume_restore(void *ctx)
+{
+    (void)ctx;
+    return 0;
+}
+
+static const lisa_pm_system_ops_t arcs_aon_timer_pm_ops = {
+    .check_idle      = arcs_aon_timer_pm_check_idle,
+    .prepare_suspend = arcs_aon_timer_pm_prepare_suspend,
+    .resume_restore  = arcs_aon_timer_pm_resume_restore,
+};
+#endif /* CONFIG_LISA_PM */
+
+#if CONFIG_LISA_PM
+#define ARCS_AON_TIMER_PM_OPS_PTR (&arcs_aon_timer_pm_ops)
+#else
+#define ARCS_AON_TIMER_PM_OPS_PTR NULL
+#endif
+
+LISA_DEVICE_REGISTER_PM(aon_timer,                   /* 设备名称 */
+                        &arcs_aon_timer_api,         /* API指针 */
+                        &arcs_aon_timer_priv,        /* 私有数据指针 */
+                        NULL,                        /* 用户数据 */
+                        arcs_aon_timer_init,         /* 初始化函数 */
+                        LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
+                        LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
+                        ARCS_AON_TIMER_PM_OPS_PTR,   /* system PM ops */
+                        NULL);                       /* wakeup ops */

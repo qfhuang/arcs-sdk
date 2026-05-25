@@ -35,7 +35,7 @@
 #define VRTC_FREQ_SHIFT                10
 #define VRTC_CLOCK_DRIFT               0 /*drfit(us) per second*/
 
-
+#define VRTC_MIN_SLEEP_TICK           (2000/32)
 
 #ifndef CFG_AMP_IPC
 
@@ -83,8 +83,7 @@ struct vrtc_reg_info reg_info;
 static void *time_handle = NULL;
 static struct vrtc_timer vrtc_timer_pool[VRTC_TIMER_IDX_MAX];
 static struct vrtc_timer *vrtc_current_timer = NULL;
-static uint32_t vrtc_last_rccal_result = 0;
-
+static _PM_STARTUP_BSS volatile uint32_t vrtc_flags;
 #endif
 volatile struct vrtc_reg_info *vrtc_reg;
 
@@ -166,6 +165,31 @@ static volatile uint32_t start_time, raw_time, timer_begin;
 #endif
 
 #if !defined(CFG_AMP_IPC) || defined(CFG_AMP_IPC_SLAVE)
+int32_t vrtc_is_allow_sleep(uint16_t auto_mode)
+{
+    uint32_t val = IP_AON_TIMER->REG_OSTIMER_CURVAL.all;
+
+    /*A short wake-up period may prevent RC calibration from completing.
+    * If the system is interrupted while transitioning to sleep, it can cause the hardware state machine
+    * to enter an inconsistent state.
+    */
+    if (vrtc_flags & VRTC_FLAGS_WAITING_RCCALI_DONE)
+        return 0;
+
+    if (auto_mode)
+    {
+        if ((val < VRTC_MIN_SLEEP_TICK) || (IP_AON_TIMER->REG_OS_TIMER_IRQ_CAUSE.bit.OSTIMER_STATUS))
+            return 0;
+    }
+
+    return 1;
+}
+
+void vrtc_set_flag(uint32_t flag_bit)
+{
+    vrtc_flags |= flag_bit;
+}
+
 static void vrtc_rccali_irq_handle(void)
 {
     uint32_t freq;
@@ -176,6 +200,7 @@ static void vrtc_rccali_irq_handle(void)
     vrtc_reg->freq_fact = (1000000 << VRTC_FREQ_SHIFT) / vrtc_reg->freq;
     freq = (IC_BOARD_XTAL_FREQ / 1000000);
     IP_AON_CTRL->REG_AON_WF_CTRL2.bit.CFG_SW_RCCAL_VALUE_US = (IP_AON_CTRL->REG_BT_RC_CALI.bit.RCCAL_RESULT << (20 - IP_AON_CTRL->REG_BT_RC_CALI.bit.RCCAL_LENGTH)) / freq;
+    vrtc_flags &= ~VRTC_FLAGS_WAITING_RCCALI_DONE;
 }
 
 static void vrtc_isr(uint32_t event, void* workspace)
@@ -187,6 +212,7 @@ static void vrtc_isr(uint32_t event, void* workspace)
     volatile uint32_t time_now = rtos_get_sys_us();
     uint32_t n, t;
 #endif
+
     //VRTC_START_CALI();
     VRTC_SPIN_LOCK(IC_SPIN_LOCK_TYPE_VRTC);
     vrtc_update_time(vrtc_reg->period, (VRTC_CLOCK_DRIFT * vrtc_reg->period / vrtc_reg->freq));
@@ -208,6 +234,7 @@ static void vrtc_isr(uint32_t event, void* workspace)
     raw_time = vrtc_reg->sec*1000000 + vrtc_reg->usec - (VRTC_CLOCK_DRIFT * vrtc_reg->period / vrtc_reg->freq);
 #endif
 #endif
+
     if (vrtc_current_timer != NULL)
     {
         if (vrtc_current_timer->next != -1)
@@ -304,6 +331,7 @@ int32_t vrtc_set_timer(int32_t timer_idx, uint32_t duration_us, void (*handler) 
 #if VRTC_DEBUG
     timer_begin = rtos_get_sys_us() - start_time;
 #endif
+
     if ((duration_us > 100) && (timer_idx < VRTC_TIMER_IDX_MAX))
     {
         VRTC_SPIN_LOCK_IRQSAVE(IC_SPIN_LOCK_TYPE_VRTC);

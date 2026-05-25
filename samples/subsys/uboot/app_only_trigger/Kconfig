@@ -12,7 +12,7 @@ config SAMPLE_BOOT_OTA_TRIGGER_FLASH
 config SAMPLE_BOOT_OTA_FLASH_PACKAGE_SIZE
 	hex "Flash OTA package size"
 	depends on SAMPLE_BOOT_OTA_TRIGGER_FLASH
-	default 0xFDE4
+	default 0xFE1C
 	help
 	  OTA package size passed to uboot_ota_start_from_flash().
 	  The default matches the txz generated from the static res/ payload.

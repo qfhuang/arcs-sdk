@@ -142,8 +142,8 @@ int panel_set_backlight_brightness(lisa_display_backlight_t *backlight, uint8_t 
                 return LISA_DEVICE_OK;
             }
 
-            if (brightness >= 100) {
-                brightness = 99;
+            if (brightness > 100) {
+                brightness = 100;
             }
             lisa_pwm_config_t config = { .polarity = LISA_PWM_POLARITY_INVERTED };
             if (backlight->blacklight_polarity == LISA_DISPLAY_BLACKLIGHT_POLARITY_HIGH) {
