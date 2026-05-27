@@ -4,3 +4,14 @@ config THINKER_LIB
 	bool "Enable thinker lib"
 	help
 	  Enable thinker lib
+
+if THINKER_LIB
+
+config THINKER_LIB_LOG
+	bool "Enable thinker internal log"
+	help
+	  Link libthinker_log.a instead of libthinker.a to enable Thinker
+	  internal printf logs. Enable PRINTF_LOG_REDIRECT to route these
+	  printf logs through the SDK log system after lisa_log_init().
+
+endif # THINKER_LIB

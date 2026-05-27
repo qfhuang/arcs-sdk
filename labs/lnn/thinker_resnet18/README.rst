@@ -98,6 +98,32 @@ Thinker ResNet18 示例
    * - ``tGetOutput()``
      - 获取输出张量
 
+Thinker 内部日志
+----------------
+
+Thinker 内部日志由日志版静态库提供。打开方式：
+
+.. code-block:: text
+
+   CONFIG_THINKER_LIB=y
+   CONFIG_THINKER_LIB_LOG=y
+
+``CONFIG_THINKER_LIB_LOG`` 会让公共 Thinker CMake 选择
+``labs/lnn/common/arcs/libraries/thinker/libthinker_log.a``，未打开时使用
+``libthinker.a``。
+
+Thinker 内部日志通过 ``printf`` 输出。若希望这些 ``printf`` 统一进入 SDK
+日志系统，需要同时打开：
+
+.. code-block:: text
+
+   CONFIG_LOG=y
+   CONFIG_PRINTF_LOG_REDIRECT=y
+
+重定向在 ``lisa_log_init()`` 后生效；早期 ``printf`` 仍直接走 console 输出。
+日志量较大时，可以增大 ``CONFIG_LOG_ASYNC_BUF_SIZE``，或在关键 Thinker API
+调用前后使用 ``log_flush()`` 主动刷新异步日志缓冲。
+
 注意事项
 --------
 
