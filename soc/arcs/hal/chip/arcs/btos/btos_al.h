@@ -422,6 +422,9 @@ int btos_timer_cancel(TimerHandle_t timer);
  */
 void btos_heap_status(void);
 
+int btos_timer_stop(TimerHandle_t timer);
+
+
 #endif // btos_H_
 
 /**

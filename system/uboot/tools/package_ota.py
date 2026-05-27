@@ -7,7 +7,7 @@ import lzma
 import shutil
 import tarfile
 import tempfile
-from hashlib import md5
+from hashlib import md5, sha256
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple, Union
 
@@ -117,8 +117,24 @@ def _manifest_icon_type(icon_name: str) -> str:
     return suffix[1:] if suffix.startswith(".") else "png"
 
 
-def _build_manifest_image(file_name: str, flash_addr: str, image_bytes: bytes) -> dict:
-    return {
+_SUPPORTED_TARGET_TYPES = ("nor", "sdraw")
+
+
+def _build_manifest_image(file_name: str, target_type: str, target_addr: str,
+                          image_bytes: bytes, *, with_sha256: bool = True) -> dict:
+    """Build one manifest image entry.
+
+    Default emits both "md5" and "sha256". A boot with HSU SHA-256 support
+    prefers sha256 and runs it through the hardware accelerator (~5-10x
+    faster than software MD5); a boot without that support ignores the
+    unknown "sha256" key and falls back to md5 verification — bit-for-bit
+    the same behavior as the legacy md5-only format.
+
+    `with_sha256=False` skips the sha256 field, producing the strictly-
+    legacy shape. Useful when a downstream tool errors on unknown manifest
+    keys, or for compatibility testing against very old verifiers.
+    """
+    entry = {
         "file": file_name,
         "fmt": "raw",
         "md5": md5(image_bytes).hexdigest(),
@@ -127,14 +143,45 @@ def _build_manifest_image(file_name: str, flash_addr: str, image_bytes: bytes) -
             "value": "0",
         },
         "copy_to": {
-            "type": "nor",
-            "addr": str(flash_addr),
+            "type": target_type,
+            "addr": str(target_addr),
             "size": str(len(image_bytes)),
         },
     }
+    if with_sha256:
+        entry["sha256"] = sha256(image_bytes).hexdigest()
+    return entry
 
 
-def create_tar_from_config(config_path: Path, output_tar: Path, base_dir: Optional[Path] = None) -> None:
+def _resolve_image_target(image_config: dict) -> Tuple[str, str]:
+    """返回 (target_type, target_addr)。
+
+    新格式：images[].target = {"type": "nor"|"sdraw", "addr": "0x..."}
+    旧格式：images[].flash_addr = "0x..."  → 视为 ("nor", flash_addr)，向后兼容
+    """
+    target = image_config.get("target")
+    if isinstance(target, dict):
+        target_type = target.get("type")
+        target_addr = target.get("addr")
+        if not isinstance(target_type, str) or target_type not in _SUPPORTED_TARGET_TYPES:
+            raise ValueError(
+                f"image.target.type must be one of {_SUPPORTED_TARGET_TYPES}"
+            )
+        if not isinstance(target_addr, str) or not target_addr:
+            raise ValueError("image.target.addr is required")
+        return target_type, target_addr
+
+    flash_addr = image_config.get("flash_addr")
+    if isinstance(flash_addr, str) and flash_addr:
+        # 兼容旧字段：flash_addr 等价于 target = {type:"nor", addr:flash_addr}
+        return "nor", flash_addr
+
+    raise ValueError("image must specify either 'target' or 'flash_addr'")
+
+
+def create_tar_from_config(config_path: Path, output_tar: Path,
+                           base_dir: Optional[Path] = None,
+                           *, with_sha256: bool = True) -> None:
     app_config = _load_single_app_config(config_path)
     icon_name = _manifest_icon_name(app_config)
     image_members = []
@@ -144,17 +191,17 @@ def create_tar_from_config(config_path: Path, output_tar: Path, base_dir: Option
         if not isinstance(image_config, dict):
             raise ValueError("image entry must be an object")
         raw_path = image_config.get("bin_path")
-        flash_addr = image_config.get("flash_addr")
         if not isinstance(raw_path, str) or not raw_path:
             raise ValueError("image.bin_path is required")
-        if not isinstance(flash_addr, str) or not flash_addr:
-            raise ValueError("image.flash_addr is required")
+
+        target_type, target_addr = _resolve_image_target(image_config)
 
         image_path = _resolve_config_path(raw_path, config_path, base_dir)
         image_bytes = image_path.read_bytes()
         image_name = image_path.name
         image_members.append((image_name, image_bytes))
-        manifest_images.append(_build_manifest_image(image_name, flash_addr, image_bytes))
+        manifest_images.append(_build_manifest_image(image_name, target_type, target_addr,
+                                                     image_bytes, with_sha256=with_sha256))
 
     manifest = {
         "version": "2.0",
@@ -198,8 +245,11 @@ def _create_selected_tar(
 ) -> None:
     if args.config is not None:
         base_dir = Path(args.base_dir).resolve() if args.base_dir is not None else None
-        create_tar_from_config(Path(args.config).resolve(), output_tar, base_dir)
+        create_tar_from_config(Path(args.config).resolve(), output_tar, base_dir,
+                               with_sha256=args.with_sha256)
     elif args.packager_dir is not None:
+        # packager_dir provides a pre-baked manifest: hash fields are whatever
+        # the upstream tool wrote. We pass through verbatim.
         create_tar_from_packager_dir(Path(args.packager_dir), output_tar)
     else:
         create_tar(images, output_tar)
@@ -214,6 +264,14 @@ def main() -> None:
     parser.add_argument("--packager-dir")
     parser.add_argument("--tar")
     parser.add_argument("--txz")
+    # Default ON: every new OTA package gets both "md5" and "sha256" so any
+    # boot with HSU SHA-256 support automatically picks up the accelerated
+    # path. Old boots ignore the unknown "sha256" key and verify via md5,
+    # which is bit-for-bit the same behavior as the legacy md5-only shape.
+    # --no-sha256 opts out (strictly-legacy shape).
+    parser.add_argument("--no-sha256", dest="with_sha256",
+                        action="store_false", default=True,
+                        help="emit legacy md5-only manifests (omit sha256 field)")
     args = parser.parse_args()
 
     images = [_parse_image_arg(image_arg) for image_arg in args.image]

@@ -38,8 +38,11 @@ int32_t IOMuxManager_PinConfigure(uint8_t pad, uint8_t pin_num, uint32_t pin_cfg
 	}
 
 	/* Clear function select field and set value */
-	*pin_base &= ~0x1f;
-	*pin_base |= (pin_cfg & 0x1f);
+	uint32_t value = *pin_base;
+	value &= ~0x1f;
+	value |= (pin_cfg & 0x1f);
+	*pin_base = value;
+
 	return CSK_DRIVER_OK;
 }
 
@@ -69,31 +72,35 @@ int32_t IOMuxManager_ModeConfigure(uint8_t pad, uint8_t pin_num, uint8_t pin_mod
 		return CSK_DRIVER_ERROR_PARAMETER;
 	}
 
+	uint32_t value = *pin_base;
+
 	switch(pin_mode) {
 	case HAL_IOMUX_NONE_MODE:
-		*pin_base &= (~0x70000);
+	    value &= (~0x70000);
+	    value |= 0x40000;
 		break;
 
 	case HAL_IOMUX_PULLUP_MODE:
-		*pin_base &= (~0x10000);
-		*pin_base |= 0x60000;
+	    value &= (~0x10000);
+	    value |= 0x60000;
 		break;
 
 	case HAL_IOMUX_PULLDOWN_MODE:
-		*pin_base &= (~0x20000);
-		*pin_base |= 0x50000;
+	    value &= (~0x20000);
+	    value |= 0x50000;
 		break;
 
 	default:
 		return CSK_DRIVER_ERROR_PARAMETER;
 	}
 
+	*pin_base = value;
+
 	return CSK_DRIVER_OK;
 }
 
 int32_t AON_IOMuxManager_PinConfigure(uint8_t pad, uint8_t pin_num, uint32_t pin_cfg) {
 	volatile uint32_t* volatile aon_pin_base = NULL;
-	volatile uint32_t  value;
 
 	switch(pad) {
 	case CSK_IOMUX_PAD_A:
@@ -112,10 +119,12 @@ int32_t AON_IOMuxManager_PinConfigure(uint8_t pad, uint8_t pin_num, uint32_t pin
 		return CSK_DRIVER_ERROR_PARAMETER;
 	}
 
-	value = *aon_pin_base;
 	/* Clear function select field and set value */
+	uint32_t value = *aon_pin_base;
 	value &= ~0x1f;
-	*aon_pin_base = value | (pin_cfg & 0x1f);
+	value |= (pin_cfg & 0x1f);
+	*aon_pin_base = value;
+
 	return CSK_DRIVER_OK;
 }
 
@@ -139,24 +148,29 @@ int32_t AON_IOMuxManager_ModeConfigure(uint8_t pad, uint8_t pin_num, uint8_t pin
 		return CSK_DRIVER_ERROR_PARAMETER;
 	}
 
+	uint32_t value = *aon_pin_base;
+
 	switch(pin_mode) {
 	case HAL_IOMUX_NONE_MODE:
-		*aon_pin_base &= (~0x70000);
+	    value &= (~0x70000);
+	    value |= 0x40000;
 		break;
 
 	case HAL_IOMUX_PULLUP_MODE:
-		*aon_pin_base &= (~0x10000);
-		*aon_pin_base |= 0x60000;
+	    value &= (~0x10000);
+	    value |= 0x60000;
 		break;
 
 	case HAL_IOMUX_PULLDOWN_MODE:
-		*aon_pin_base &= (~0x20000);
-		*aon_pin_base |= 0x50000;
+	    value &= (~0x20000);
+	    value |= 0x50000;
 		break;
 
 	default:
 		return CSK_DRIVER_ERROR_PARAMETER;
 	}
+
+	*aon_pin_base = value;
 
 	return CSK_DRIVER_OK;
 }
@@ -190,8 +204,11 @@ int32_t ANA_IOMuxManager_PinConfigure(uint8_t pad, uint8_t pin_num, uint32_t pin
 	}
 
 	/* Clear function select field and set value */
-	*pin_base &= (~(0x0f<<5));
-	*pin_base |= ((pin_cfg<<5) & (0x0f<<5));
+	uint32_t value = *pin_base;
+	value &= (~(0x0f<<5));
+	value |= ((pin_cfg<<5) & (0x0f<<5));
+	*pin_base = value;
+
 	return CSK_DRIVER_OK;
 }
 
@@ -221,36 +238,102 @@ int32_t IOMuxManager_PinForce(uint8_t pad, uint8_t pin_num, uint8_t data) {
 		return CSK_DRIVER_ERROR_PARAMETER;
 	}
 
+	uint32_t value = *pin_base;
+
 	switch(data) {
 	case HAL_IOMUX_FORCE_OFF:
 		// clear force bit and value
-		*pin_base &= (~0x1E00000);
+	    value &= (~0x1E00000);
 		break;
 
 	case HAL_IOMUX_FORCE_OUT_LOW:
 		// clear force bit and value
-		*pin_base &= (~0x1E00000);
+	    value &= (~0x1E00000);
 		// enable force control
-		*pin_base |= (0x400000);
+	    value |= (0x400000);
 		// open out force
-		*pin_base |= (0x1000000);
+	    value |= (0x1000000);
 	    // Set value
-	    *pin_base |= (data << 23);
+	    value |= (data << 23);
 	    break;
 
 	case HAL_IOMUX_FORCE_OUT_HIGH:
 		// clear force bit and value
-		*pin_base &= (~0x1E00000);
+	    value &= (~0x1E00000);
 		// enable force control
-		*pin_base |= (0x400000);
+	    value |= (0x400000);
 		// open out force
-		*pin_base |= (0x1000000);
+	    value |= (0x1000000);
 	    // Set value
-	    *pin_base |= (data << 23);
+	    value |= (data << 23);
 	    break;
 
 	default:
 		return CSK_DRIVER_ERROR_PARAMETER;
 	}
+
+	*pin_base = value;
+
+	return CSK_DRIVER_OK;
+}
+
+int32_t AON_IOMuxManager_PinForce(uint8_t pad, uint8_t pin_num, uint8_t data) {
+	volatile uint32_t * volatile aon_pin_base = NULL;
+
+	switch(pad) {
+	case CSK_IOMUX_PAD_A:
+		// Un-support PAD_A
+		return CSK_DRIVER_ERROR_PARAMETER;
+
+	case CSK_IOMUX_PAD_B:
+		if(pin_num > CSK_IOMUX_PAD_B_MAX_PIN) {
+			return CSK_DRIVER_ERROR_PARAMETER;
+		}
+
+		AON_IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, pin_num, CSK_AON_IOMUX_FUNC_GPIO_OUT);
+
+		aon_pin_base = &(IP_AON_IOMUX->REG_PAD_AON_GPIOB_00.all) + pin_num;
+		break;
+
+	default:
+		return CSK_DRIVER_ERROR_PARAMETER;
+	}
+
+	uint32_t value = *aon_pin_base;
+
+	switch(data) {
+	case HAL_IOMUX_FORCE_OFF:
+		// clear force bit and value
+	    value &= (~0x1E00000);
+		break;
+
+	case HAL_IOMUX_FORCE_OUT_LOW:
+		// clear force bit and value
+	    value &= (~0x1E00000);
+		// enable force control
+	    value |= (0x400000);
+		// open out force
+	    value |= (0x1000000);
+	    // Set value
+	    value |= (data << 23);
+	    break;
+
+	case HAL_IOMUX_FORCE_OUT_HIGH:
+		// clear force bit and value
+	    value &= (~0x1E00000);
+		// enable force control
+	    value |= (0x400000);
+		// open out force
+	    value |= (0x1000000);
+	    // Set value
+	    value |= (data << 23);
+	    break;
+
+	default:
+		return CSK_DRIVER_ERROR_PARAMETER;
+	}
+
+	*aon_pin_base = value;
+
 	return CSK_DRIVER_OK;
 }
