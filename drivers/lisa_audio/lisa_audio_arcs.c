@@ -11,6 +11,10 @@
 #include "lisa_audio.h"
 #include "lisa_audio_internal.h"
 
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#endif
+
 #define MAX_AUDIO_OBSERVERS 4
 #define WAIT_DATA_TIMEOUT    (20)
 #define DISPATCH_QUEUE_SIZE (CONFIG_LISA_AUDIO_RECORD_BUFFER_COUNT - 1)
@@ -278,61 +282,188 @@ int audio_submit_event_from_isr(internal_audio_event_t *event)
 }
 
 
-static int audio_init(void)
+/**
+ * @brief 创建 audio 设备的 OS 资源与子模块 HAL 句柄（仅启动期调用一次）
+ *
+ * 这里集中分配跨 suspend/resume 必须保留的全部资源：
+ *   - 顶层 mutex / record_queue / echo_queue / dispatch_task
+ *   - 子模块 record / play 的 HAL 句柄与 sub-priv 初始化（其内部 memset
+ *     仅作用于 sub-priv，不会触碰顶层资源；submodule 的 OS 资源由后续
+ *     audio_record_config / audio_play_config 按需创建，跨 PM 保留）
+ *
+ * resume_restore 路径不会调用本函数，避免对已存在 OS 句柄的二次创建/泄漏。
+ */
+static int arcs_audio_init_resources(lisa_audio_priv_t *priv)
 {
-    int ret;
-
-    memset(&audio_priv, 0, sizeof(audio_priv));
-
-    audio_priv.mutex = lisa_mutex_create();
-    if (!audio_priv.mutex) {
+    priv->mutex = lisa_mutex_create();
+    if (!priv->mutex) {
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
     /* Create queues for record and echo events */
-    audio_priv.record_queue = xQueueCreate(DISPATCH_QUEUE_SIZE, sizeof(internal_audio_event_t));
+    priv->record_queue = xQueueCreate(DISPATCH_QUEUE_SIZE, sizeof(internal_audio_event_t));
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
-    audio_priv.echo_queue = xQueueCreate(DISPATCH_QUEUE_SIZE, sizeof(internal_audio_event_t));
+    priv->echo_queue = xQueueCreate(DISPATCH_QUEUE_SIZE, sizeof(internal_audio_event_t));
 #endif
 
-    if (!audio_priv.record_queue
+    if (!priv->record_queue
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
-        || !audio_priv.echo_queue
+        || !priv->echo_queue
 #endif
     ) {
-        if (audio_priv.record_queue) vQueueDelete(audio_priv.record_queue);
+        if (priv->record_queue) vQueueDelete(priv->record_queue);
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
-        if (audio_priv.echo_queue) vQueueDelete(audio_priv.echo_queue);
+        if (priv->echo_queue) vQueueDelete(priv->echo_queue);
 #endif
-        lisa_mutex_delete(audio_priv.mutex);
+        lisa_mutex_delete(priv->mutex);
         return LISA_DEVICE_ERR_NO_MEM;
     }
 
     if (xTaskCreate(audio_dispatch_thread, "audio_dispatch",
                     CONFIG_LISA_AUDIO_DISPATCH_TASK_STACK_SIZE / sizeof(StackType_t),
-                    &audio_priv,
+                    priv,
                     configMAX_PRIORITIES - CONFIG_LISA_AUDIO_DISPATCH_TASK_PRIORITY - 1,
-                    &audio_priv.dispatch_task) != pdPASS) {
-        vQueueDelete(audio_priv.record_queue);
+                    &priv->dispatch_task) != pdPASS) {
+        vQueueDelete(priv->record_queue);
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
-        if (audio_priv.echo_queue) vQueueDelete(audio_priv.echo_queue);
+        if (priv->echo_queue) vQueueDelete(priv->echo_queue);
 #endif
-        lisa_mutex_delete(audio_priv.mutex);
+        lisa_mutex_delete(priv->mutex);
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    ret = arcs_audio_record_init(&audio_priv.record);
+    int ret = arcs_audio_record_init(&priv->record);
     if (ret != LISA_DEVICE_OK) {
         return ret;
     }
 
-    ret = arcs_audio_play_init(&audio_priv.play);
+    ret = arcs_audio_play_init(&priv->play);
     if (ret != LISA_DEVICE_OK) {
         return ret;
     }
 
     return LISA_DEVICE_OK;
 }
+
+/**
+ * @brief 幂等的 HAL/codec 层重置；启动期与 resume_restore 共用
+ *
+ * audio 的子模块 (record / play) 没有提供原子的 HAL re-init 接口，且 sub-priv
+ * 内含 _config 阶段分配的 OS 资源（queue / buffer pool / event group），重新
+ * memset 会泄漏。因此本函数只负责把"运行标记"与本驱动层的同步业务字段拉回
+ * 出口形态：codec / DMA / I2C 等掉电硬件由应用层 after_wake 重新配置
+ * （详见 spec 注）。
+ *
+ * Red-line：不分配任何 OS 资源，不删除任何已有 OS 句柄，不释放堆内存。
+ */
+static int arcs_audio_init_hw(lisa_audio_priv_t *priv)
+{
+    if (priv == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    priv->record_running = false;
+#if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
+    priv->play_running = false;
+    priv->echo_drop_samples = 0;
+#endif
+    priv->record_drop_samples = 0;
+    priv->pending_record_drops = 0;
+    priv->pending_echo_drops = 0;
+
+    return LISA_DEVICE_OK;
+}
+
+static int audio_init(void)
+{
+    memset(&audio_priv, 0, sizeof(audio_priv));
+
+    int ret = arcs_audio_init_resources(&audio_priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    return arcs_audio_init_hw(&audio_priv);
+}
+
+#if CONFIG_LISA_PM
+/* ===== System PM 三回调 =====
+ *
+ * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
+ * - check_idle：record_running / play_running 任一为真即阻塞睡眠，避免睡眠
+ *   过程中 DMA / DAC / ADC 继续搬运数据。只读 priv 标记，不取 mutex / 不读 HAL。
+ * - prepare_suspend：本驱动无直接 HAL 句柄，子模块的 codec / DMA 由应用层
+ *   after_wake 负责重配置（spec 备注：codec 掉电后需 I2C 重配置）。本函数仅
+ *   做防御性的运行标记清零；dispatch_task / record_queue / echo_queue /
+ *   mutex / observers[] / 子模块 sub-priv 中的 OS 资源全部跨睡眠保留。
+ * - resume_restore：复用 arcs_audio_init_hw，把驱动层的运行/同步字段拉回
+ *   出口形态。HAL 层不在此处恢复，由应用层 after_wake 完成。
+ *
+ * Red-line check（spec §5）：
+ *   1) _init_hw 不调 lisa_mutex_create / queue_create / xTaskCreate          ✓
+ *   2) prepare_suspend 不释放 mutex / 不 vQueueDelete / 不 vTaskDelete       ✓
+ *   3) prepare_suspend 不调 lisa_mem_free（无堆 buffer）                       ✓
+ *   4) prepare_suspend 仅清运行/同步业务字段，不 memset 整 priv，OS 句柄保留 ✓
+ *   5) resume_restore 不重建 OS 资源                                          ✓
+ *   6) check_idle 只读 priv->record_running / play_running，无 lock / HAL    ✓
+ *   7) _init_hw 幂等：纯字段赋值，重复调用无副作用                            ✓
+ */
+static int32_t arcs_audio_pm_check_idle(void *ctx)
+{
+    lisa_audio_priv_t *priv = (lisa_audio_priv_t *)ctx;
+    if (priv == NULL) {
+        return 1; /* 上下文异常时允许睡眠，不阻塞整机 */
+    }
+    if (priv->record_running) {
+        return 0;
+    }
+#if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
+    if (priv->play_running) {
+        return 0;
+    }
+#endif
+    return 1;
+}
+
+static int32_t arcs_audio_pm_prepare_suspend(void *ctx)
+{
+    lisa_audio_priv_t *priv = (lisa_audio_priv_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+
+    /* check_idle 已拦截 running，这里再清一次防 stop→suspend 之间的窄竞态。
+     * 不删除 dispatch_task / record_queue / echo_queue / mutex 等 OS 资源，
+     * 也不 memset observers[] 数组、phase_comp 等业务配置（用户配置跨睡眠
+     * 保留，可避免应用 after_wake 重新 register_callback / 重设相位）。 */
+    priv->record_running = false;
+#if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
+    priv->play_running = false;
+#endif
+    return 0;
+}
+
+static int32_t arcs_audio_pm_resume_restore(void *ctx)
+{
+    lisa_audio_priv_t *priv = (lisa_audio_priv_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+    return arcs_audio_init_hw(priv);
+}
+
+static const lisa_pm_system_ops_t arcs_audio_pm_ops = {
+    .check_idle      = arcs_audio_pm_check_idle,
+    .prepare_suspend = arcs_audio_pm_prepare_suspend,
+    .resume_restore  = arcs_audio_pm_resume_restore,
+};
+#endif /* CONFIG_LISA_PM */
+
+#if CONFIG_LISA_PM
+#define ARCS_AUDIO0_PM_OPS_PTR (&arcs_audio_pm_ops)
+#else
+#define ARCS_AUDIO0_PM_OPS_PTR NULL
+#endif
 
 static void audio_dispatch_thread(void *arg)
 {
@@ -382,10 +513,12 @@ static void audio_dispatch_thread(void *arg)
     }
 }
 
-LISA_DEVICE_REGISTER(audio0,
-                     &audio_api,
-                     &audio_priv,
-                     NULL,
-                     audio_init,
-                     LISA_DEVICE_LEVEL_NORMAL,
-                     CONFIG_LISA_AUDIO_INIT_PRIORITY);
+LISA_DEVICE_REGISTER_PM(audio0,
+                        &audio_api,
+                        &audio_priv,
+                        NULL,
+                        audio_init,
+                        LISA_DEVICE_LEVEL_NORMAL,
+                        CONFIG_LISA_AUDIO_INIT_PRIORITY,
+                        ARCS_AUDIO0_PM_OPS_PTR,
+                        NULL);

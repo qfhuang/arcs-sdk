@@ -7,7 +7,7 @@ U-Boot 是 ARCS SDK 的系统级引导加载程序，负责设备启动与应用
 ## 功能特性
 
 - **应用引导**：boot_f 校验应用镜像 header，确认有效后直接跳转；校验失败则进入 boot_s recovery
-- **OTA 升级**：在 boot_s 中执行，基于 TXZ (LZMA2) 压缩的 TAR 包，两遍处理（校验 + 写入），支持从 Flash 或 TF 卡读取 OTA 包
+- **OTA 升级**：在 boot_s 中执行，基于 TXZ (LZMA2) 压缩的 TAR 包，两遍处理（校验 + 写入）。OTA 源支持 Flash / TF 卡；写入目标支持 NOR Flash 与 SD 卡裸扇区（sdraw），同一 OTA 包内可混合包含两种目标的镜像
 - **ADB Recovery**：在 boot_s 中通过 ADB 协议更新 Flash / TF 卡上的固件和资源，支持 TinyUSB / CherryUSB USB 后端，可选 Shell 交互与文件推送/拉取
 - **看门狗**：使用 CP 核 WDT，boot_f 阶段可启用看门狗检测启动超时；boot_s 中持续喂狗，超时触发全芯片复位并在下次启动进入 recovery
 - **地址重映射**：通过硬件虚地址映射将 APP 分区偏移映射到固定地址空间（Region B）
@@ -61,7 +61,7 @@ uboot/
 |------|------|--------|
 | `CONFIG_BOOT_OTA_PACKAGE` | 启用 OTA 升级功能（TAR/TXZ 解包写分区，自动启用二阶段） | n |
 | `CONFIG_BOOT_OTA_SOURCE_TF` | 允许从 TF 卡读取 OTA 包 | n |
-| `CONFIG_BOOT_CONTROL_STORE_FLASH` | 使用 Flash 存储 OTA 控制信息 | n |
+| `CONFIG_BOOT_OTA_TARGET_SDRAW` | 允许 manifest `copy_to.type == "sdraw"` 把镜像写到 SD 卡裸扇区（默认在已启用 SDMMC 驱动时自动 on） | y if `LISA_SDMMC_DEVICE` |
 
 ### ADB Recovery
 
@@ -88,6 +88,31 @@ uboot/
 |------|------|--------|
 | `CONFIG_BOOT_LOG_LEVEL` | 日志级别（NON/ERR/WRN/INF/DBG） | INF |
 | `CONFIG_BOOT_EARLY_LOG` | 启用 boot_f 阶段早期日志 | n |
+
+## OTA Manifest 写入目标
+
+OTA 包内 `config.json` 通过 `copy_to.type` 选择写入目标。当前支持：
+
+| `copy_to.type` | `addr` 含义 | 备注 |
+|---|---|---|
+| `"nor"` | NOR Flash 物理地址（`>= CONFIG_MEM_FLASH_BASE`） | 默认值；走 `boot_nvs_*`，写入前自动按 4 KB sector 擦除 |
+| `"sdraw"` | SD 卡字节偏移（必须按运行时查询的 sector_size 对齐） | 走 `lisa_sdmmc_*`；末尾不足整 sector 自动 0xFF 填充 |
+
+打包脚本 `tools/package_ota.py` 接受两种源 `config.json` 字段写法：
+
+```json
+// 显式 target（同时支持 nor / sdraw，推荐）
+{ "bin_path": "boot.bin",
+  "target": { "type": "nor",   "addr": "0x30040000" } }
+{ "bin_path": "model.bin",
+  "target": { "type": "sdraw", "addr": "0x00100000" } }
+
+// 兼容旧字段：flash_addr 等价于 target = { type:"nor", addr:flash_addr }
+{ "bin_path": "boot.bin", "flash_addr": "0x30040000" }
+```
+
+同一个 `ota.txz` 内可混合 nor + sdraw 条目，总数上限 `MAX_OTA_FILES = 32`
+（`boot_ota.h`，nor + sdraw 合并计数；超过会在 manifest 解析阶段直接拒包）。
 
 ## API 参考
 

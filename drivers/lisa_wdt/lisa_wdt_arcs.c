@@ -18,6 +18,10 @@
 #include <string.h>
 #include <lisa_mutex.h>
 
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#endif
+
 #define LOG_TAG "lisa_wdt_arcs"
 #include <lisa_log.h>
 
@@ -542,49 +546,166 @@ static const lisa_wdt_api_t arcs_wdt_api = {
 
 /* ===== 设备初始化函数 ===== */
 
-static int arcs_wdt0_init(void)
+/**
+ * @brief 创建 WDT 的 OS 资源（仅一次，启动期调用）
+ *
+ * 仅做 mutex 创建之类的一次性 OS 资源分配，不触碰 HAL。
+ * resume_restore 路径不会调用此函数。
+ */
+static int arcs_wdt_init_resources(lisa_wdt_priv_t *priv)
 {
-    /* 清空私有数据 */
-    memset(&wdt0_priv, 0, sizeof(lisa_wdt_priv_t));
+    priv->mutex = lisa_mutex_create();
+    if (!priv->mutex) {
+        LISA_LOGE(LOG_TAG, "Failed to create mutex");
+        return LISA_DEVICE_ERR_INIT_FAIL;
+    }
+    return LISA_DEVICE_OK;
+}
 
+/**
+ * @brief 幂等的 WDT0 HAL 硬件初始化
+ *
+ * 启动期 _init 与唤醒后 resume_restore 共用；只动 HAL，不分配
+ * mutex / 堆内存。suspend 路径已先调 WDT_Disable + WDT_PowerControl(OFF)，
+ * 重新 Initialize + PowerControl(FULL) 即可把 HAL 拉回出口形态。
+ * HAL 未提供 WDT_Uninitialize，依赖 WDT_Initialize 自身做覆盖式注册。
+ */
+static int arcs_wdt0_init_hw(lisa_wdt_priv_t *priv)
+{
     /* 获取 HAL WDT 句柄 */
-    wdt0_priv.hal_handler = WDT();
-    if (!wdt0_priv.hal_handler) {
+    priv->hal_handler = WDT();
+    if (!priv->hal_handler) {
         LISA_LOGE(LOG_TAG, "Failed to get WDT handler");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    /* 创建互斥锁 */
-    wdt0_priv.mutex = lisa_mutex_create();
-    if (!wdt0_priv.mutex) {
-        LISA_LOGE(LOG_TAG, "Failed to create mutex");
-        return LISA_DEVICE_ERR_INIT_FAIL;
-    }
-
     /* 初始化 HAL WDT，注册中断回调 */
-    if (WDT_Initialize(wdt0_priv.hal_handler, wdt_hal_irq_callback, &wdt0_priv) != 0) {
+    if (WDT_Initialize(priv->hal_handler, wdt_hal_irq_callback, priv) != 0) {
         LISA_LOGE(LOG_TAG, "Failed to initialize WDT");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
     /* 上电 WDT */
-    if (WDT_PowerControl(wdt0_priv.hal_handler, CSK_POWER_FULL) != 0) {
+    if (WDT_PowerControl(priv->hal_handler, CSK_POWER_FULL) != 0) {
         LISA_LOGE(LOG_TAG, "Failed to power on WDT");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    wdt0_priv.state = LISA_WDT_STATE_IDLE;
+    /* HW 刚上电；唤醒路径需把 app 可见状态重置为 IDLE，强制应用重新
+     * setup() + start()，避免上层根据陈旧 state 继续 feed 已掉电的 WDT。 */
+    priv->state = LISA_WDT_STATE_IDLE;
+    memset(&priv->config, 0, sizeof(priv->config));
+    priv->configured_timeout_ms = 0;
+
+    return LISA_DEVICE_OK;
+}
+
+static int arcs_wdt0_init(void)
+{
+    /* 清空私有数据 */
+    memset(&wdt0_priv, 0, sizeof(lisa_wdt_priv_t));
+
+    int ret = arcs_wdt_init_resources(&wdt0_priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    ret = arcs_wdt0_init_hw(&wdt0_priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
 
     LISA_LOGI(LOG_TAG, "WDT0 initialized successfully");
 
     return LISA_DEVICE_OK;
 }
 
+#if CONFIG_LISA_PM
+/* ===== System PM 三回调 =====
+ *
+ * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
+ * - check_idle 只读 priv->state；WDT 正在运行（RUNNING）时阻塞睡眠，避免
+ *   睡眠期间硬件继续倒计时触发误 reset。不取 mutex / 不读 HAL。
+ * - prepare_suspend 防御式先 WDT_Disable 再 WDT_PowerControl(OFF)，即使
+ *   check_idle 已拦截 RUNNING，也在 PM 临界区前再补一刀防住 setup→start
+ *   与 suspend 之间的极窄竞态。随后清 config / state / configured_timeout_ms
+ *   等业务字段，priv->mutex 跨睡眠保留。
+ * - resume_restore 复用 arcs_wdt0_init_hw，重新 Initialize + PowerControl(FULL)，
+ *   把 HAL 拉回 _init 出口形态。HAL 无 WDT_Uninitialize，依赖
+ *   WDT_Initialize 覆盖式重注册回调。
+ *
+ * Red-line check（spec §5）：
+ *   1) _init_hw 不调 lisa_mutex_create / sem_create / 堆分配          ✓
+ *   2) prepare_suspend 不释放 mutex                                    ✓
+ *   3) prepare_suspend 不调 lisa_mem_free（本驱动无堆 buffer）          ✓
+ *   4) prepare_suspend memset 只清 priv->config 业务字段，mutex 保留    ✓
+ *   5) resume_restore 不重建 OS 资源                                    ✓
+ *   6) check_idle 只读 priv->state，无 lock / HAL / log                 ✓
+ *   7) _init_hw 幂等：suspend 已先 PowerControl(OFF)，启动期首次调用
+ *      HAL 状态本就为零；HAL 未导出 Uninitialize，依赖 Initialize 自身
+ *      做覆盖式注册                                                    ✓
+ */
+static int32_t arcs_wdt_pm_check_idle(void *ctx)
+{
+    lisa_wdt_priv_t *priv = (lisa_wdt_priv_t *)ctx;
+    if (priv == NULL) {
+        return 1; /* 上下文异常时允许睡眠，不阻塞整机 */
+    }
+    /* WDT 处于 RUNNING 时阻塞 AUTO_LIGHT_SLEEP，避免误触 reset */
+    return (priv->state == LISA_WDT_STATE_RUNNING) ? 0 : 1;
+}
+
+static int32_t arcs_wdt_pm_prepare_suspend(void *ctx)
+{
+    lisa_wdt_priv_t *priv = (lisa_wdt_priv_t *)ctx;
+    if (priv == NULL || priv->hal_handler == NULL) {
+        return 0;
+    }
+
+    /* check_idle 已拦截 RUNNING；这里再 Disable 一次防御 setup→start 与
+     * suspend 之间的窄竞态，确保进入低功耗前波形/计数器已停 */
+    WDT_Disable(priv->hal_handler);
+    WDT_PowerControl(priv->hal_handler, CSK_POWER_OFF);
+    /* HAL 未导出 WDT_Uninitialize，跳过显式 Uninitialize；resume_restore
+     * 通过 WDT_Initialize 覆盖式重注册回调即可 */
+
+    priv->state = LISA_WDT_STATE_IDLE;
+    memset(&priv->config, 0, sizeof(priv->config));
+    priv->configured_timeout_ms = 0;
+
+    return 0;
+}
+
+static int32_t arcs_wdt_pm_resume_restore(void *ctx)
+{
+    lisa_wdt_priv_t *priv = (lisa_wdt_priv_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+    return arcs_wdt0_init_hw(priv);
+}
+
+static const lisa_pm_system_ops_t arcs_wdt0_pm_ops = {
+    .check_idle      = arcs_wdt_pm_check_idle,
+    .prepare_suspend = arcs_wdt_pm_prepare_suspend,
+    .resume_restore  = arcs_wdt_pm_resume_restore,
+};
+#endif /* CONFIG_LISA_PM */
+
 /* ===== 设备注册 ===== */
-LISA_DEVICE_REGISTER(wdt0,                        /* 设备名称 */
-                     &arcs_wdt_api,               /* API指针 */
-                     &wdt0_priv,                  /* 私有数据指针 */
-                     NULL,                        /* 用户数据 */
-                     arcs_wdt0_init,              /* 初始化函数 */
-                     LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                     LISA_DEVICE_PRIORITY_NORMAL); /* 优先级 */
+
+#if CONFIG_LISA_PM
+#define ARCS_WDT0_PM_OPS_PTR (&arcs_wdt0_pm_ops)
+#else
+#define ARCS_WDT0_PM_OPS_PTR NULL
+#endif
+
+LISA_DEVICE_REGISTER_PM(wdt0,                        /* 设备名称 */
+                        &arcs_wdt_api,               /* API指针 */
+                        &wdt0_priv,                  /* 私有数据指针 */
+                        NULL,                        /* 用户数据 */
+                        arcs_wdt0_init,              /* 初始化函数 */
+                        LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
+                        LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
+                        ARCS_WDT0_PM_OPS_PTR,        /* system PM ops */
+                        NULL);                       /* wakeup ops */

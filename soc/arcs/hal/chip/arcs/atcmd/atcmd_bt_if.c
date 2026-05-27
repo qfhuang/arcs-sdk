@@ -1033,17 +1033,23 @@ uint8_t atcmd_bt_disconn_send(bt_disconn_t *params)
 
 }
 
+extern int hci_disconnect_cmd_lc_handler(void *param, uint16_t dest_id, uint16_t opcode);
 uint8_t atcmd_bt_disconn_handler(bt_disconn_t *params)
 {
     uint8_t link_id = 0;
     hci_disconnect_cmd_t cmd = {0};
     uint8_t status = CO_ERROR_NO_ERROR;
+    uint16_t dest_id = 1;
 
 
     link_id = lm_get_link_id((struct bd_addr *)&(params->remote_addr));
     if (link_id != 0xFF)
     {
         cmd.conhdl = link_id + 0x80;
+        cmd.reason = 0x15;
+
+        dest_id |= (link_id << 8);
+        hci_disconnect_cmd_lc_handler(&cmd, dest_id, 0x0406);
         //hci_disconnect_cmd_handler(link_id, &cmd, 0x0406);
         //ble_gap_disconnect(cmd.conhdl, cmd.reason);
     }

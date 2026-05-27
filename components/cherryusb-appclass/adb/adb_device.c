@@ -254,7 +254,7 @@ static void adb_dev_handle_msg_done(void)
 
     packet = adb_packet_alloc(s_rx_header.data_length);
     if (packet == NULL) {
-        ADB_LOGW("adb packet alloc failed, wait packet free, payload:%lu\n",
+        ADB_LOGD("adb packet alloc failed, wait packet free, payload:%lu\n",
                  (unsigned long)s_rx_header.data_length);
         adb_dev_arm_wait_packet();
         if (s_rx_dispatch_task != NULL) {
