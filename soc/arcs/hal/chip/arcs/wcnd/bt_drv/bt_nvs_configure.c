@@ -12,9 +12,11 @@
 #include "log_print.h"
 //#include "src_configure.h"
 
-
+#if defined(CFG_AMP_IPC_MRPC_CLIENT_NVS)
+#define BT_NVDS_SUPPORT  (CFG_AMP_IPC_MRPC_CLIENT_NVS)
+#else
 #define BT_NVDS_SUPPORT  (CFG_NVS)
-
+#endif
 
 extern uint8_t lsip_nvds_get(uint8_t param_id, uint8_t * lengthPtr, uint8_t *buf);
 extern uint8_t lsip_nvds_set(uint8_t param_id, uint8_t length, uint8_t *buf);
@@ -25,8 +27,8 @@ uint8_t lsip_nvds_get(uint8_t param_id, uint8_t * lengthPtr, uint8_t *buf)
 {
     uint8_t status = NVDS_FAIL;
 #if (BT_NVDS_SUPPORT)
-    size_t len = *lengthPtr;
-    status = nvds_get(param_id, &len, buf);
+    uint32_t len = *lengthPtr;
+    status = nvds_get(param_id, (size_t *)&len, buf);
     *lengthPtr = len;
     //CLOGD("lsip_nvs_get,id:0x%x, status:%d", param_id, status);
 #endif

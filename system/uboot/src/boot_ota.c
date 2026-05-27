@@ -8,13 +8,20 @@
 #include "boot_ota.h"
 #include "boot_md5.h"
 #include "boot_ota_manifest.h"
+#include "boot_ota_target.h"
 #include "boot_nvs.h"
+#include "esp_heap_caps.h"
+#include "sha256.h"
 #include "syslog.h"
 #include "sysheap.h"
 #include "xzdec/include/xz.h"
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
+
+#ifdef CONFIG_BOOT_DISPLAY
+#include "boot_display.h"
+#endif
 
 extern int boot_watchdog_feed(void);
 
@@ -224,6 +231,11 @@ static bool boot_ota_path_is_manifest(const char *path)
 
 /*
  * TAR解析状态
+ *
+ * VALIDATE 阶段对每个 image 维护一个 hash 上下文，所走算法由 manifest 决定：
+ *   - 若 file->has_sha256 为真，使用 HSU 加速的 SHA-256（current_sha256_ctx 非 NULL 表示活跃）
+ *   - 否则使用软件 MD5（current_md5_active 为真表示活跃）
+ * 同一 image 永远只走其中一条路径。
  */
 typedef struct {
     ota_param_t *param;
@@ -232,6 +244,7 @@ typedef struct {
     boot_ota_process_mode_t mode;
     char        *manifest_buffer;
     boot_md5_context_t current_md5;
+    void       *current_sha256_ctx;     /* sha256_init() 返回的句柄；NULL 表示当前 image 走 MD5 路径 */
     bool        is_header;
     bool        archive_complete;
     bool        manifest_loaded;
@@ -284,7 +297,7 @@ static ota_file_t *boot_ota_find_file(ota_param_t *param, const char *path)
     return NULL;
 }
 
-static void boot_ota_md5_to_hex(const uint8_t digest[16], char hex[33])
+static void boot_ota_digest_to_hex(const uint8_t *digest, size_t digest_len, char *hex)
 {
     static const char digits[] = "0123456789abcdef";
     size_t i;
@@ -293,34 +306,61 @@ static void boot_ota_md5_to_hex(const uint8_t digest[16], char hex[33])
         return;
     }
 
-    for (i = 0; i < 16U; ++i) {
+    for (i = 0; i < digest_len; ++i) {
         hex[i * 2U] = digits[digest[i] >> 4];
         hex[i * 2U + 1U] = digits[digest[i] & 0x0FU];
     }
-    hex[32] = '\0';
+    hex[digest_len * 2U] = '\0';
 }
 
-#define BOOT_OTA_FLASH_MD5_CHUNK 256U
+static void boot_ota_md5_to_hex(const uint8_t digest[16], char hex[33])
+{
+    boot_ota_digest_to_hex(digest, 16U, hex);
+}
+
+static void boot_ota_sha256_to_hex(const uint8_t digest[32], char hex[65])
+{
+    boot_ota_digest_to_hex(digest, 32U, hex);
+}
+
+#define BOOT_OTA_FLASH_HASH_CHUNK 256U
 
 /*
- * Compare manifest md5 against the current flash content at the target
- * partition. Return 0 when the flash already holds the exact bytes (so the
- * caller can skip erase + write), negative otherwise.
+ * Compare manifest hash against the current target content. Returns 0 when the
+ * target already holds the exact bytes (so the caller can skip erase + write),
+ * negative otherwise. Works for any target kind via boot_ota_target_read.
+ *
+ * Hash 选择：file->has_sha256 优先（HSU 加速），否则 file->has_md5（软件）。
+ * 至少一个为真由 manifest parser 保证。
  */
-static __boot_ota_ramcode__ int boot_ota_flash_matches_expected(const ota_file_t *file)
+static __boot_ota_ramcode__ int boot_ota_target_matches_expected(const ota_file_t *file)
 {
-    boot_md5_context_t ctx;
-    uint8_t digest[BOOT_MD5_DIGEST_SIZE];
-    uint8_t buf[BOOT_OTA_FLASH_MD5_CHUNK];
+    /* HSU SHA-256 REG_SOURCE_ADDR 要求 32B 对齐，栈数组默认对齐到 ABI sp 边界（16B），不够 */
+    __attribute__((aligned(32))) uint8_t buf[BOOT_OTA_FLASH_HASH_CHUNK];
     uint32_t offset = 0;
     uint32_t remaining;
+    boot_md5_context_t md5_ctx;
+    void *sha256_ctx = NULL;
+    bool use_sha256;
 
     if (file == NULL || file->file_size == 0U) {
         return -1;
     }
 
+    use_sha256 = file->has_sha256;
     remaining = file->file_size;
-    boot_md5_init(&ctx);
+
+    if (use_sha256) {
+        sha256_ctx = sha256_init(NULL, NULL);
+        if (sha256_ctx == NULL || sha256_start(sha256_ctx) != 0) {
+            if (sha256_ctx != NULL) {
+                sha256_free(sha256_ctx);
+            }
+            return -1;
+        }
+    } else {
+        boot_md5_init(&md5_ctx);
+    }
 
     while (remaining > 0U) {
         uint32_t chunk = remaining < sizeof(buf) ? remaining : sizeof(buf);
@@ -328,13 +368,37 @@ static __boot_ota_ramcode__ int boot_ota_flash_matches_expected(const ota_file_t
         /* 分区可能最大到数 MB，整个循环在看门狗周期内跑不完，必须分段喂狗 */
         boot_watchdog_feed();
 
-        boot_nvs_read(buf, (const void *)(uintptr_t)(file->part_base + offset), chunk);
-        boot_md5_update(&ctx, buf, chunk);
+        if (boot_ota_target_read(file, offset, buf, chunk) != 0) {
+            if (use_sha256) {
+                sha256_free(sha256_ctx);
+            }
+            return -1;
+        }
+        if (use_sha256) {
+            if (sha256_update(sha256_ctx, buf, chunk) != 0) {
+                sha256_free(sha256_ctx);
+                return -1;
+            }
+        } else {
+            boot_md5_update(&md5_ctx, buf, chunk);
+        }
         remaining -= chunk;
         offset += chunk;
     }
 
-    boot_md5_finish(&ctx, digest);
+    if (use_sha256) {
+        uint8_t digest[32];
+        int rc = sha256_final(sha256_ctx, digest);
+
+        sha256_free(sha256_ctx);
+        if (rc != 0) {
+            return -1;
+        }
+        return memcmp(digest, file->expected_sha256, sizeof(digest)) == 0 ? 0 : -1;
+    }
+
+    uint8_t digest[BOOT_MD5_DIGEST_SIZE];
+    boot_md5_finish(&md5_ctx, digest);
     return memcmp(digest, file->expected_md5, BOOT_MD5_DIGEST_SIZE) == 0 ? 0 : -1;
 }
 
@@ -381,9 +445,15 @@ static int boot_ota_verify_validation_complete(const ota_param_t *param)
             return -1;
         }
         if (!param->files[i].verified) {
-            printk("ota: md5 not verified %s\n", param->files[i].path_match);
+            const bool used_sha256 = param->files[i].has_sha256;
+
+            printk("ota: %s not verified %s\n",
+                   used_sha256 ? "sha256" : "md5",
+                   param->files[i].path_match);
             boot_ota_failure_set(UBOOT_OTA_FAILURE_IMAGE_VERIFY_FAILED,
-                                 UBOOT_OTA_FAILURE_DETAIL_IMAGE_MD5_NOT_VERIFIED);
+                                 used_sha256
+                                     ? UBOOT_OTA_FAILURE_DETAIL_IMAGE_SHA256_NOT_VERIFIED
+                                     : UBOOT_OTA_FAILURE_DETAIL_IMAGE_MD5_NOT_VERIFIED);
             return -1;
         }
     }
@@ -521,6 +591,10 @@ static void boot_ota_tar_state_release_hash(void)
 {
     memset(&g_tar_state.current_md5, 0, sizeof(g_tar_state.current_md5));
     g_tar_state.current_md5_active = false;
+    if (g_tar_state.current_sha256_ctx != NULL) {
+        sha256_free(g_tar_state.current_sha256_ctx);
+        g_tar_state.current_sha256_ctx = NULL;
+    }
 }
 
 static __boot_ota_ramcode__ void boot_ota_tar_state_reset(ota_param_t *param,
@@ -550,7 +624,8 @@ static __boot_ota_ramcode__ int boot_ota_write_chunked(const ota_file_t *file, i
             chunk = TAR_BLOCK_SIZE;
         }
 
-        ret = boot_nvs_write(file->part_base + write_pos + offset, data + offset, chunk);
+        ret = boot_ota_target_write(file, (uint32_t)(write_pos + offset),
+                                    data + offset, (uint32_t)chunk);
         if (ret != 0) {
             return ret;
         }
@@ -584,6 +659,32 @@ static __boot_ota_ramcode__ int boot_ota_validate_image_md5(const ota_file_t *fi
     }
 
     printk("ota: md5 ok %s\n", file->path_match);
+    return 0;
+}
+
+static __boot_ota_ramcode__ int boot_ota_validate_image_sha256(const ota_file_t *file,
+                                                               const uint8_t digest[32])
+{
+    char actual_hex[65];
+    char expected_hex[65];
+
+    if (file == NULL || digest == NULL) {
+        boot_ota_failure_set(UBOOT_OTA_FAILURE_INTERNAL,
+                             UBOOT_OTA_FAILURE_DETAIL_UNKNOWN);
+        return -1;
+    }
+
+    if (memcmp(digest, file->expected_sha256, sizeof(file->expected_sha256)) != 0) {
+        boot_ota_sha256_to_hex(file->expected_sha256, expected_hex);
+        boot_ota_sha256_to_hex(digest, actual_hex);
+        printk("ota: sha256 mismatch %s expect=%s actual=%s\n",
+               file->path_match, expected_hex, actual_hex);
+        boot_ota_failure_set(UBOOT_OTA_FAILURE_IMAGE_VERIFY_FAILED,
+                             UBOOT_OTA_FAILURE_DETAIL_IMAGE_SHA256_MISMATCH);
+        return -1;
+    }
+
+    printk("ota: sha256 ok %s\n", file->path_match);
     return 0;
 }
 
@@ -626,24 +727,51 @@ static __boot_ota_ramcode__ int boot_ota_process_image_begin(tar_state_t *state,
     printk("ota: match %s -> 0x%08x (%d bytes)\n", path, file->part_base, state->remaining_size);
 
     if (state->mode == BOOT_OTA_PROCESS_VALIDATE) {
-        boot_md5_init(&state->current_md5);
-        state->current_md5_active = true;
+        /* file->has_sha256 优先，否则 file->has_md5。manifest parser 已保证
+         * 至少一个为真。同一 image 严格只走一条路径。 */
+        if (file->has_sha256) {
+            state->current_sha256_ctx = sha256_init(NULL, NULL);
+            if (state->current_sha256_ctx == NULL ||
+                sha256_start(state->current_sha256_ctx) != 0) {
+                if (state->current_sha256_ctx != NULL) {
+                    sha256_free(state->current_sha256_ctx);
+                    state->current_sha256_ctx = NULL;
+                }
+                boot_ota_failure_set(UBOOT_OTA_FAILURE_INTERNAL,
+                                     UBOOT_OTA_FAILURE_DETAIL_UNKNOWN);
+                return -1;
+            }
+        } else {
+            boot_md5_init(&state->current_md5);
+            state->current_md5_active = true;
+        }
         return 0;
     }
 
-    if (boot_ota_flash_matches_expected(file) == 0) {
-        printk("ota: skip %s (flash already matches)\n", path);
+#ifdef CONFIG_BOOT_OTA_SKIP_UNCHANGED
+    if (boot_ota_target_matches_expected(file) == 0) {
+        printk("ota: skip %s (target already matches)\n", path);
         file->written = true;
         state->current_kind = BOOT_OTA_TAR_FILE_SKIP;
         state->current_file = NULL;
         return 0;
     }
+#endif
 
-    printk("ota: erase start 0x%08x (%d bytes)\n", file->part_base, state->remaining_size);
-    if (boot_nvs_erase(file->part_base, state->remaining_size) != 0) {
-        printk("ota: erase failed at 0x%08x (%d bytes)\n", file->part_base, state->remaining_size);
-        boot_ota_failure_set(UBOOT_OTA_FAILURE_APPLY_FAILED,
-                             UBOOT_OTA_FAILURE_DETAIL_FLASH_ERASE_FAILED);
+    printk("ota: erase start 0x%08x (%d bytes, target=%d)\n",
+           file->part_base, state->remaining_size, (int)file->target_kind);
+    if (boot_ota_target_erase(file, (uint32_t)state->remaining_size) != 0) {
+        printk("ota: erase failed at 0x%08x (%d bytes, target=%d)\n",
+               file->part_base, state->remaining_size, (int)file->target_kind);
+        /* SDRAW backend 的"erase"在我们的语义里只做内部状态复位，
+         * 失败通常意味着设备探测不可用，这里仍归为 APPLY_FAILED + 对应 detail */
+        if (file->target_kind == OTA_TARGET_NOR) {
+            boot_ota_failure_set(UBOOT_OTA_FAILURE_APPLY_FAILED,
+                                 UBOOT_OTA_FAILURE_DETAIL_FLASH_ERASE_FAILED);
+        } else {
+            boot_ota_failure_set(UBOOT_OTA_FAILURE_APPLY_FAILED,
+                                 UBOOT_OTA_FAILURE_DETAIL_SDRAW_NOT_AVAILABLE);
+        }
         return -1;
     }
     printk("ota: erase done 0x%08x (%d bytes)\n", file->part_base, state->remaining_size);
@@ -660,12 +788,19 @@ static __boot_ota_ramcode__ int boot_ota_process_image_data(tar_state_t *state,
     }
 
     if (state->mode == BOOT_OTA_PROCESS_VALIDATE) {
-        if (!state->current_md5_active) {
+        if (state->current_sha256_ctx != NULL) {
+            if (sha256_update(state->current_sha256_ctx, data, (uint32_t)size) != 0) {
+                boot_ota_failure_set(UBOOT_OTA_FAILURE_INTERNAL,
+                                     UBOOT_OTA_FAILURE_DETAIL_UNKNOWN);
+                return -1;
+            }
+        } else if (state->current_md5_active) {
+            boot_md5_update(&state->current_md5, data, (size_t)size);
+        } else {
             boot_ota_failure_set(UBOOT_OTA_FAILURE_INTERNAL,
                                  UBOOT_OTA_FAILURE_DETAIL_UNKNOWN);
             return -1;
         }
-        boot_md5_update(&state->current_md5, data, (size_t)size);
         state->write_pos += size;
         return 0;
     }
@@ -673,10 +808,16 @@ static __boot_ota_ramcode__ int boot_ota_process_image_data(tar_state_t *state,
     printk("ota: write start 0x%08x (+%d, %d bytes)\n",
            state->current_file->part_base, state->write_pos, size);
     if (boot_ota_write_chunked(state->current_file, state->write_pos, data, size) != 0) {
-        printk("ota: write failed at 0x%08x (+%d, %d bytes)\n",
-               state->current_file->part_base, state->write_pos, size);
-        boot_ota_failure_set(UBOOT_OTA_FAILURE_APPLY_FAILED,
-                             UBOOT_OTA_FAILURE_DETAIL_FLASH_WRITE_FAILED);
+        printk("ota: write failed at 0x%08x (+%d, %d bytes, target=%d)\n",
+               state->current_file->part_base, state->write_pos, size,
+               (int)state->current_file->target_kind);
+        if (state->current_file->target_kind == OTA_TARGET_NOR) {
+            boot_ota_failure_set(UBOOT_OTA_FAILURE_APPLY_FAILED,
+                                 UBOOT_OTA_FAILURE_DETAIL_FLASH_WRITE_FAILED);
+        } else {
+            boot_ota_failure_set(UBOOT_OTA_FAILURE_APPLY_FAILED,
+                                 UBOOT_OTA_FAILURE_DETAIL_SDRAW_WRITE_FAILED);
+        }
         return -1;
     }
     printk("ota: write done 0x%08x (+%d, %d bytes)\n",
@@ -687,8 +828,6 @@ static __boot_ota_ramcode__ int boot_ota_process_image_data(tar_state_t *state,
 
 static __boot_ota_ramcode__ int boot_ota_finish_current_entry(tar_state_t *state)
 {
-    uint8_t digest[16];
-
     if (state == NULL) {
         boot_ota_failure_set(UBOOT_OTA_FAILURE_INTERNAL,
                              UBOOT_OTA_FAILURE_DETAIL_UNKNOWN);
@@ -715,18 +854,49 @@ static __boot_ota_ramcode__ int boot_ota_finish_current_entry(tar_state_t *state
     }
 
     if (state->mode == BOOT_OTA_PROCESS_VALIDATE) {
-        if (!state->current_md5_active) {
+        if (state->current_sha256_ctx != NULL) {
+            uint8_t digest[32];
+            int rc = sha256_final(state->current_sha256_ctx, digest);
+
+            boot_ota_tar_state_release_hash();
+            if (rc != 0) {
+                boot_ota_failure_set(UBOOT_OTA_FAILURE_INTERNAL,
+                                     UBOOT_OTA_FAILURE_DETAIL_UNKNOWN);
+                return -1;
+            }
+            if (boot_ota_validate_image_sha256(state->current_file, digest) != 0) {
+                return -1;
+            }
+        } else if (state->current_md5_active) {
+            uint8_t digest[16];
+
+            boot_md5_finish(&state->current_md5, digest);
+            boot_ota_tar_state_release_hash();
+            if (boot_ota_validate_image_md5(state->current_file, digest) != 0) {
+                return -1;
+            }
+        } else {
             boot_ota_failure_set(UBOOT_OTA_FAILURE_INTERNAL,
                                  UBOOT_OTA_FAILURE_DETAIL_UNKNOWN);
             return -1;
         }
-        boot_md5_finish(&state->current_md5, digest);
-        boot_ota_tar_state_release_hash();
-        if (boot_ota_validate_image_md5(state->current_file, digest) != 0) {
-            return -1;
-        }
         state->current_file->verified = true;
         return 0;
+    }
+
+    /* APPLY 模式：通知 backend 文件结束。NOR 上是 no-op；SDRAW 用于
+     * 刷出末尾不足整 sector 的尾巴 (零填充后写最后一个 sector)。 */
+    if (boot_ota_target_finish(state->current_file) != 0) {
+        printk("ota: target finish failed at 0x%08x (target=%d)\n",
+               state->current_file->part_base, (int)state->current_file->target_kind);
+        if (state->current_file->target_kind == OTA_TARGET_NOR) {
+            boot_ota_failure_set(UBOOT_OTA_FAILURE_APPLY_FAILED,
+                                 UBOOT_OTA_FAILURE_DETAIL_FLASH_WRITE_FAILED);
+        } else {
+            boot_ota_failure_set(UBOOT_OTA_FAILURE_APPLY_FAILED,
+                                 UBOOT_OTA_FAILURE_DETAIL_SDRAW_WRITE_FAILED);
+        }
+        return -1;
     }
 
     state->current_file->written = true;
@@ -1018,6 +1188,17 @@ static __boot_ota_ramcode__ int boot_ota_txz_pass_from_source(boot_ota_source_t 
                     break;
                 }
                 src_pos += buf.in_size;
+#ifdef CONFIG_BOOT_DISPLAY
+                /* VALIDATE 占 0-50%，APPLY 占 50-100%。两趟都跑完整个包，
+                 * 合成一条从 0% 走到 100% 的进度。*/
+                if (param->src_size > 0u) {
+                    uint32_t phase_pct = (uint32_t)src_pos * 50u / param->src_size;
+                    uint32_t total_pct = (mode == BOOT_OTA_PROCESS_APPLY)
+                                             ? (50u + phase_pct)
+                                             : phase_pct;
+                    boot_display_ota_progress((uint8_t)total_pct);
+                }
+#endif
             }
         }
 
@@ -1126,7 +1307,40 @@ __boot_ota_ramcode__ int boot_ota_txz_update_from_source(boot_config_t *cfg,
         goto cleanup;
     }
 
-    obuf = inram_malloc(32, TXZ_OUTPUT_BUF_SIZE);
+    /*
+     * obuf 是 xz 解压出口；boot_ota_process_image_data 把指向 obuf 的指针
+     * 直接喂给 sha256_update。HSU DMA 从 obuf 物理地址读，所以 obuf 落在
+     * SRAM vs PSRAM 直接决定 verify 阶段的 hash 速率（SRAM ~110 MB/s vs
+     * PSRAM ~40 MB/s @ 4 KB step）。
+     *
+     * 三步逻辑（仅在 BOOT_OTA_HASH_SRAM_BUF=y 时启用前两步）：
+     *   1. 先 probe SRAM heap 余量是否够 32 KB + 对齐 + 元数据头
+     *   2. 够就走 inram_malloc 拿 SRAM 路径
+     *   3. 任意一步失败（SRAM 紧或 inram_malloc 因碎片返回 NULL）落回
+     *      malloc()（默认 PSRAM heap），verify 退到 ~30-40 MB/s 但不会
+     *      让 ARCS heap_caps_failed_alloc_callback 触发 __builtin_trap()
+     *      把整个 boot 砖掉。
+     *
+     * BOOT_DISPLAY=y 时 Kconfig depends 自动关掉 SRAM 路径（lisa_thread
+     * 已吃光 SRAM 余量），直接走 malloc()——跟 92b4ba4b 之后的现状一致。
+     */
+    obuf = NULL;
+#ifdef CONFIG_BOOT_OTA_HASH_SRAM_BUF
+    /* 32 KB payload + 32B alignment headroom + ~64B multi_heap block
+     * metadata. Round up to 256 B for safety margin against fragmentation
+     * the largest_free_block probe doesn't see (some allocators report the
+     * absolute largest contiguous chunk before metadata is carved out). */
+    const size_t needed = TXZ_OUTPUT_BUF_SIZE + 256U;
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) >= needed) {
+        obuf = inram_malloc(32, TXZ_OUTPUT_BUF_SIZE);
+    }
+    if (obuf == NULL) {
+        printk("ota: SRAM tight, obuf falls back to PSRAM (verify ~30-40 MB/s)\n");
+    }
+#endif
+    if (obuf == NULL) {
+        obuf = malloc(TXZ_OUTPUT_BUF_SIZE);
+    }
     if (obuf == NULL) {
         printk("ota: buffer alloc failed\n");
         boot_ota_failure_set(UBOOT_OTA_FAILURE_INTERNAL,
@@ -1148,7 +1362,9 @@ __boot_ota_ramcode__ int boot_ota_txz_update_from_source(boot_config_t *cfg,
 
 cleanup:
     if (obuf != NULL) {
-        inram_free(obuf);
+        /* heap_caps_free()（newlib free 内部就是它）按 ptr 物理地址自动判 region，
+         * 无论 obuf 走的是 inram 路径还是 malloc 路径都正确释放。 */
+        free(obuf);
     }
     if (source != NULL) {
         boot_ota_source_close(source);

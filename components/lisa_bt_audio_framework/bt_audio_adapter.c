@@ -16,19 +16,24 @@
 #include "bt_call_hal.h"
 #include "bt_stack_hal.h"
 #include "lisa_log.h"
+#include <stdbool.h>
 #include <string.h>
 
 #define TAG "BT_AUDIO_ADAPTER"
 
 #define BT_STACK_HFP_CODEC_TYPE    (BT_STACK_HFP_MSBC_SUPPORT + HFP_MEDIA_CODEC_CVSD)
+#define BT_AUDIO_INVALID_CONIDX    0xFF
 
-static uint8_t g_a2dp_conidx = 0xFF;  /* A2DP 连接索引 */
-static uint8_t g_hfp_conidx = 0xFF;   /* HFP 连接索引 */
+static uint8_t g_a2dp_conidx = BT_AUDIO_INVALID_CONIDX;  /* A2DP 连接索引 */
+static uint8_t g_hfp_conidx = BT_AUDIO_INVALID_CONIDX;   /* HFP 连接索引 */
 static bt_audio_adapter_event_ops_t *g_event_ops = NULL;
 static bt_audio_profile_e g_current_profile = BT_PROFILE_NONE;
 
+extern bool bt_stack_classic_connected(void);
+
 static uint8_t bt_audio_adapter_handle_data(void *data);
 static void bt_audio_adapter_send_data_confirm(const void *pkt_data, size_t len);
+static void bt_audio_adapter_clear_connection(uint8_t conidx);
 
 /**
  * @brief 根据 codec 类型推断 profile 类型
@@ -45,6 +50,25 @@ static inline bt_audio_profile_e codec_to_profile(uint8_t aud_type)
             return BT_PROFILE_LEA;
         default:
             return BT_PROFILE_NONE;
+    }
+}
+
+static void bt_audio_adapter_clear_connection(uint8_t conidx)
+{
+    bool clear_all = (conidx == BT_AUDIO_INVALID_CONIDX);
+
+    if (clear_all || g_a2dp_conidx == conidx) {
+        g_a2dp_conidx = BT_AUDIO_INVALID_CONIDX;
+        if (g_current_profile == BT_PROFILE_A2DP) {
+            g_current_profile = BT_PROFILE_NONE;
+        }
+    }
+
+    if (clear_all || g_hfp_conidx == conidx) {
+        g_hfp_conidx = BT_AUDIO_INVALID_CONIDX;
+        if (g_current_profile == BT_PROFILE_HFP) {
+            g_current_profile = BT_PROFILE_NONE;
+        }
     }
 }
 
@@ -87,6 +111,8 @@ uint8_t bt_audio_adapter_os_msg_handle(btos_event_t *msg)
         
         case AUD_OS_STOP_EVT:
         {
+            bt_audio_profile_e stopped_profile = g_current_profile;
+
             if (!msg->msg_body->param) {
                 LISA_LOGE(TAG, "AUD_OS_STOP_EVT: invalid param");
                 break;
@@ -95,6 +121,15 @@ uint8_t bt_audio_adapter_os_msg_handle(btos_event_t *msg)
             uint8_t status = *(msg->msg_body->param + 1);
             LISA_LOGI(TAG, "AUD_OS_STOP_EVT: conidx=%d, status=0x%x", conidx, status);
             g_current_profile = BT_PROFILE_NONE;
+            if (conidx == BT_AUDIO_INVALID_CONIDX) {
+                bt_audio_adapter_clear_connection(BT_AUDIO_INVALID_CONIDX);
+            } else if (!bt_stack_classic_connected()) {
+                bt_audio_adapter_clear_connection(conidx);
+            } else if (stopped_profile == BT_PROFILE_A2DP && g_a2dp_conidx == conidx) {
+                LISA_LOGI(TAG, "A2DP stream stopped, keep active connection conidx=%d", conidx);
+            } else if (stopped_profile == BT_PROFILE_HFP && g_hfp_conidx == conidx) {
+                LISA_LOGI(TAG, "HFP audio stopped, keep active connection conidx=%d", conidx);
+            }
             if (g_event_ops && g_event_ops->bt_event_stop) {
                 g_event_ops->bt_event_stop(conidx, status);
             }
@@ -141,7 +176,14 @@ uint8_t bt_audio_adapter_os_msg_handle(btos_event_t *msg)
             uint8_t conidx = *msg->msg_body->param;
             
             LISA_LOGI(TAG, "AUD_OS_A2DP_CONNECTION_UPDATE_EVT: conidx=%d", conidx);
-            g_a2dp_conidx = conidx;
+            if (conidx == BT_AUDIO_INVALID_CONIDX) {
+                g_a2dp_conidx = BT_AUDIO_INVALID_CONIDX;
+                if (g_current_profile == BT_PROFILE_A2DP) {
+                    g_current_profile = BT_PROFILE_NONE;
+                }
+            } else {
+                g_a2dp_conidx = conidx;
+            }
         }
         break;
         
@@ -153,7 +195,14 @@ uint8_t bt_audio_adapter_os_msg_handle(btos_event_t *msg)
             }
             uint8_t conidx = *msg->msg_body->param;
             LISA_LOGI(TAG, "AUD_OS_HFP_CONNECTION_UPDATE_EVT: conidx=%d", conidx);
-            g_hfp_conidx = conidx;
+            if (conidx == BT_AUDIO_INVALID_CONIDX) {
+                g_hfp_conidx = BT_AUDIO_INVALID_CONIDX;
+                if (g_current_profile == BT_PROFILE_HFP) {
+                    g_current_profile = BT_PROFILE_NONE;
+                }
+            } else {
+                g_hfp_conidx = conidx;
+            }
         }
         break;
         
@@ -278,7 +327,7 @@ os_task_cb_t *bt_audio_adapter_get_os_task_cb(void)
 int bt_audio_adapter_send_frames(uint8_t conidx, const uint8_t *data, 
                                     size_t frame_count, size_t total_bytes)
 {
-    if (!data || total_bytes == 0 || conidx == 0xFF) {
+    if (!data || total_bytes == 0 || conidx == BT_AUDIO_INVALID_CONIDX) {
         return -1;
     }
     
@@ -316,8 +365,17 @@ int bt_audio_adapter_start_audio_stream(bt_audio_profile_e profile)
 {
     // 检查对应 profile 的 conidx 是否已设置
     uint8_t conidx = (profile == BT_PROFILE_A2DP) ? g_a2dp_conidx : g_hfp_conidx;
-    if (conidx == 0xFF) {
+    if (profile != BT_PROFILE_A2DP && profile != BT_PROFILE_HFP) {
+        LISA_LOGE(TAG, "Unsupported profile: %d", profile);
+        return -1;
+    }
+    if (conidx == BT_AUDIO_INVALID_CONIDX) {
         LISA_LOGW(TAG, "No active connection for profile %d yet.", profile);
+        return -1;
+    }
+    if (!bt_stack_classic_connected()) {
+        LISA_LOGW(TAG, "Classic link is disconnected, drop cached conidx=%d for profile %d", conidx, profile);
+        bt_audio_adapter_clear_connection(conidx);
         return -1;
     }
     
@@ -356,6 +414,14 @@ int bt_audio_adapter_start_audio_stream(bt_audio_profile_e profile)
 int bt_audio_adapter_stop_audio_stream(bt_audio_profile_e profile)
 {
     uint8_t conidx = (profile == BT_PROFILE_A2DP) ? g_a2dp_conidx : g_hfp_conidx;
+    if (profile != BT_PROFILE_A2DP && profile != BT_PROFILE_HFP) {
+        LISA_LOGE(TAG, "Unsupported profile: %d", profile);
+        return -1;
+    }
+    if (conidx == BT_AUDIO_INVALID_CONIDX) {
+        LISA_LOGW(TAG, "No active connection for profile %d yet.", profile);
+        return -1;
+    }
     
     if (profile == BT_PROFILE_A2DP) {
         /* A2DP Source: 停止音乐流 */
@@ -369,6 +435,8 @@ int bt_audio_adapter_stop_audio_stream(bt_audio_profile_e profile)
         app_hfp_call_remove_audio(conidx, CO_ERROR_REMOTE_USER_TERM_CON);
         LISA_LOGI(TAG, "HFP SCO disconnect requested");
     }
+
+    return 0;
 }
 
 int bt_audio_adapter_registeer(bt_audio_adapter_event_ops_t *ops)

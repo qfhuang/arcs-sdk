@@ -875,7 +875,7 @@ uint16_t ble_hogprh_init(const hogprh_cb_t* p_cb)
  */
 uint16_t ble_hogprh_enable(uint8_t conidx, uint8_t con_type, const hogprh_content_t* p_hogprh)
 {
-    hogprh_enable(conidx, con_type, 1, p_hogprh);
+    return hogprh_enable(conidx, con_type, 1, p_hogprh);
 }
 
 /**
