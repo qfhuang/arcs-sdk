@@ -1,4 +1,17 @@
-#include "xutils.h"
+#include <stdio.h>
+#include <string.h>
+#include <assert.h>
+#include "FreeRTOS.h"
+#include "task.h"
+#include "stream_buffer.h"
+
+#define CRLF "\n"
+#define COR_FG_RED "\e[31m"
+#define CORDEF     "\e[0m"
+#define CORDEF     "\e[0m"
+#define OS_STACK_DEF (configMINIMAL_STACK_SIZE)
+#define OS_PRIO_DEF  (configMAX_PRIORITIES / 2)
+#define ASSERT(exp, fmt, ...) do { if (!(exp)) { printf(COR_FG_RED "ASSERT: " fmt CORDEF CRLF, ##__VA_ARGS__); assert(exp); } } while (0)
 #include "syslog.h"
 
 #define TRACE_LINE_LIMIT 128

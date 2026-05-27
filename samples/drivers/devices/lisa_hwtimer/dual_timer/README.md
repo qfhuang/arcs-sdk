@@ -1,4 +1,4 @@
-# LISA HWTIMER Dual Timer 周期定时示例
+# HWTIMER Dual Timer 周期定时示例
 
 ## 功能说明
 

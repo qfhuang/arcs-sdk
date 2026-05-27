@@ -341,6 +341,138 @@ class PackageOtaTest(unittest.TestCase):
             with tarfile.open(output_tar, "r") as tar:
                 self.assertEqual(["AP.bin"], tar.getnames())
 
+    def test_create_tar_default_emits_both_digests(self):
+        """默认就 emit md5 + sha256 双 hash：新 boot 自动走 HSU SHA-256，
+        老 boot 不识别 sha256 字段会回退到 md5——bit-for-bit 兼容。"""
+        import hashlib
+        import json
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            ap_bin = tmp_path / "build" / "app.bin"
+            ap_bin.parent.mkdir(parents=True)
+            payload = b"payload-default-dual"
+            ap_bin.write_bytes(payload)
+
+            config_path = tmp_path / "config.json"
+            config_path.write_text(
+                """
+{
+  "apps": [
+    {
+      "app_name": "default_dual",
+      "images": [
+        {
+          "bin_path": "build/app.bin",
+          "flash_addr": "0x30026000"
+        }
+      ]
+    }
+  ]
+}
+                """.strip(),
+                encoding="utf-8",
+            )
+
+            output_tar = tmp_path / "ota.tar"
+            package_ota.create_tar_from_config(config_path, output_tar)
+
+            with tarfile.open(output_tar, "r") as tar:
+                manifest = json.loads(tar.extractfile("config.json").read())
+
+            image = manifest["image"][0]
+            self.assertEqual(hashlib.md5(payload).hexdigest(), image["md5"])
+            self.assertEqual(hashlib.sha256(payload).hexdigest(), image["sha256"])
+            self.assertEqual(64, len(image["sha256"]))
+
+    def test_create_tar_no_sha256_writes_md5_only_legacy_format(self):
+        """显式 with_sha256=False 走严格 legacy 格式，仅 md5。给罕见
+        downstream 工具（不识别 sha256 字段会报错）或兼容性测试用。"""
+        import json
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            ap_bin = tmp_path / "build" / "app.bin"
+            ap_bin.parent.mkdir(parents=True)
+            ap_bin.write_bytes(b"payload-legacy")
+
+            config_path = tmp_path / "config.json"
+            config_path.write_text(
+                """
+{
+  "apps": [
+    {
+      "app_name": "legacy",
+      "images": [
+        {
+          "bin_path": "build/app.bin",
+          "flash_addr": "0x30026000"
+        }
+      ]
+    }
+  ]
+}
+                """.strip(),
+                encoding="utf-8",
+            )
+
+            output_tar = tmp_path / "ota.tar"
+            package_ota.create_tar_from_config(config_path, output_tar, with_sha256=False)
+
+            with tarfile.open(output_tar, "r") as tar:
+                manifest = json.loads(tar.extractfile("config.json").read())
+
+            image = manifest["image"][0]
+            self.assertIn("md5", image)
+            self.assertNotIn("sha256", image)
+            self.assertEqual(32, len(image["md5"]))
+
+    def test_main_no_sha256_flag_drops_sha256_field(self):
+        """argparse --no-sha256 串到底：CLI 入口、create_tar_from_config、
+        _build_manifest_image 三层都正确传递 with_sha256=False。"""
+        import json
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            ap_bin = tmp_path / "build" / "app.bin"
+            ap_bin.parent.mkdir(parents=True)
+            ap_bin.write_bytes(b"cli-legacy-payload")
+
+            config_path = tmp_path / "config.json"
+            config_path.write_text(
+                """
+{
+  "apps": [
+    {
+      "app_name": "cli_legacy",
+      "images": [
+        {
+          "bin_path": "build/app.bin",
+          "flash_addr": "0x30026000"
+        }
+      ]
+    }
+  ]
+}
+                """.strip(),
+                encoding="utf-8",
+            )
+
+            output_tar = tmp_path / "ota.tar"
+            argv = [
+                "package_ota.py",
+                "--config", str(config_path),
+                "--tar", str(output_tar),
+                "--no-sha256",
+            ]
+            with mock.patch.object(sys, "argv", argv):
+                package_ota.main()
+
+            with tarfile.open(output_tar, "r") as tar:
+                manifest = json.loads(tar.extractfile("config.json").read())
+
+            self.assertNotIn("sha256", manifest["image"][0])
+
     def test_main_rejects_tar_and_txz_together(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_path = Path(tmpdir)

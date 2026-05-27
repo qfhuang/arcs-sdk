@@ -14,6 +14,17 @@ config BOOT_SECOND_STAGE
         ADB, display, and other advanced features.
         When disabled, boot_f jumps directly to the application.
 
+# Standalone boot 不 source 板级 Kconfig（避免引入 SoC 默认值冲掉 boot
+# link script 期望的内存布局），但仍然需要识别当前 BOARD 来选 SPI bus /
+# 选 boot_display.c 里的板级常量。cmake/boot_standalone.cmake 会根据
+# CMake BOARD 变量把对应的 CONFIG_BOARD_<X>=y 注进 _BOOT_STANDALONE
+# _REQUIRED_CONFIGS，这里给 prompt 让 fragment 赋值生效。
+config BOARD_ARCS_EVB
+    bool "Target board is arcs_evb (set by boot_standalone.cmake)"
+
+config BOARD_ARCS_MINI
+    bool "Target board is arcs_mini (set by boot_standalone.cmake)"
+
 config BOOT_DISPLAY
     bool "Bootloader LCD recovery indicator"
     default n
@@ -23,7 +34,8 @@ config BOOT_DISPLAY
     select LISA_DISPLAY_BUS_SPI_4WIRE
     select LISA_DISPLAY_BACKLIGHT_PWM
     select LISA_DISPLAY_PANEL_ST7789P3
-    select LISA_SPI0
+    select LISA_SPI1 if BOARD_ARCS_EVB
+    select LISA_SPI0 if BOARD_ARCS_MINI
     select LISA_GPIOA
     select LISA_GPIOB
     select LISA_PWM
@@ -31,9 +43,13 @@ config BOOT_DISPLAY
         Show a pre-rendered "recovery mode" indicator on the LCD when
         the bootloader enters recovery. Uses the LISA display stack
         (panel driver, SPI bus, PWM backlight).
-        Currently wired for the arcs_mini ST7789P3 panel (spi0, GPIOA/B,
-        pwm0); other board/panel combos must extend this option with
-        their own select lines.
+        ARCS_EVB: 320x240 ST7789P3 landscape (MADCTL=0xA0), SPI1/PAD_B
+        with software CS via cs_gpio (PIN 5), PWM ch0 low-active.
+        ARCS_MINI: 240x240 ST7789P3 (MADCTL=0x60), SPI0, PWM ch1
+        (arcs_mini/pinmux.h does not expose LCD_CS_PIN today; enabling
+        this target needs a matching pinmux extension on board side).
+        Other board/panel combos must extend boot_display.c with their
+        own #elif branch and Kconfig select line.
 
 config BOOT_ADB
     bool "Bootloader recovery ADB transport"
@@ -92,9 +108,6 @@ config BOOT_ADB_SYNC
     select BOOT_ADB
     select BOOT_ADB_SHELL
     select BOOT_RECOVERY
-    select BOOT_EARLY_INIT
-    select BOOT_EARLY_CLOCK_INIT
-    select BOOT_EARLY_PSRAM_INIT
     select FILE_SYSTEM
     select LSFS
     select DISK_DRIVER
@@ -107,23 +120,26 @@ config BOOT_ADB_SYNC
 config BOOT_ADB_SDMMC_RAW
     bool "Bootloader recovery ADB raw SDMMC access"
     default n
-    depends on BOOT_ADB_SYNC
+    depends on BOOT_ADB_SYNC || BOOT_OTA_SOURCE_TF
+    select DISK_DRIVER
     select DISK_DRIVER_SDMMC
     help
-        Enable `/RAW/SDRAW/...` access during boot recovery ADB sessions.
-        Keep this disabled unless the recovery image must access raw TF
-        sectors directly.
+        Enable SDMMC raw sector access (disk_access "SDRAW") during boot.
+        Required by `/RAW/SDRAW/...` recovery ADB access and is the base layer
+        for BOOT_ADB_SDMMC_FS / BOOT_OTA_SOURCE_TF.
 
 config BOOT_ADB_SDMMC_FS
     bool "Bootloader recovery ADB TF filesystem access"
     default n
-    depends on BOOT_ADB_SYNC
+    depends on BOOT_ADB_SYNC || BOOT_OTA_SOURCE_TF
+    select BOOT_ADB_SDMMC_RAW
+    select FILE_SYSTEM
+    select LSFS
     select FATFS_FILESYSTEM
     select LSFS_FAT
-    select DISK_DRIVER_SDMMC
     help
-        Enable TF FAT filesystem mounting for boot recovery ADB sessions and
-        switch the default adb push/pull root to `/SD:/adb/`.
+        Enable TF FAT filesystem mounting for boot. Implies BOOT_ADB_SDMMC_RAW.
+        Recovery ADB sessions switch the default push/pull root to `/SD:/adb/`.
 
 config BOOT_ADB_SDMMC_FS_ROOT
     string "Bootloader recovery ADB TF filesystem root"
@@ -132,6 +148,23 @@ config BOOT_ADB_SDMMC_FS_ROOT
     help
         Filesystem root exposed to `adb push/pull` after the TF FAT
         filesystem is mounted for boot recovery.
+
+config BOOT_RECOVERY_HANDSHAKE
+    bool "Recovery handshake gate before opening adb shell"
+    default n
+    depends on BOOT_ADB_SHELL
+    help
+        Enable the SN-as-password handshake when entering recovery from an
+        AP wdt timeout. With this option enabled the first `adb shell`
+        session must carry the device serial number; if no successful
+        handshake arrives within 3 seconds the board auto-reboots back
+        into recovery (continuing the wdt loop until an authorized client
+        connects).
+
+        With the default (disabled) behavior no handshake is required:
+        any adb client may open the recovery shell immediately, and a
+        crashed application that lands in recovery stays in the shell
+        indefinitely instead of auto-rebooting.
 
 config ADB_SHELL
     default y if BOOT_ADB_SHELL
@@ -147,9 +180,6 @@ config ADB_PUSH_PULL_DEFAULT_ROOT
 
 config SDK_MODULE_LETTER_SHELL
     default y if BOOT_ADB_SHELL
-
-config SDK_MODULE_LETTER_SHELL_CONFIG_FILE
-    default "shell_cfg_user.h" if BOOT_ADB_SHELL
 
 config BOOT_CP_ENTRY
     hex "CP entry"
@@ -392,9 +422,13 @@ config BOOT_RECOVERY_API
     bool "Boot public recovery API"
     default n
     select BOOT_RECOVERY
+    select LISA_DEVICE
+    select LISA_FLASH
     help
       Expose uboot recovery public API for app-side recovery request/reboot.
       This switch enables API integration without requiring boot image build.
+      LISA_DEVICE/LISA_FLASH are required because the HARD path lands in
+      boot_control_store_lisa_flash.c, mirroring BOOT_OTA_API.
 
 config BOOT_WDT_API
     bool "Boot public watchdog API"
@@ -413,7 +447,6 @@ config BOOT_POWER_API
 
 config BOOT_FEATURES
     bool "Emit boot features descriptor for backward-compat probing"
-    default y if BOOT
     default n
     help
       Emit a 32-byte descriptor at CONFIG_BOOT_FEATURES_ADDR advertising the
@@ -437,23 +470,23 @@ config BOOT_FEATURES_API
       Reads CONFIG_BOOT_FEATURES_ADDR and returns 0 on magic mismatch so
       apps can detect legacy boot images.
 
-menuconfig BOOT_EARLY_INIT
-    bool "Boot early initialization (stage 1)"
-    default n
-    help
-      Enable early hardware initialization in boot_f (Flash XIP stage).
-
-if BOOT_EARLY_INIT
-
 config BOOT_EARLY_CLOCK_INIT
-    bool "Early clock initialization"
-    default n
+    bool "Early clock initialization in boot_f (Flash XIP stage)"
+    default y
+    help
+      在 boot_f 入口主动调用 BootClock_Init 把时钟拉到目标频率。
+      默认 y 以保证 app startup 跑在 240MHz 而非 ROMCODE 默认低频。
+      显式关闭后走 lazy bringup：boot_s 入口或 flash backend
+      ensure_flash_driver_ready() 在真用到时才初始化。
 
 config BOOT_EARLY_PSRAM_INIT
-    bool "Early PSRAM initialization"
-    default n
-
-endif
+    bool "Early PSRAM initialization in boot_f (Flash XIP stage)"
+    default y
+    help
+      在 boot_f 入口主动调用 PSRAM_Initialize 完成 PSRAM 校准。
+      默认 y 以保证 app 启动时 PSRAM 立即可用。显式关闭后走 lazy
+      bringup：跳 boot_s 前的 boot_ensure_psram_ready 或 flash
+      backend 的 ensure_flash_driver_ready() 在真用到时才初始化。
 
 menuconfig BOOT_OTA_PACKAGE
     bool "OTA package support"
@@ -469,19 +502,14 @@ config BOOT_OTA_API
     help
       Expose uboot OTA public API for app-side OTA request/reboot.
       Boot-side package parsing and source handling remain internal.
-      Store backend defaults to flash so APP-only projects do not need
-      to select BOOT_CONTROL_STORE_* internals explicitly.
+      Boot control store is now flash-only — APP-only projects just inherit
+      the BOOT_CONTROL_STORE_BASE_ADDR/SIZE defaults below.
 
 config BOOT_OTA_SOURCE_TF
     bool "Bootloader OTA source from TF card"
     default n
     depends on BOOT_OTA_PACKAGE && BOOT_SECOND_STAGE
-    select FILE_SYSTEM
-    select FATFS_FILESYSTEM
-    select LSFS
-    select LSFS_FAT
-    select DISK_DRIVER
-    select DISK_DRIVER_SDMMC
+    select BOOT_ADB_SDMMC_FS
     help
       Enable boot-side OTA package reading from the default TF mount point.
       Request paths may be provided as `/SD:/download/update.txz`,
@@ -490,31 +518,84 @@ config BOOT_OTA_SOURCE_TF
       override `CONFIG_BOOT_FLASH_SIZE` should reserve at least `0x28000` for
       boot when this option is enabled.
 
-choice BOOT_CONTROL_STORE
-    prompt "Boot control store backend"
-    default BOOT_CONTROL_STORE_FLASH if BOOT_OTA_API
-    default BOOT_CONTROL_STORE_FLASH if BOOT_OTA_PACKAGE
-    default BOOT_CONTROL_STORE_NONE
+config BOOT_OTA_TARGET_SDRAW
+    bool "Bootloader OTA writes raw SD sectors"
+    default y if LISA_SDMMC_DEVICE
+    depends on BOOT_OTA_PACKAGE && BOOT_SECOND_STAGE && LISA_SDMMC_DEVICE
+    help
+      Allow OTA manifest entries to declare `copy_to.type == "sdraw"` and have
+      the corresponding image written to raw SD card sectors via lisa_sdmmc.
+      The manifest `addr` is interpreted as a byte offset (must be aligned to
+      the card's sector size); image size is auto-padded with 0xFF on the
+      tail sector when not a multiple of sector size.
 
-config BOOT_CONTROL_STORE_NONE
-    bool "None (stub)"
+      Defaults on whenever the SDMMC driver is already enabled by other
+      subsystems (TF source, ADB raw SDMMC, etc.); pure NOR-flash projects
+      that don't carry the SDMMC stack are unaffected.
 
-config BOOT_CONTROL_STORE_FLASH
-    bool "Direct Flash R/W"
+config BOOT_OTA_HASH_SRAM_BUF
+    bool "Stage OTA verify buffer in SRAM (faster HSU SHA-256)"
+    default y
+    depends on BOOT_OTA_PACKAGE && !BOOT_DISPLAY
+    help
+      Allocate the 32 KB TXZ output buffer (where xz decompresses image
+      bytes before tar parsing and hashing) from in-RAM heap so the HSU
+      DMA reads SRAM physical addresses during sha256_update.
 
-config BOOT_CONTROL_STORE_TEST
-    bool "In-memory test backend"
+      Measured on arcs_evb (samples/sha256_bench, 32 KB buffer, OTA-realistic
+      step sizes):
+                step      SRAM        PSRAM
+                256 B    52.6 MB/s   29.4 MB/s    +79%
+                512 B    66.7 MB/s   34.5 MB/s    +93%
+              4096 B   111.1 MB/s   40.0 MB/s   +178%
+      The xz LZMA2 path typically delivers ~1-4 KB chunks per
+      sha256_update call, so real-world OTA verify gets the upper end
+      of this range when this option is on.
+
+      Disabled automatically when BOOT_DISPLAY=y because lisa_thread /
+      lisa_semaphore plus their stacks already consume the SRAM headroom
+      this 32 KB buffer needs. The OTA path falls back to malloc()
+      (PSRAM heap, ~30-40 MB/s) in that case.
+
+choice
+    prompt "boot_info backing store backend"
+    default BOOT_INFO_STORE_FLASH
+    help
+      Where boot_info (recover_reason / req / boot_wdt / handshake_timeout /
+      reboot_cnt / shutdown_req / ota_pending) is persisted across resets.
+
+      FLASH (default): boot_info embedded inside the boot_control_store 4 KB
+      sector (split across recovery and flags fields, see boot_control_store.h).
+      PM-safe — survives CONFIG_PM dual-core deep sleep, which hijacks
+      REG_AON_DIG_RSVD4.
+
+      AON: legacy fallback, boot_info lives directly in REG_AON_DIG_RSVD4.
+      Zero-cost and IRQ-cheap, but lost the moment CONFIG_PM repurposes the
+      register. Use this only when CONFIG_PM is known to be off and the extra
+      flash sector write per reset is undesirable.
+
+config BOOT_INFO_STORE_FLASH
+    bool "Embedded in boot_control_store sector (PM-safe)"
+    help
+        boot_f 阶段累加 reboot_cnt / 写 recover_reason 走 erase+program
+        4KB sector。chip-layer spiflash 需要 BootClock + PSRAM 就绪；
+        ensure_flash_driver_ready() 始终自带 lazy bringup，只有 diff-skip
+        判定状态有变化、真要落盘那次才付成本。显式开了
+        CONFIG_BOOT_EARLY_CLOCK_INIT / BOOT_EARLY_PSRAM_INIT 的 sample
+        在 boot_f 入口已经提前 bringup，幂等 helper 直接复用、不二次
+        初始化。
+
+config BOOT_INFO_STORE_AON
+    bool "REG_AON_DIG_RSVD4 (legacy fallback)"
 
 endchoice
 
-if BOOT_CONTROL_STORE_FLASH || BOOT_OTA_API
-
+# boot_control_store 仅 flash 后端：stub / test 后端已删除，
+# host 单测 fake 由 system/uboot/test/uboot_ota_api/boot_control_store_test.c
+# 提供（仅测试目录可见，不进 production tree）。
 config BOOT_CONTROL_STORE_BASE_ADDR
     hex "Boot control store base address"
-    default 0x3003E000 if BOOT_ADB_SYNC
-    default 0x30026000 if BOOT_OTA_SOURCE_TF
-    default 0x3001A000 if BOOT_SECOND_STAGE && BOOT_OTA_PACKAGE
-    default 0x30F00000
+    default 0x3003F000
     help
       Flash base address reserved for the boot control store.
       Boot OTA builds default to the page right before the boot tail metadata
@@ -527,8 +608,6 @@ config BOOT_CONTROL_STORE_SIZE
     help
       Size of the flash region reserved for the boot control store.
       Uses hybrid storage: register for boot_mode, flash for OTA request.
-
-endif
 
 config BOOT_WDT
     bool "Boot watchdog before jumping to app"

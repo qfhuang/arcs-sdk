@@ -483,13 +483,11 @@ void SystemInit(void)
     extern void irq_vectors_init(void);
     irq_vectors_init();
 
-#if !BOOT_EARLY_CLOCK_INIT
     /* Clock Initialize */
     extern void BootClock_Init();
 
     BootClock_Init();
     __FENCE_I();
-#endif
     SystemCoreClockUpdate();
     __HAL_CRM_MTIME_CLK_ENABLE();
     __FENCE_I();

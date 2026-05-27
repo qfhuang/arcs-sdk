@@ -6,6 +6,8 @@
 #include "boot_app_target.h"
 #endif 
 #include "boot_config.h"
+#include "boot_info_store.h"
+#include "boot_control_store.h"
 #include "boot_default_app.h"
 #include "boot_gpio_check.h"
 #include "boot_power_guard.h"
@@ -36,11 +38,7 @@ extern volatile IRegion_Info_Type SystemIRegionInfo;
 
 static uint32_t boot_rand_state = 0xACE1U;
 
-/* -------------------------------------------------------------------------
- * boot_f 阶段裸 UART 日志（不依赖 syslog）。
- * 仅在 CONFIG_BOOT_EARLY_LOG=y 时编译进来，用于排障早期启动流程
- * （app 地址解析、stage_gate 决策）。
- * ------------------------------------------------------------------------- */
+/* boot_f 阶段裸 UART 日志，不依赖 syslog，用于排障早期启动流程 */
 #ifdef CONFIG_BOOT_EARLY_LOG
 
 #define BFLOG_UART ((volatile UART_RegDef *)UART0_BASE)
@@ -75,11 +73,6 @@ __boot_ramcode__ static void bflog_flush(void)
 
 __boot_ramcode__ static void bflog_init(void)
 {
-#ifndef CONFIG_BOOT_EARLY_CLOCK_INIT
-    BootClock_Init();
-    __FENCE_I();
-#endif
-
     __HAL_CRM_UART0_CLK_ENABLE();
     HAL_CRM_SetUart0ClkDiv(96, 625);
 
@@ -97,14 +90,95 @@ __boot_ramcode__ static void bflog_init(void)
     *pa3 = (*pa3 & ~0x1fU) | 2U;
 }
 
-#define BFLOG(msg)    bflog_puts(msg)
-#define BFLOG_HEX(v)  bflog_put_hex((uint32_t)(v))
-#define BFLOG_FLUSH() bflog_flush()
+__boot_ramcode__ static void bflog_line(const char *tag)
+{
+    bflog_puts("[bf] ");
+    bflog_puts(tag);
+    bflog_puts("\r\n");
+    bflog_flush();
+}
+
+__boot_ramcode__ static void bflog_event(const char *tag, uint32_t val)
+{
+    bflog_puts("[bf] ");
+    bflog_puts(tag);
+    bflog_put_hex(val);
+    bflog_puts("\r\n");
+    bflog_flush();
+}
+
+#define BFLOG(msg)         bflog_puts(msg)
+#define BFLOG_HEX(v)       bflog_put_hex((uint32_t)(v))
+#define BFLOG_FLUSH()      bflog_flush()
+#define BFLOG_LINE(tag)    bflog_line(tag)
+#define BFLOG_EV(tag, v)   bflog_event((tag), (uint32_t)(v))
 #else
-#define BFLOG(msg)    ((void)0)
-#define BFLOG_HEX(v)  ((void)0)
-#define BFLOG_FLUSH() ((void)0)
+#define BFLOG(msg)         ((void)0)
+#define BFLOG_HEX(v)       ((void)0)
+#define BFLOG_FLUSH()      ((void)0)
+#define BFLOG_LINE(tag)    ((void)0)
+#define BFLOG_EV(tag, v)   ((void)0)
 #endif /* CONFIG_BOOT_EARLY_LOG */
+
+/* Lazy clock / PSRAM bringup —— 真正用到时才 init，hot path (boot_f → app)
+ * 两个 helper 都不会被调到，省掉 Clock + PSRAM 成本。
+ * 触发点：bflog 需 UART clock；boot_s 入口 scatload_psram 需 PSRAM；
+ * flash backend 写 sector 也走同一 PSRAM helper。idempotent flag 在
+ * .boot_f.bss，同一次 boot_f 内重复调只生效一次。 */
+__attribute__((section(".boot_f.bss"))) static bool s_boot_clock_ready;
+__attribute__((section(".boot_f.bss"))) static bool s_boot_psram_ready;
+
+__boot_ramcode__ void boot_ensure_clock_ready(void)
+{
+    if (s_boot_clock_ready) {
+        return;
+    }
+    BootClock_Init();
+    SystemCoreClock = CRM_GetSrcFreq(CRM_IpSrcCoreClk);
+    __FENCE_I();
+    s_boot_clock_ready = true;
+}
+
+/* "PSRAM ready" 的契约：返回后调用方既能直接读 .psram.data/.bss，
+ * 也能跳进 .psram.text 取指。完整次序对齐 start.S 内 boot_s entry：
+ *   1) PSRAM_Initialize 把控制器拉起 + 校准时序
+ *   2) InvalidateDCache(整个 PSRAM 区) + fence.i —— 丢掉上电前残留的脏行
+ *   3) scatload_psram() 把 .psram.* 段 ROM→PSRAM 搬过去
+ *   4) FlushDCache(.psram.text) + fence.i —— 让取指看见新指令
+ * idempotent flag 在 .boot_f.bss，同一次 boot_f 内重复调零成本。
+ *
+ * 漏了 DCache 维护就会让 .psram.text 被 stale cache 行覆盖，
+ * cherryusb stack 跑飞，host 表现 "device not accepting address, error -71"。
+ */
+__boot_ramcode__ void boot_ensure_psram_ready(void)
+{
+    extern int32_t PSRAM_Initialize(uint32_t *read_delay, uint32_t *write_delay, uint8_t search);
+    extern void scatload_psram(void);
+    extern void HAL_InvalidateDCache_by_Addr(uint32_t *addr, uint32_t dsize);
+    extern void HAL_FlushDCache_by_Addr(uint32_t *addr, uint32_t dsize);
+    extern uint32_t __psram_text_start, __psram_text_end;
+
+    if (s_boot_psram_ready) {
+        return;
+    }
+    uint32_t rdly = 18;
+    uint32_t wdly = 22;
+    if (PSRAM_Initialize(&rdly, &wdly, 1) != 0) {
+        BFLOG_LINE("psr FAIL");
+        __builtin_trap();
+    }
+
+    HAL_InvalidateDCache_by_Addr((uint32_t *)CONFIG_MEM_PSRAM_BASE,
+                                 CONFIG_MEM_PSRAM_SIZE);
+    __asm__ volatile("fence.i");
+    scatload_psram();
+    HAL_FlushDCache_by_Addr(&__psram_text_start,
+                            (uint32_t)((uintptr_t)&__psram_text_end -
+                                       (uintptr_t)&__psram_text_start));
+    __asm__ volatile("fence.i");
+
+    s_boot_psram_ready = true;
+}
 
 __boot_text__ void irq_default_handler(void)
 {
@@ -347,46 +421,46 @@ __boot_text__ __noreturn__ void boot_f(void)
         ECLIC_DisableIRQ((IRQn_Type)i);
     }
 
+    /* opt-in 早 init：CONFIG_BOOT_EARLY_* 开了就在这里主动调 helper；
+     * 否则走 lazy（bflog / boot_s / flash backend 真要用时再触发） */
+
 #ifdef CONFIG_BOOT_EARLY_CLOCK_INIT
-    BootClock_Init();
-    SystemCoreClock = CRM_GetSrcFreq(CRM_IpSrcCoreClk);
-    __FENCE_I();
+    boot_ensure_clock_ready();
 #endif
 
 #ifdef CONFIG_BOOT_EARLY_LOG
+    boot_ensure_clock_ready();
     bflog_init();
-    BFLOG("[bf] start clk=");
-    BFLOG_HEX(SystemCoreClock);
-    BFLOG("\r\n");
-    BFLOG_FLUSH();
+    BFLOG_EV("start clk=", SystemCoreClock);
 #endif
 
 #ifdef CONFIG_BOOT_EARLY_PSRAM_INIT
-    {
-        uint32_t rdly = 18;
-        uint32_t wdly = 22;
-
-        if (PSRAM_Initialize(&rdly, &wdly, 1) != 0) {
-            BFLOG("[bf] psr FAIL\r\n");
-            BFLOG_FLUSH();
-            __builtin_trap();
-        }
-        BFLOG("[bf] psr ok\r\n");
-    }
+    boot_ensure_clock_ready();
+    boot_ensure_psram_ready();
+    BFLOG_LINE("psr ok");
 #endif
 
     boot_reset_route_init();
 
 #ifdef CONFIG_BOOT_SECOND_STAGE
     {
-        uint32_t *boot_info_raw = (uint32_t *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
+        /* Snapshot + local copy：下游 transforms 改本地，只有真改了
+         * 才 put_raw 回 store；稳态冷启零 flash IO。 */
+        uint32_t boot_info_raw_local = boot_info_store_get_raw();
+        uint32_t *boot_info_raw = &boot_info_raw_local;
+        const uint32_t boot_info_raw_initial = boot_info_raw_local;
+
+        /* 只读不清：清除责任下放给 SDK（PowerManager.c 的 SYS_INIT
+         * snapshot），让应用层 HAL_PMU_GetSysResetCause() 能拿到本次复位
+         * 原因。boot 自己用 sysrst_status 做 reboot_cnt / is_cold 判定不
+         * 需要清；SDK 在 PRE_DEVICES_INIT 中清，下次复位前确保寄存器干净。*/
         uint32_t sysrst_status = IP_AON_CTRL->REG_SYSRST_STATUS.all;
 
 #ifdef CONFIG_BOOT_POWER_GUARD
         boot_power_guard_run(sysrst_status, boot_info_raw);
 #endif
 
-        const struct boot_config *boot_cfg = boot_config_load_valid(NULL);
+        bool persistent_recovery = boot_control_store_first_stage_persistent_recovery();
 
         boot_reset_cause_apply(boot_info_raw, sysrst_status);
         bool app_valid = boot_default_app_is_valid();
@@ -394,9 +468,7 @@ __boot_text__ __noreturn__ void boot_f(void)
 
         BFLOG("[bf] A=");
         BFLOG_HEX(boot_default_app_addr_get());
-        BFLOG(" V=");
-        BFLOG(app_valid ? "1" : "0");
-        BFLOG(" rst=");
+        BFLOG(app_valid ? " V=1 rst=" : " V=0 rst=");
         BFLOG_HEX(sysrst_status);
         BFLOG(" raw=");
         BFLOG_HEX(*boot_info_raw);
@@ -404,7 +476,7 @@ __boot_text__ __noreturn__ void boot_f(void)
         BFLOG_FLUSH();
 
         bool gate_wants_recovery =
-            boot_stage_gate_should_enter_second_stage(boot_info_raw, boot_cfg);
+            boot_stage_gate_should_enter_second_stage(boot_info_raw, persistent_recovery);
         bool gpio_force_recovery = boot_gpio_check_power_key_triggered();
 
         if (gpio_force_recovery && !gate_wants_recovery) {
@@ -418,16 +490,27 @@ __boot_text__ __noreturn__ void boot_f(void)
             }
         }
 
+        /* Diff-skip：仅在 raw 被真改时 put_raw，hot path 零 flash IO */
+        if (*boot_info_raw != boot_info_raw_initial) {
+            boot_info_store_put_raw(*boot_info_raw);
+        }
+
         if (gate_wants_recovery || gpio_force_recovery) {
-            BFLOG("[bf] ->bs raw=");
-            BFLOG_HEX(*boot_info_raw);
-            BFLOG("\r\n");
-            BFLOG_FLUSH();
+            BFLOG_EV("->bs raw=", *boot_info_raw);
 #ifdef CONFIG_BOOT_WDT
             boot_ap_wdt_stop();
 #endif
+            boot_ensure_clock_ready();
+            boot_ensure_psram_ready();
+            (void)boot_info_store_flush();
             boot_prepare_handoff();
             boot_s();
+        }
+
+        if (*boot_info_raw != boot_info_raw_initial) {
+            boot_ensure_clock_ready();
+            boot_ensure_psram_ready();
+            (void)boot_info_store_flush();
         }
     }
 #endif
@@ -436,53 +519,37 @@ __boot_text__ __noreturn__ void boot_f(void)
     boot_ap_wdt_start();
 #endif
 
+    uint32_t app_addr = boot_default_app_addr_get();
+
 #if CONFIG_BOOT_APP_CORE_AUTO
-    switch (boot_app_detect_target(boot_default_app_addr_get())) {
+    switch (boot_app_detect_target(app_addr)) {
     case BOOT_APP_TARGET_CP:
-        BFLOG("[bf] ->cp @");
-        BFLOG_HEX(boot_default_app_addr_get());
-        BFLOG("\r\n");
-        BFLOG_FLUSH();
-        boot_jump_to_cp(boot_default_app_addr_get());
+        BFLOG_EV("->cp @", app_addr);
+        boot_jump_to_cp(app_addr);
         break;
     case BOOT_APP_TARGET_AP:
-        BFLOG("[bf] ->ap @");
-        BFLOG_HEX(boot_default_app_addr_get());
-        BFLOG("\r\n");
-        BFLOG_FLUSH();
+        BFLOG_EV("->ap @", app_addr);
         boot_prepare_handoff();
-        ((void (*)(void))boot_default_app_addr_get())();
+        ((void (*)(void))app_addr)();
         break;
     default:
 #if CONFIG_BOOT_APP_CORE_AUTO_FALLBACK_CP
-        BFLOG("[bf] ->cp(fb) @");
-        BFLOG_HEX(boot_default_app_addr_get());
-        BFLOG("\r\n");
-        BFLOG_FLUSH();
-        boot_jump_to_cp(boot_default_app_addr_get());
+        BFLOG_EV("->cp(fb) @", app_addr);
+        boot_jump_to_cp(app_addr);
 #else
-        BFLOG("[bf] ->ap(fb) @");
-        BFLOG_HEX(boot_default_app_addr_get());
-        BFLOG("\r\n");
-        BFLOG_FLUSH();
+        BFLOG_EV("->ap(fb) @", app_addr);
         boot_prepare_handoff();
-        ((void (*)(void))boot_default_app_addr_get())();
+        ((void (*)(void))app_addr)();
 #endif
         break;
     }
 #elif CONFIG_BOOT_APP_CORE_CP
-    BFLOG("[bf] ->cp @");
-    BFLOG_HEX(boot_default_app_addr_get());
-    BFLOG("\r\n");
-    BFLOG_FLUSH();
-    boot_jump_to_cp(boot_default_app_addr_get());
+    BFLOG_EV("->cp @", app_addr);
+    boot_jump_to_cp(app_addr);
 #else
-    BFLOG("[bf] ->ap @");
-    BFLOG_HEX(boot_default_app_addr_get());
-    BFLOG("\r\n");
-    BFLOG_FLUSH();
+    BFLOG_EV("->ap @", app_addr);
     boot_prepare_handoff();
-    ((void (*)(void))boot_default_app_addr_get())();
+    ((void (*)(void))app_addr)();
 #endif
 
     while (1) {

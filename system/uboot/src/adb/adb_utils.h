@@ -1,7 +1,11 @@
 #ifndef __ADB_UTILS_H__
 #define __ADB_UTILS_H__
 
-#include "xutils.h"
+#include <stdio.h>
+#include <assert.h>
+#define CRLF       "\n"
+#define COR_FG_RED "\e[31m"
+#define CORDEF     "\e[0m"
 
 #include "usb_config.h"
 #include "sysheap.h"
