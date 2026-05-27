@@ -16,7 +16,9 @@
 #define UBOOT_WDT_CTRL_INTEN_Msk   0x4u
 #define UBOOT_WDT_CTRL_RSTEN_Msk   0x8u
 #define UBOOT_WDT_CTRL_INTTIME_Pos 4u
+#define UBOOT_WDT_CTRL_INTTIME_Msk (0xFu << UBOOT_WDT_CTRL_INTTIME_Pos) /* 4 bit */
 #define UBOOT_WDT_CTRL_RSTTIME_Pos 8u
+#define UBOOT_WDT_CTRL_RSTTIME_Msk (0x7u << UBOOT_WDT_CTRL_RSTTIME_Pos) /* 3 bit */
 
 #define UBOOT_WDT_CLKSEL_32K  0u
 #define UBOOT_WDT_INTTIME_17  8u
@@ -95,5 +97,26 @@ int uboot_wdt_feed(void)
 
     *wren = UBOOT_WDT_UNLOCK_KEY;
     *restart = UBOOT_WDT_RESTART_KEY;
+    return 0;
+}
+
+int uboot_wdt_set_timeout(uint8_t int_time, uint8_t rst_time)
+{
+    volatile uint32_t *wren = uboot_wdt_api_wren_reg();
+    volatile uint32_t *ctrl = uboot_wdt_api_ctrl_reg();
+
+    if (wren == NULL || ctrl == NULL) {
+        return -1;
+    }
+
+    /* RMW: 替换 INTTIME/RSTTIME 字段，保留 CLKSEL/INTEN/RSTEN/EN
+     * 当前位，调用方无需先 disable 即可热切换超时窗口。 */
+    uint32_t cfg = *ctrl;
+    cfg &= ~(UBOOT_WDT_CTRL_INTTIME_Msk | UBOOT_WDT_CTRL_RSTTIME_Msk);
+    cfg |= ((uint32_t)int_time << UBOOT_WDT_CTRL_INTTIME_Pos) & UBOOT_WDT_CTRL_INTTIME_Msk;
+    cfg |= ((uint32_t)rst_time << UBOOT_WDT_CTRL_RSTTIME_Pos) & UBOOT_WDT_CTRL_RSTTIME_Msk;
+
+    *wren = UBOOT_WDT_UNLOCK_KEY;
+    *ctrl = cfg;
     return 0;
 }

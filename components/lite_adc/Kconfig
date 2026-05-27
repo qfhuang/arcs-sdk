@@ -58,11 +58,19 @@ if LITE_ADC
 	endchoice
 
 	config AADC_GAIN_A
-		int "Analog Gain(*2dB)"
+		int "MIC0 Analog Gain(*2dB)"
 		default 30
 		range -12 36
 	config AADC_GAIN_D
-		int "Digital Gain(*1dB)"
+		int "MIC0 Digital Gain(*1dB)"
+		default 0
+		range -83 42
+	config AADC_GAIN_A_MIC1
+		int "MIC1 Analog Gain(*2dB)"
+		default 30
+		range -12 36
+	config AADC_GAIN_D_MIC1
+		int "MIC1 Digital Gain(*1dB)"
 		default 0
 		range -83 42
 	config AADC_HPF

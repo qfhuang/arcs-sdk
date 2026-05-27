@@ -36,7 +36,7 @@
 #include "wifi_api.h"
 #endif
 #if CONFIG_PM
-#include "pm_impl.h"
+#include "pm.h"
 #include "vrtc.h"
 #endif
 #if CONFIG_DEEP_SLEEP

@@ -65,6 +65,9 @@ typedef struct lisa_device {
     void *api;                     // 设备专用 API
     void *priv_data;               // 设备私有数据
     void *user_data;               // 用户自定义数据
+#if CONFIG_LISA_PM
+    const lisa_device_pm_t *pm;    // 可选 PM 能力描述（system_ops / wakeup_ops）
+#endif
     struct lisa_device *next;      // 链表节点
 } lisa_device_t;
 ```
@@ -73,6 +76,7 @@ typedef struct lisa_device {
 - `name`: 设备唯一标识符，用于查找设备
 - `api`: 指向设备特定的 API 结构体
 - `priv_data`: 硬件平台私有数据（如 HAL 句柄）
+- `pm`: 可选 PM 能力描述对象，由 `LISA_DEVICE_REGISTER_PM` 自动构造并挂接；`CONFIG_LISA_PM=n` 时字段不存在
 
 ### 3.2 设备状态
 
@@ -116,7 +120,7 @@ LISA_DEVICE_PRIORITY_LOWEST     // 99  - 可选功能
 ### 4.1 静态注册宏
 
 ```c
-LISA_DEVICE_REGISTER(name, api_ptr, priv_data_ptr, user_data_ptr, init_fn, priority)
+LISA_DEVICE_REGISTER(name, api_ptr, priv_data_ptr, user_data_ptr, init_fn, level, priority)
 ```
 
 **参数：**
@@ -125,11 +129,29 @@ LISA_DEVICE_REGISTER(name, api_ptr, priv_data_ptr, user_data_ptr, init_fn, prior
 - `priv_data_ptr`: 私有数据指针
 - `user_data_ptr`: 用户数据（可选）
 - `init_fn`: 初始化函数（返回 0 表示成功）
+- `level`: 初始化级别（`LISA_DEVICE_LEVEL_EARLY` / `LISA_DEVICE_LEVEL_NORMAL`）
 - `priority`: 初始化优先级（使用 LISA_DEVICE_PRIORITY_* 宏）
+
+当设备需要参与 `lisa_pm` 的 PM 能力（system PM 调度或作为 wakeup-source）时，使用 PM 版本注册宏：
+
+```c
+LISA_DEVICE_REGISTER_PM(name, api_ptr, priv_data_ptr, user_data_ptr,
+                        init_fn, level, priority, system_ops, wakeup_ops)
+```
+
+- `system_ops`: 指向 `const lisa_pm_system_ops_t` 的指针；不支持 system PM 时填 `NULL`
+- `wakeup_ops`: 指向 `const lisa_pm_wakeup_ops_t` 的指针；不支持作唤醒源时填 `NULL`
+
+`LISA_DEVICE_REGISTER_PM(...)` 会在设备模型中自动生成 `lisa_device_pm_t` 描述对象
+并挂接到 `lisa_device_t::pm`；其中 `.ctx` 自动取 `priv_data_ptr`，
+透传给两组 ops 的所有回调。两个 ops 槽位互相独立，驱动可以只支持其中一种能力。
 
 ### 4.2 注册原理
 
-使用链接器段机制（`.lisa_device_registry`），系统初始化时自动扫描并按优先级注册设备。
+使用链接器段机制（`.lisa_device_registry`），系统初始化时自动扫描并按级别、
+优先级注册设备。若启用了 `CONFIG_LISA_PM` 且设备通过
+`LISA_DEVICE_REGISTER_PM(...)` 声明了 PM 能力，`lisa_pm_init()` 会在内部遍历
+`lisa_device` 并自动接管这些设备参与 system PM 调度。
 
 ---
 
@@ -168,6 +190,40 @@ int lisa_device_foreach(lisa_device_iterator_cb callback, void *user_data);
 ```
 - 遍历所有已注册设备
 - 回调返回非 0 时停止遍历
+
+### 5.5 Wakeup-source 控制（`CONFIG_LISA_PM`）
+
+`CONFIG_LISA_PM=y` 时，框架提供一组与源类型无关的总闸接口，配合驱动侧的
+`lisa_pm_wakeup_ops_t` vtable 和具体设备的 configure API（如
+`lisa_gpio_configure_wakeup`）使用：
+
+```c
+bool    lisa_device_wakeup_is_capable(lisa_device_t *dev);
+int32_t lisa_device_wakeup_enable    (lisa_device_t *dev, bool enable);
+bool    lisa_device_wakeup_is_enabled(lisa_device_t *dev);
+```
+
+- **`is_capable`**：等价 `dev->pm != NULL && dev->pm->wakeup_ops != NULL`，
+  纯字段检查
+- **`enable(true)`**：把 driver 内部缓存的 wakeup 配置一次性下发到硬件，
+  并把 device 记入框架维护的 enabled-set；驱动 cache 为空时返回 0（幂等空启用），
+  不下发任何 HAL 调用
+- **`enable(false)`**：撤销该 device 已下发的所有硬件配置
+- **`is_enabled`**：查询框架维护的 per-device 状态，不实时向 driver 查询
+
+**典型调用顺序**（以 GPIO 为例）：
+
+```c
+lisa_device_t *gpiob = lisa_device_get("gpiob");
+lisa_gpio_configure_wakeup(gpiob, 7, LISA_GPIO_WAKEUP_LEVEL_LOW);  // 1. 配触发条件 → 落入 driver 内部 cache
+lisa_device_wakeup_enable(gpiob, true);                            // 2. 一次性下发到硬件
+```
+
+在线变更触发条件必须 `enable(false) → configure → enable(true)`：
+`configure` / `clear` 仅更新 cache，不下发硬件。
+
+框架内部用 `CONFIG_LISA_DEVICE_WAKEUP_STATE_POOL_SIZE`（默认 8）大小的静态
+节点池记录 enabled 状态，受 `uint32_t` 位图约束，上限为 32。
 
 ---
 
@@ -351,4 +407,3 @@ typedef struct {
 3. 设备名称必须唯一
 4. 使用前建议检查 `lisa_device_ready()`
 5. 引用计数仅用于统计
-

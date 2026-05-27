@@ -1,8 +1,12 @@
-#include "xutils.h"
-// #include <stdio.h>
+#define TAG "boot.main"
+#include <stdio.h>
 #include <stdlib.h>
-// #include <string.h>
+#include <string.h>
+#include "FreeRTOS.h"
+#include "task.h"
+#include "sysheap.h"
 
+#include "lisa_log.h"
 #include "syslog.h"
 #include "cache.h"
 #include "PSRAMManager.h"
@@ -21,6 +25,7 @@
 // #include "adb_sync.h"
 #include "boot_adb_runtime.h"
 #include "boot_config.h"
+#include "boot_info_store.h"
 #ifdef CONFIG_BOOT_ADB
 #include "boot_recovery_adb_gate.h"
 #endif
@@ -37,6 +42,7 @@
 #include "esp_heap_caps.h"
 #ifdef CONFIG_BOOT_OTA_PACKAGE
 #include "boot_config.h"
+#include "boot_info_store.h"
 #include "boot_ota.h"
 #include "boot_ota_handoff.h"
 #include "boot_ota_lifecycle.h"
@@ -62,7 +68,7 @@ static void boot_flush_exec_range(const void *addr, uint32_t size)
 int lisa_log_init(void);
 #endif
 
-#define BOOT_MAIN_TASK_STACK_WORDS 2048
+#define BOOT_MAIN_TASK_STACK_WORDS 4096
 
 #if 0
 static const uint32_t psram_size[] = {0, 32, 0, 64, 0, 128, 512, 256};
@@ -87,14 +93,18 @@ void vTimerCallback(TimerHandle_t xTimer)
         return;
     }
 
-    struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
-    info->boot_wdt = 1;
+    struct boot_info info;
+    boot_info_store_get(&info);
+    info.boot_wdt = 1;
+    boot_info_store_put(&info);
     printf("USB connected timeout, reboot!\n");
     vTaskDelay(pdMS_TO_TICKS(200));
 
     __asm__ volatile("fence.i");
     /* 为防止看门狗无法复位, 冗余软件复位 */
-    info->req = 1;
+    info.req = 1;
+    boot_info_store_put(&info);
+    (void)boot_info_store_flush();
     __HAL_PMU_WholeChip_RST_ENABLE();
 }
 
@@ -154,16 +164,16 @@ static void task_summary(void)
         uint32_t total = 0;
         tasks = uxTaskGetSystemState(items, tasks, &total);
         if (total > 0) {
-            TRACE("%20s %9s %9s %9s %18s %12s %9s"
+            printf("%20s %9s %9s %9s %18s %12s %9s\n"
                 , "[TASK]", "[STA.]", "[PRIO.]", "[STK/B]", "[TOTAL]", "[CALL.]", "[PCT.%]");
             for (TaskStatus_t *stat = items; stat < &items[tasks]; stat++) {
-                TRACE("%9s@%p %9s %9d %9d %9d@%9p %12d %8d%%", stat->pcTaskName, stat->xHandle
+                printf("%9s@%p %9s %9d %9d %9d@%9p %12d %8d%%\n", stat->pcTaskName, stat->xHandle
                     , ((const char *[]){"RUN", "RDY", "BLK", "SUS", "DEL" })[stat->eCurrentState]
                     , (int)stat->uxCurrentPriority, (int)stat->usStackHighWaterMark * sizeof(StackType_t)
                     , (stat->pxEndOfStack - stat->pxStackBase)* sizeof(StackType_t), stat->pxStackBase
                     , (int)stat->ulRunTimeCounter, (int)(100.0f * stat->ulRunTimeCounter / total));
             }
-            TRACE("");
+            printf("\n");
         }
         exram_free(items);
     }
@@ -195,13 +205,13 @@ static int boot_ota_update_handler(const uboot_ota_request_t *req,
     (void)ctx;
 
     if (boot_ota_source_from_request(req, &source, failure) != 0) {
-        printk("ota: request source convert failed\n");
+        LOGE("ota: request source convert failed");
         return -1;
     }
 
     ret = boot_ota_txz_update_from_source(NULL, &source, failure);
     if (ret == BOOT_OTA_SOURCE_ERR_UNAVAILABLE) {
-        printk("ota: source unavailable, discard request\n");
+        LOGI("ota: source unavailable, discard request");
         return BOOT_OTA_LIFECYCLE_FAILED_DISCARD_REQUEST;
     }
 
@@ -214,12 +224,18 @@ static void boot_ota_try_handle_update(void)
 
     if (boot_ota_request_get_mode() != BOOT_MODE_UPDATE) {
         if (boot_ota_handoff_has_pending_update()) {
-            printk("ota: clear stale pending handoff and reboot\n");
+            LOGI("ota: clear stale pending handoff and reboot");
             boot_ota_handoff_clear_pending_update();
+            log_flush();
             sys_platform_sw_full_reset();
         }
         return;
     }
+
+#ifdef CONFIG_BOOT_DISPLAY
+    boot_display_init();
+    boot_display_show_ota();
+#endif
 
     result = boot_ota_lifecycle_run(boot_ota_update_handler, NULL);
     if (result == BOOT_OTA_LIFECYCLE_IDLE) {
@@ -228,19 +244,21 @@ static void boot_ota_try_handle_update(void)
 
     if (result == BOOT_OTA_LIFECYCLE_UPDATED) {
         boot_ota_handoff_clear_pending_update();
-        printk("ota: lifecycle updated, reboot\n");
+        LOGI("ota: lifecycle updated, reboot");
+        log_flush();
         sys_platform_sw_full_reset();
         return;
     }
 
     if (result == BOOT_OTA_LIFECYCLE_DISCARDED) {
         boot_ota_handoff_clear_pending_update();
-        printk("ota: lifecycle discarded, continue normal boot\n");
+        LOGI("ota: lifecycle discarded, continue normal boot");
         return;
     }
 
-    printk("ota: lifecycle failed, retry after reboot\n");
+    LOGE("ota: lifecycle failed, retry after reboot, result=%d", result);
     boot_recovery_software_enter();
+    log_flush();
     sys_platform_sw_full_reset();
 }
 #endif
@@ -260,8 +278,9 @@ void main_task(void *p)
 
 #ifdef CONFIG_BOOT_DISPLAY
     {
-        struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
-        if (info->recover_reason != RECOVER_REASON_NONE) {
+        struct boot_info info;
+        boot_info_store_get(&info);
+        if (info.recover_reason != RECOVER_REASON_NONE) {
             boot_display_init();
             boot_display_show_recovery();
         }
@@ -269,15 +288,13 @@ void main_task(void *p)
 #endif
 
     boot_flash_init();
-    /* set recover flag */
-    boot_config_init();
 
 #ifdef CONFIG_BOOT_OTA_PACKAGE
     boot_ota_try_handle_update();
 #endif
 
 #ifdef CONFIG_BOOT_ADB
-    uint32_t boot_info_raw = IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
+    uint32_t boot_info_raw = boot_info_store_get_raw();
 
     if (boot_recovery_adb_should_start(boot_info_raw)) {
         (void)boot_adb_runtime_start(boot_info_raw);
@@ -352,10 +369,11 @@ void boot_mode_reason_print(void)
         "none", "soft req", "hard req", "app invalid", "ap wdt timeout", "boot wdt timeout",
     };
 
-    struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
-    const char *reason = info->recover_reason >= RECOVER_REASON_MAX ? "unknown" : reason_str[info->recover_reason];
+    struct boot_info info;
+    boot_info_store_get(&info);
+    const char *reason = info.recover_reason >= RECOVER_REASON_MAX ? "unknown" : reason_str[info.recover_reason];
 
-    printk("boot reason: %s, handshake timeout: %d\n", reason, info->handshake_timeout);
+    printk("boot reason: %s, handshake timeout: %d\n", reason, info.handshake_timeout);
 }
 
 static void mem_dump(uint8_t *addr, uint32_t size)
@@ -422,6 +440,7 @@ void main(void)
     printk("boot running...\n");
     printk("boot version: %d.%d.%d\n", VERSION_MAJOR, VERSION_MINOR, VERSION_BUILD);
     printk("boot commit: %s\n", VERSION_COMMIT);
+    printk("chip cfg: 0x%04x\n", (*((uint32_t *)0x48600204) >> 15));
     printk("serial num: %s\n", device_id_str_get());
     boot_mode_reason_print();
 #endif
@@ -452,7 +471,7 @@ void main(void)
     // extern void trace_init(void);
     // trace_init();
 
-    BaseType_t r = xTaskCreate(main_task, "main", BOOT_MAIN_TASK_STACK_WORDS, NULL, OS_PRIO_DEF, NULL);
+    BaseType_t r = xTaskCreate(main_task, "main", BOOT_MAIN_TASK_STACK_WORDS, NULL, (configMAX_PRIORITIES / 2), NULL);
     if (r != pdPASS) {
         printk("xTaskCreate failed\n");
         while (1) {

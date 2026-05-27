@@ -16,11 +16,16 @@
 #include "ClockManager.h"
 #include "dma.h"
 #include <lisa_mutex.h>
+#include <stdbool.h>
 #include <string.h>
 #include "board.h"
 
 #define LOG_TAG "lisa_spi_arcs"
 #include <lisa_log.h>
+
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#endif
 
 /* 配置锁宏 - 用于保护配置和设备级控制操作 */
 #define CONFIG_LOCK(priv)                                                                                              \
@@ -61,6 +66,8 @@ typedef struct {
     uint32_t rx_size;                       /* 用于DMA接收的缓存大小 */
     lisa_spi_transfer_callback_t callback;  /* 传输完成回调函数 */
     void *user_data;                        /* 用户自定义数据指针 */
+    volatile bool tx_in_flight;             /* PM busy 标志：SPI_Send / SPI_Transfer 入口置 1 */
+    volatile bool rx_in_flight;             /* PM busy 标志：SPI_Receive / SPI_Transfer 入口置 1 */
 } lisa_spi_priv_t;
 
 /* ===== SPI 设备静态实例 ===== */
@@ -93,9 +100,17 @@ static void spi_hal_event_callback(uint32_t event, uint32_t usr_param)
     }
 #endif
 
+        /* 传输完成：清 busy 标志，允许 check_idle 返回 idle */
+        priv->tx_in_flight = false;
+        priv->rx_in_flight = false;
+
         if (priv->callback) {
             priv->callback(priv->user_data);
         }
+    } else if (event & CSK_SPI_EVENT_DATA_LOST) {
+        /* 异常路径下也清 busy，避免被永久卡住 */
+        priv->tx_in_flight = false;
+        priv->rx_in_flight = false;
     }
 }
 
@@ -278,9 +293,16 @@ static int arcs_spi_transfer(lisa_device_t *dev, const lisa_spi_transfer_t *xfer
     }
 #endif
 
+    /* 进入 HAL 之前置 busy；transfer 同时占用 TX/RX */
+    priv->tx_in_flight = true;
+    priv->rx_in_flight = true;
+
     ret = SPI_Transfer(priv->hal_handler, xfer->tx_buf, xfer->rx_buf, xfer->len);
     if (ret != CSK_DRIVER_OK) {
         LISA_LOGE(LOG_TAG, "SPI_Transfer failed: %d", ret);
+        /* 启动失败：回滚 busy 标志，否则 PM 永远视为忙 */
+        priv->tx_in_flight = false;
+        priv->rx_in_flight = false;
         ret = LISA_DEVICE_ERR_NOT_SUPPORT;
         goto exit;
     }
@@ -311,9 +333,14 @@ static int arcs_spi_write(lisa_device_t *dev, const uint8_t *buf, uint32_t len)
     }
 #endif
 
+    /* 进入 HAL 之前置 busy */
+    priv->tx_in_flight = true;
+
     ret = SPI_Send(priv->hal_handler, buf, len);
     if (ret != CSK_DRIVER_OK) {
         LISA_LOGE(LOG_TAG, "SPI_Send failed: %d", ret);
+        /* 启动失败：回滚 busy 标志 */
+        priv->tx_in_flight = false;
         ret = LISA_DEVICE_ERR_NOT_SUPPORT;
         goto exit;
     }
@@ -342,6 +369,9 @@ static int arcs_spi_read(lisa_device_t *dev, uint8_t *buf, uint32_t len)
     }
 #endif
 
+    /* 进入 HAL 之前置 busy */
+    priv->rx_in_flight = true;
+
     if (priv->current_config.flags == LISA_SPI_FLAG_SOFTWARE_CS && (!priv->current_config.master_mode)) {
         ret = SPI_Receive_NEnd(priv->hal_handler, buf, len);
     } else {
@@ -349,6 +379,8 @@ static int arcs_spi_read(lisa_device_t *dev, uint8_t *buf, uint32_t len)
     }
     if (ret != CSK_DRIVER_OK) {
         LISA_LOGE(LOG_TAG, "SPI_Receive failed: %d", ret);
+        /* 启动失败：回滚 busy 标志 */
+        priv->rx_in_flight = false;
         ret = LISA_DEVICE_ERR_NOT_SUPPORT;
         goto exit;
     }
@@ -364,26 +396,53 @@ exit:
 }
 
 /* ===== 设备初始化函数 ===== */
+
+/**
+ * @brief OS 资源初始化（mutex），仅 _init 阶段调用一次，跨 suspend/resume 保留
+ */
+static int arcs_spi_init_resources(lisa_spi_priv_t *priv)
+{
+    priv->config_mutex = lisa_mutex_create();
+    if (!priv->config_mutex) {
+        LISA_LOGE(LOG_TAG, "Failed to create config_mutex");
+        return LISA_DEVICE_ERR_INIT_FAIL;
+    }
+
+    priv->transfer_mutex = lisa_mutex_create();
+    if (!priv->transfer_mutex) {
+        LISA_LOGE(LOG_TAG, "Failed to create transfer_mutex");
+        return LISA_DEVICE_ERR_INIT_FAIL;
+    }
+
+    return LISA_DEVICE_OK;
+}
+
 #ifdef CONFIG_LISA_SPI0
-static int arcs_spi0_init(void)
+/**
+ * @brief 幂等的 SPI0 HAL 硬件初始化
+ *
+ * 启动期 _init 与唤醒后 resume_restore 共用；只动 HAL / pinmux，
+ * 不分配 mutex / 堆内存。suspend 路径已先调
+ * SPI_PowerControl(OFF) + SPI_Uninitialize，HAL 状态被清零，
+ * 重复 Initialize 无副作用。
+ */
+static int arcs_spi0_init_hw(lisa_spi_priv_t *priv)
 {
     int ret;
-    
-    memset(&spi0_priv, 0, sizeof(spi0_priv));
 
-    spi0_priv.hal_handler = SPI0();
-    if (!spi0_priv.hal_handler) {
+    priv->hal_handler = SPI0();
+    if (!priv->hal_handler) {
         LISA_LOGE(LOG_TAG, "Failed to get SPI0 handler");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    ret = SPI_Initialize(spi0_priv.hal_handler, spi_hal_event_callback, (uint32_t)&spi0_priv);
+    ret = SPI_Initialize(priv->hal_handler, spi_hal_event_callback, (uint32_t)priv);
     if (ret != CSK_DRIVER_OK) {
         LISA_LOGE(LOG_TAG, "SPI_Initialize failed: %d", ret);
         return LISA_DEVICE_ERR_NOT_SUPPORT;
     }
 
-    ret = SPI_PowerControl(spi0_priv.hal_handler, CSK_POWER_FULL);
+    ret = SPI_PowerControl(priv->hal_handler, CSK_POWER_FULL);
     if (ret != CSK_DRIVER_OK) {
         LISA_LOGE(LOG_TAG, "SPI_PowerControl failed: %d", ret);
         return LISA_DEVICE_ERR_NOT_SUPPORT;
@@ -391,109 +450,107 @@ static int arcs_spi0_init(void)
 
     HAL_CRM_SetSpi0ClkSrc(CRM_IpSrcPeriClk);
 
-    spi0_priv.config_mutex = lisa_mutex_create();
-    if (!spi0_priv.config_mutex) {
-        LISA_LOGE(LOG_TAG, "Failed to create config_mutex for SPI0");
-        return LISA_DEVICE_ERR_INIT_FAIL;
-    }
-
-    spi0_priv.transfer_mutex = lisa_mutex_create();
-    if (!spi0_priv.transfer_mutex) {
-        LISA_LOGE(LOG_TAG, "Failed to create transfer_mutex for SPI0");
-        return LISA_DEVICE_ERR_INIT_FAIL;
-    }
-
     lisa_spi0_pinmux();
 
     return LISA_DEVICE_OK;
 }
+
+static int arcs_spi0_init(void)
+{
+    memset(&spi0_priv, 0, sizeof(spi0_priv));
+
+    int ret = arcs_spi_init_resources(&spi0_priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    return arcs_spi0_init_hw(&spi0_priv);
+}
 #endif
 
 #ifdef CONFIG_LISA_SPI1
-static int arcs_spi1_init(void)
+static int arcs_spi1_init_hw(lisa_spi_priv_t *priv)
 {
-    
     int ret;
-    memset(&spi1_priv, 0, sizeof(spi1_priv));
 
-    spi1_priv.hal_handler = SPI1();
-    if (!spi1_priv.hal_handler) {
+    priv->hal_handler = SPI1();
+    if (!priv->hal_handler) {
         LISA_LOGE(LOG_TAG, "Failed to get SPI1 handler");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    ret = SPI_Initialize(spi1_priv.hal_handler, spi_hal_event_callback, (uint32_t)&spi1_priv);
+    ret = SPI_Initialize(priv->hal_handler, spi_hal_event_callback, (uint32_t)priv);
     if (ret != CSK_DRIVER_OK) {
         LISA_LOGE(LOG_TAG, "SPI_Initialize failed: %d", ret);
         return LISA_DEVICE_ERR_NOT_SUPPORT;
     }
 
-    ret = SPI_PowerControl(spi1_priv.hal_handler, CSK_POWER_FULL);
+    ret = SPI_PowerControl(priv->hal_handler, CSK_POWER_FULL);
     if (ret != CSK_DRIVER_OK) {
         LISA_LOGE(LOG_TAG, "SPI_PowerControl failed: %d", ret);
         return LISA_DEVICE_ERR_NOT_SUPPORT;
     }
 
     HAL_CRM_SetSpi1ClkSrc(CRM_IpSrcPeriClk);
-    spi1_priv.config_mutex = lisa_mutex_create();
-    if (!spi1_priv.config_mutex) {
-        LISA_LOGE(LOG_TAG, "Failed to create config_mutex for SPI1");
-        return LISA_DEVICE_ERR_INIT_FAIL;
-    }
-
-    spi1_priv.transfer_mutex = lisa_mutex_create();
-    if (!spi1_priv.transfer_mutex) {
-        LISA_LOGE(LOG_TAG, "Failed to create transfer_mutex for SPI1");
-        return LISA_DEVICE_ERR_INIT_FAIL;
-    }
 
     lisa_spi1_pinmux();
 
     return LISA_DEVICE_OK;
 }
+
+static int arcs_spi1_init(void)
+{
+    memset(&spi1_priv, 0, sizeof(spi1_priv));
+
+    int ret = arcs_spi_init_resources(&spi1_priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    return arcs_spi1_init_hw(&spi1_priv);
+}
 #endif
 
 #ifdef CONFIG_LISA_SPI2
-static int arcs_spi2_init(void)
+static int arcs_spi2_init_hw(lisa_spi_priv_t *priv)
 {
-    
     int ret;
-    memset(&spi2_priv, 0, sizeof(spi2_priv));
 
-    spi2_priv.hal_handler = SPI2();
-    if (!spi2_priv.hal_handler) {
+    priv->hal_handler = SPI2();
+    if (!priv->hal_handler) {
         LISA_LOGE(LOG_TAG, "Failed to get SPI2 handler");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    ret = SPI_Initialize(spi2_priv.hal_handler, spi_hal_event_callback, (uint32_t)&spi2_priv);
+    ret = SPI_Initialize(priv->hal_handler, spi_hal_event_callback, (uint32_t)priv);
     if (ret != CSK_DRIVER_OK) {
         LISA_LOGE(LOG_TAG, "SPI_Initialize failed: %d", ret);
         return LISA_DEVICE_ERR_NOT_SUPPORT;
     }
 
-    ret = SPI_PowerControl(spi2_priv.hal_handler, CSK_POWER_FULL);
+    ret = SPI_PowerControl(priv->hal_handler, CSK_POWER_FULL);
     if (ret != CSK_DRIVER_OK) {
         LISA_LOGE(LOG_TAG, "SPI_PowerControl failed: %d", ret);
         return LISA_DEVICE_ERR_NOT_SUPPORT;
     }
 
     HAL_CRM_SetSpi2ClkSrc(CRM_IpSrcPeriClk);
-    spi2_priv.config_mutex = lisa_mutex_create();
-    if (!spi2_priv.config_mutex) {
-        LISA_LOGE(LOG_TAG, "Failed to create config_mutex for SPI2");
-        return LISA_DEVICE_ERR_INIT_FAIL;
-    }
-
-    spi2_priv.transfer_mutex = lisa_mutex_create();
-    if (!spi2_priv.transfer_mutex) {
-        LISA_LOGE(LOG_TAG, "Failed to create transfer_mutex for SPI2");
-        return LISA_DEVICE_ERR_INIT_FAIL;
-    }
 
     lisa_spi2_pinmux();
 
     return LISA_DEVICE_OK;
+}
+
+static int arcs_spi2_init(void)
+{
+    memset(&spi2_priv, 0, sizeof(spi2_priv));
+
+    int ret = arcs_spi_init_resources(&spi2_priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    return arcs_spi2_init_hw(&spi2_priv);
 }
 #endif
 
@@ -507,13 +564,151 @@ static int arcs_spi2_init(void)
     .register_callback = arcs_spi_register_callback,
  };
 
- /* ===== 设备注册 ===== */
+#if CONFIG_LISA_PM
+/* ===== System PM 三回调 =====
+ *
+ * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
+ * - check_idle 只读 priv->tx_in_flight / rx_in_flight；任一为 true 即占用总线，
+ *   禁止 AUTO_LIGHT_SLEEP。不取 mutex / 不读 HAL，避免在 PM 临界区阻塞或递归。
+ * - prepare_suspend 调 SPI_PowerControl(OFF) + SPI_Uninitialize 清 HAL 时钟门 /
+ *   IRQ / 注册回调；priv->config_mutex / priv->transfer_mutex 跨睡眠保留
+ *   （PM 临界区禁中断，绝不在此销毁 OS 句柄）。current_config / rx 缓冲
+ *   指针 / 应用回调一并清零，强制应用 wake 后重新 configure() 与
+ *   register_callback()。
+ * - resume_restore 复用 arcs_spi{N}_init_hw，把 HAL 拉回 _init 出口形态。
+ *
+ * Red-line check（spec §5）：
+ *   1) _init_hw 不调 lisa_mutex_create / sem_create / 堆分配          ✓
+ *   2) prepare_suspend 不释放 config_mutex / transfer_mutex            ✓
+ *   3) prepare_suspend 不调 lisa_mem_free（本驱动无堆 buffer）          ✓
+ *   4) prepare_suspend memset 只清 current_config 业务字段              ✓
+ *   5) resume_restore 不重建 OS 资源                                    ✓
+ *   6) check_idle 只读 priv，无 lock / HAL / log                        ✓
+ *   7) _init_hw 幂等：suspend 已先 PowerControl(OFF) + Uninitialize；
+ *      启动期首次调用 HAL 状态本就为零                                  ✓
+ */
+static int32_t arcs_spi_pm_check_idle(void *ctx)
+{
+    lisa_spi_priv_t *priv = (lisa_spi_priv_t *)ctx;
+    if (priv == NULL) {
+        return 1; /* 上下文异常时允许睡眠，不阻塞整机 */
+    }
+    if (priv->tx_in_flight) {
+        return 0;
+    }
+    if (priv->rx_in_flight) {
+        return 0;
+    }
+    return 1;
+}
+
+static int32_t arcs_spi_pm_prepare_suspend(void *ctx)
+{
+    lisa_spi_priv_t *priv = (lisa_spi_priv_t *)ctx;
+    if (priv == NULL || priv->hal_handler == NULL) {
+        return 0;
+    }
+
+    /* 顺序：先 PowerControl(OFF) 再 Uninitialize（PowerControl(OFF) 内部
+     * 会读 INITIALIZED 状态，反向调用会失败）*/
+    SPI_PowerControl(priv->hal_handler, CSK_POWER_OFF);
+    SPI_Uninitialize(priv->hal_handler);
+
+    /* 仅清业务字段；config_mutex / transfer_mutex / hal_handler 保留 */
+    memset(&priv->current_config, 0, sizeof(priv->current_config));
+    priv->rx_buf_addr = 0;
+    priv->rx_size     = 0;
+    priv->callback    = NULL;
+    priv->user_data   = NULL;
+    /* tx_in_flight / rx_in_flight 此时已为 false（check_idle 刚返回 1） */
+
+    return 0;
+}
+
 #ifdef CONFIG_LISA_SPI0
-LISA_DEVICE_REGISTER(spi0, &arcs_spi_api, &spi0_priv, NULL, arcs_spi0_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+static int32_t arcs_spi0_pm_resume_restore(void *ctx)
+{
+    lisa_spi_priv_t *priv = (lisa_spi_priv_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+    return arcs_spi0_init_hw(priv);
+}
+
+static const lisa_pm_system_ops_t arcs_spi0_pm_ops = {
+    .check_idle      = arcs_spi_pm_check_idle,
+    .prepare_suspend = arcs_spi_pm_prepare_suspend,
+    .resume_restore  = arcs_spi0_pm_resume_restore,
+};
+#endif
+
+#ifdef CONFIG_LISA_SPI1
+static int32_t arcs_spi1_pm_resume_restore(void *ctx)
+{
+    lisa_spi_priv_t *priv = (lisa_spi_priv_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+    return arcs_spi1_init_hw(priv);
+}
+
+static const lisa_pm_system_ops_t arcs_spi1_pm_ops = {
+    .check_idle      = arcs_spi_pm_check_idle,
+    .prepare_suspend = arcs_spi_pm_prepare_suspend,
+    .resume_restore  = arcs_spi1_pm_resume_restore,
+};
+#endif
+
+#ifdef CONFIG_LISA_SPI2
+static int32_t arcs_spi2_pm_resume_restore(void *ctx)
+{
+    lisa_spi_priv_t *priv = (lisa_spi_priv_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+    return arcs_spi2_init_hw(priv);
+}
+
+static const lisa_pm_system_ops_t arcs_spi2_pm_ops = {
+    .check_idle      = arcs_spi_pm_check_idle,
+    .prepare_suspend = arcs_spi_pm_prepare_suspend,
+    .resume_restore  = arcs_spi2_pm_resume_restore,
+};
+#endif
+#endif /* CONFIG_LISA_PM */
+
+ /* ===== 设备注册 ===== */
+
+#if CONFIG_LISA_PM && defined(CONFIG_LISA_SPI0)
+#define ARCS_SPI0_PM_OPS_PTR (&arcs_spi0_pm_ops)
+#else
+#define ARCS_SPI0_PM_OPS_PTR NULL
+#endif
+
+#if CONFIG_LISA_PM && defined(CONFIG_LISA_SPI1)
+#define ARCS_SPI1_PM_OPS_PTR (&arcs_spi1_pm_ops)
+#else
+#define ARCS_SPI1_PM_OPS_PTR NULL
+#endif
+
+#if CONFIG_LISA_PM && defined(CONFIG_LISA_SPI2)
+#define ARCS_SPI2_PM_OPS_PTR (&arcs_spi2_pm_ops)
+#else
+#define ARCS_SPI2_PM_OPS_PTR NULL
+#endif
+
+#ifdef CONFIG_LISA_SPI0
+LISA_DEVICE_REGISTER_PM(spi0, &arcs_spi_api, &spi0_priv, NULL, arcs_spi0_init,
+                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                        ARCS_SPI0_PM_OPS_PTR, NULL);
 #endif
 #ifdef CONFIG_LISA_SPI1
-LISA_DEVICE_REGISTER(spi1, &arcs_spi_api, &spi1_priv, NULL, arcs_spi1_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+LISA_DEVICE_REGISTER_PM(spi1, &arcs_spi_api, &spi1_priv, NULL, arcs_spi1_init,
+                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                        ARCS_SPI1_PM_OPS_PTR, NULL);
 #endif
 #ifdef CONFIG_LISA_SPI2
-LISA_DEVICE_REGISTER(spi2, &arcs_spi_api, &spi2_priv, NULL, arcs_spi2_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+LISA_DEVICE_REGISTER_PM(spi2, &arcs_spi_api, &spi2_priv, NULL, arcs_spi2_init,
+                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                        ARCS_SPI2_PM_OPS_PTR, NULL);
 #endif

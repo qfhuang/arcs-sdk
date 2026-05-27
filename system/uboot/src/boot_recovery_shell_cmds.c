@@ -13,8 +13,12 @@
 
 #include "PowerManager.h"
 #include "boot_config.h"
+#include "boot_control_store.h"
 #include "boot_flash.h"
+#include "boot_info_store.h"
 #include "boot_md5.h"
+#include "sha256.h"
+#include "sysheap.h"
 #include "adb/adb_sync_ext_disk.h"
 
 #define ROOT_CMD (1 << 0)
@@ -163,12 +167,13 @@ BOOT_RECOVERY_SHELL_TESTABLE int boot_recovery_shell_raw_disk_get_info_by_path(c
 BOOT_RECOVERY_SHELL_TESTABLE int boot_recovery_shell_info_command(int argc, char *argv[])
 {
     Shell *sh = shellGetCurrent();
-    struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
+    struct boot_info info;
+    boot_info_store_get(&info);
     struct adb_sync_raw_flash_stats raw_flash_stats;
 
     if (argc == 2 && boot_recovery_shell_arg_match(argv[1], "reason")) {
         shellPrint(sh, "reason: %d, handshake_timeout: %d\r\n",
-                   info->recover_reason, boot_handshake_timeout_backup);
+                   info.recover_reason, boot_handshake_timeout_backup);
         return 0;
     }
 
@@ -323,6 +328,125 @@ SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
                      SHELL_CMD_DISABLE_RETURN,
                  md5sum, boot_recovery_shell_md5_command, md5sum);
 
+/*
+ * sha256sum </RAW/NAND/addr/size>
+ *
+ * 与 md5sum 对称的 flash 校验工具，HSU 硬件加速。addr/size 为 16 进制，
+ * 用于把烧入后的 flash 内容跟打包 manifest 里的 sha256 对照。
+ *
+ * HSU SHA-256 引擎要求 SOURCE 32B 对齐，且 HSU DMA 通道能否直读 0x30000000
+ * XIP 区在硬件文档里没明确，所以走 inram_malloc(32, ...) 申请 RAM 中转
+ * 缓冲，每轮 memcpy 一段 flash → 缓冲再喂给 sha256_update。同步模式
+ * (cb=NULL)：调试工具不需要 I/O 与 hash 重叠的吞吐。
+ */
+#define BOOT_RECOVERY_SHA256SUM_CHUNK_SIZE 4096u
+
+static int boot_recovery_shell_sha256sum_command(int argc, char *argv[])
+{
+    Shell *sh = shellGetCurrent();
+    char *path_cpy = NULL;
+    char *disk_name = NULL;
+    uint64_t addr = 0;
+    uint64_t size = 0;
+    uint32_t flash_size = 0;
+    void *ctx = NULL;
+    uint8_t *chunk = NULL;
+    uint8_t digest[32];
+    char digest_str[2 * 32 + 1];
+    int rc = -1;
+
+    if (argc < 2) {
+        shellPrint(sh, "Usage: sha256sum </RAW/NAND/addr/size>\r\n");
+        return -1;
+    }
+
+    path_cpy = malloc(strlen(argv[1]) + 1u);
+    if (path_cpy == NULL) {
+        shellPrint(sh, "malloc failed\r\n");
+        return -1;
+    }
+    strcpy(path_cpy, argv[1]);
+
+    if (!boot_recovery_shell_raw_disk_access(argv[1]) ||
+        boot_recovery_shell_raw_disk_get_info_by_path(path_cpy, &disk_name, &addr, &size) != 0 ||
+        !boot_recovery_shell_is_flash_disk(disk_name)) {
+        shellPrint(sh, "Usage: sha256sum </RAW/NAND/addr/size>\r\n");
+        goto out;
+    }
+
+    if (boot_flash_size_get(&flash_size) != 0 || flash_size == 0u) {
+        shellPrint(sh, "flash size get failed\r\n");
+        goto out;
+    }
+
+    if (addr >= flash_size || size > (uint64_t)flash_size - addr) {
+        shellPrint(sh,
+                   "range 0x%llx+0x%llx exceeds flash size 0x%x (addr/size are hex)\r\n",
+                   (unsigned long long)addr, (unsigned long long)size,
+                   (unsigned int)flash_size);
+        goto out;
+    }
+
+    chunk = inram_malloc(32, BOOT_RECOVERY_SHA256SUM_CHUNK_SIZE);
+    if (chunk == NULL) {
+        shellPrint(sh, "sha256sum: inram_malloc(%u) failed\r\n",
+                   (unsigned)BOOT_RECOVERY_SHA256SUM_CHUNK_SIZE);
+        goto out;
+    }
+
+    ctx = sha256_init(NULL, NULL);
+    if (ctx == NULL) {
+        shellPrint(sh, "sha256sum: sha256_init failed\r\n");
+        goto out;
+    }
+
+    if (sha256_start(ctx) != 0) {
+        shellPrint(sh, "sha256sum: sha256_start failed\r\n");
+        goto out;
+    }
+
+    uint64_t remaining = size;
+    uint64_t offset = addr;
+    while (remaining > 0) {
+        uint32_t n = remaining > BOOT_RECOVERY_SHA256SUM_CHUNK_SIZE
+                         ? BOOT_RECOVERY_SHA256SUM_CHUNK_SIZE
+                         : (uint32_t)remaining;
+        memcpy(chunk, (const uint8_t *)(0x30000000UL + (uint32_t)offset), n);
+        if (sha256_update(ctx, chunk, n) != 0) {
+            shellPrint(sh, "sha256sum: sha256_update failed\r\n");
+            goto out;
+        }
+        offset += n;
+        remaining -= n;
+        boot_watchdog_feed();
+    }
+
+    if (sha256_final(ctx, digest) != 0) {
+        shellPrint(sh, "sha256sum: sha256_final failed\r\n");
+        goto out;
+    }
+
+    for (size_t i = 0; i < 32; ++i) {
+        sprintf(digest_str + (i * 2), "%02x", digest[i]);
+    }
+    digest_str[64] = '\0';
+    shellPrint(sh, "%s %s\r\n", digest_str, argv[1]);
+    rc = 0;
+
+out:
+    if (ctx != NULL) {
+        sha256_free(ctx);
+    }
+    if (chunk != NULL) {
+        inram_free(chunk);
+    }
+    free(path_cpy);
+    return rc;
+}
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
+                     SHELL_CMD_DISABLE_RETURN,
+                 sha256sum, boot_recovery_shell_sha256sum_command, sha256sum);
+
 static void boot_recovery_shell_reboot_software(void)
 {
     vTaskDelay(pdMS_TO_TICKS(200));
@@ -360,9 +484,67 @@ SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
                      SHELL_CMD_DISABLE_RETURN,
                  reboot, boot_recovery_shell_reboot_command, reboot system);
 
+static int boot_recovery_shell_recovery_command(int argc, char *argv[])
+{
+    Shell *sh = shellGetCurrent();
+
+    if (argc != 2) {
+        shellPrint(sh, "Usage: recovery [exit|soft|hard]\r\n");
+        return -1;
+    }
+
+    if (boot_recovery_shell_arg_match(argv[1], "exit")) {
+        int r = boot_recovery_clear();
+        if (r != 0) {
+            shellPrint(sh, "recovery exit failed, r = %d\r\n", r);
+            return -1;
+        }
+        /* Recovery shell additionally drops the handshake retry marker;
+         * otherwise the next soft reboot will re-enter second-stage and loop. */
+        struct boot_info info;
+        boot_info_store_get(&info);
+        info.handshake_timeout = 0;
+        boot_info_store_put(&info);
+        (void)boot_info_store_flush();
+        boot_handshake(false);
+        shellPrint(sh, "recovery exit successfully\r\n");
+        return 0;
+    }
+
+    if (boot_recovery_shell_arg_match(argv[1], "soft")) {
+        struct boot_info info;
+        boot_info_store_get(&info);
+        info.recover_reason = RECOVER_REASON_SOFT_REQ;
+        boot_info_store_put(&info);
+        boot_recovery_software_enter();
+        (void)boot_info_store_flush();
+        shellPrint(sh, "recovery software enter successfully\r\n");
+        return 0;
+    }
+
+    if (boot_recovery_shell_arg_match(argv[1], "hard")) {
+        int r = boot_control_store_set_recovery(true);
+        if (r != 0) {
+            shellPrint(sh, "recovery hardware enter failed, r = %d\r\n", r);
+            return -1;
+        }
+        shellPrint(sh, "recovery hardware enter successfully\r\n");
+        return 0;
+    }
+
+    shellPrint(sh, "Usage: recovery [exit|soft|hard]\r\n");
+    return -1;
+}
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
+                     SHELL_CMD_DISABLE_RETURN,
+                 recovery, boot_recovery_shell_recovery_command,
+                 recovery [exit/soft/hard]);
+
+#ifdef CONFIG_BOOT_RECOVERY_HANDSHAKE
 static void conn_timer_callback(TimerHandle_t xTimer)
 {
-    struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
+    struct boot_info info;
+    boot_info_store_get(&info);
 
     xTimerStop(xTimer, 0);
 
@@ -370,7 +552,9 @@ static void conn_timer_callback(TimerHandle_t xTimer)
         /* A successful recovery handshake clears the retry marker so the next
          * soft reboot returns to the normal boot path.
          */
-        info->handshake_timeout = 0;
+        info.handshake_timeout = 0;
+        boot_info_store_put(&info);
+        (void)boot_info_store_flush();
         printf("boot handshake ok, nothing to do\n");
         return;
     }
@@ -384,9 +568,11 @@ static void conn_timer_callback(TimerHandle_t xTimer)
     vTaskDelay(pdMS_TO_TICKS(20));
 
     printf("ready to reboot!\n");
-    info->recover_reason = RECOVER_REASON_AP_WDT_TIMEOUT;
-    info->req = 1;
-    info->handshake_timeout = 1;
+    info.recover_reason = RECOVER_REASON_AP_WDT_TIMEOUT;
+    info.req = 1;
+    info.handshake_timeout = 1;
+    boot_info_store_put(&info);
+    (void)boot_info_store_flush();
 
     vTaskDelay(pdMS_TO_TICKS(20));
     __HAL_PMU_WholeChip_RST_ENABLE();
@@ -394,31 +580,145 @@ static void conn_timer_callback(TimerHandle_t xTimer)
     while (1) {
     }
 }
+#endif /* CONFIG_BOOT_RECOVERY_HANDSHAKE */
 
 void boot_handshake_detect_init(void)
 {
-    struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
-    TimerHandle_t timer;
+    struct boot_info info;
+    boot_info_store_get(&info);
 
-    boot_handshake_timeout_backup = info->handshake_timeout;
-    if (info->recover_reason != RECOVER_REASON_AP_WDT_TIMEOUT &&
-        info->handshake_timeout != 1) {
+    boot_handshake_timeout_backup = info.handshake_timeout;
+    if (info.recover_reason != RECOVER_REASON_AP_WDT_TIMEOUT &&
+        info.handshake_timeout != 1) {
         return;
     }
 
-    printf("boot enter by ap wdt timeout or handshake timeout, wait for 3 seconds\n");
-    boot_need_handshake = 1;
+#ifdef CONFIG_BOOT_RECOVERY_HANDSHAKE
+    {
+        TimerHandle_t timer;
 
-    timer = xTimerCreate("conn-timer", pdMS_TO_TICKS(3 * 1000), pdFALSE, NULL,
-                         conn_timer_callback);
-    if (timer == NULL) {
-        printf("main task: create timer failed\n");
-        __builtin_trap();
-        return;
+        printf("boot enter by ap wdt timeout or handshake timeout, wait for 3 seconds\n");
+        boot_need_handshake = 1;
+
+        timer = xTimerCreate("conn-timer", pdMS_TO_TICKS(3 * 1000), pdFALSE, NULL,
+                             conn_timer_callback);
+        if (timer == NULL) {
+            printf("main task: create timer failed\n");
+            __builtin_trap();
+            return;
+        }
+
+        xTimerStart(timer, 0);
     }
-
-    xTimerStart(timer, 0);
+#else
+    /* Recovery handshake gate disabled: keep the shell open without the
+     * SN-as-password challenge and skip the auto-reboot path. Clear the
+     * retry marker so subsequent `boot reason` reports do not stick at
+     * handshake_timeout=1 forever. */
+    info.handshake_timeout = 0;
+    boot_info_store_put(&info);
+    (void)boot_info_store_flush();
+    printf("boot enter recovery (handshake disabled, staying in shell)\n");
+#endif
 }
+
+/*
+ * sha256_bench [size_kb]
+ *
+ * Allocates `size_kb` of in-RAM memory (32-byte aligned for HSU DMA), fills
+ * it with a deterministic pattern, runs the synchronous HSU SHA-256 path end
+ * to end, and reports throughput.
+ *
+ * Sync mode is the right benchmark target here: it isolates HSU + DMA cost
+ * from FreeRTOS scheduling, so the number reflects raw hardware throughput
+ * minus DCache flush overhead. The async path's value is overlapping I/O
+ * with hashing, which only matters when paired with a real disk reader.
+ */
+#define BOOT_RECOVERY_SHA256_BENCH_DEFAULT_KB  64u
+#define BOOT_RECOVERY_SHA256_BENCH_MAX_KB      512u
+
+static int boot_recovery_shell_sha256_bench_command(int argc, char *argv[])
+{
+    Shell *sh = shellGetCurrent();
+    uint32_t size_kb = BOOT_RECOVERY_SHA256_BENCH_DEFAULT_KB;
+
+    if (argc >= 2) {
+        long parsed = strtol(argv[1], NULL, 0);
+        if (parsed <= 0 || (uint32_t)parsed > BOOT_RECOVERY_SHA256_BENCH_MAX_KB) {
+            shellPrint(sh, "Usage: sha256_bench [size_kb]   (1..%u, default %u)\r\n",
+                       (unsigned)BOOT_RECOVERY_SHA256_BENCH_MAX_KB,
+                       (unsigned)BOOT_RECOVERY_SHA256_BENCH_DEFAULT_KB);
+            return -1;
+        }
+        size_kb = (uint32_t)parsed;
+    }
+
+    uint32_t size = size_kb * 1024u;
+    /* HSU REG_SOURCE_ADDR requires 32-byte alignment (see sha256_update_internal). */
+    uint8_t *buf = (uint8_t *)inram_malloc(32, size);
+    if (buf == NULL) {
+        shellPrint(sh, "sha256_bench: inram_malloc(%u) failed\r\n", (unsigned)size);
+        return -1;
+    }
+
+    /* Deterministic-but-not-uniform pattern keeps the hash meaningful while
+     * staying cheap to generate. */
+    for (uint32_t i = 0; i < size; ++i) {
+        buf[i] = (uint8_t)(i * 31u + 0xA5u);
+    }
+
+    void *ctx = sha256_init(NULL, NULL);
+    if (ctx == NULL) {
+        shellPrint(sh, "sha256_bench: sha256_init failed\r\n");
+        inram_free(buf);
+        return -1;
+    }
+    if (sha256_start(ctx) != 0) {
+        shellPrint(sh, "sha256_bench: sha256_start failed\r\n");
+        sha256_free(ctx);
+        inram_free(buf);
+        return -1;
+    }
+
+    TickType_t t0 = xTaskGetTickCount();
+    int update_rc = sha256_update(ctx, buf, size);
+    uint8_t digest[32];
+    int final_rc = sha256_final(ctx, digest);
+    TickType_t t1 = xTaskGetTickCount();
+
+    sha256_free(ctx);
+    inram_free(buf);
+
+    if (update_rc != 0 || final_rc != 0) {
+        shellPrint(sh, "sha256_bench: update_rc=%d final_rc=%d\r\n", update_rc, final_rc);
+        return -1;
+    }
+
+    /* portTICK_PERIOD_MS is the ms-per-tick in FreeRTOS. */
+    uint32_t elapsed_ms = (uint32_t)((t1 - t0) * portTICK_PERIOD_MS);
+    /* Use *100 to keep one decimal of MB/s without dragging in floats. */
+    uint32_t mb_per_s_x100 = elapsed_ms != 0u
+                                 ? (uint32_t)(((uint64_t)size_kb * 1000u * 100u) /
+                                              ((uint64_t)elapsed_ms * 1024u))
+                                 : 0u;
+
+    char digest_str[2 * 32 + 1];
+    for (size_t i = 0; i < 32; ++i) {
+        sprintf(digest_str + (i * 2), "%02x", digest[i]);
+    }
+    digest_str[64] = '\0';
+
+    shellPrint(sh, "sha256_bench: %u KB in %u ms => %u.%02u MB/s\r\n",
+               (unsigned)size_kb, (unsigned)elapsed_ms,
+               (unsigned)(mb_per_s_x100 / 100u),
+               (unsigned)(mb_per_s_x100 % 100u));
+    shellPrint(sh, "sha256_bench: digest=%s\r\n", digest_str);
+    return 0;
+}
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
+                     SHELL_CMD_DISABLE_RETURN,
+                 sha256_bench, boot_recovery_shell_sha256_bench_command,
+                 sha256 hsu throughput benchmark);
 
 #ifdef BOOT_RECOVERY_SHELL_CMDS_UNIT_TEST
 void boot_recovery_shell_reset_state_for_test(void)

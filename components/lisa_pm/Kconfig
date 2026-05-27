@@ -1,0 +1,70 @@
+# Copyright (c) 2025, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+menuconfig LISA_PM
+	bool "Enable LISA PM Framework"
+	select ARCS_HAL_PM
+	# pm_impl light_sleep 路径硬依赖 vrtc（vrtc_get_time_us / vrtc_is_allow_sleep）；
+	# lisa_pm_init 内部会自动调用 vrtc_init()，因此 vrtc.c 必须随 lisa_pm 一起编进来。
+	select ARCS_HAL_VRTC
+	# Typical wakeup source for LISA_PM users (console / shell / command channel).
+	# Boards that genuinely don't want UART as wakeup can override after.
+	select ARCS_HAL_PM_UART_WAKEUP
+	# CP-core 应用：AP 由独立 remote 固件加载，睡眠时必须 tear-down AP 子系统。
+	# 非 CP-core 场景下保留 default n，避免误关 AP。
+	select ARCS_HAL_PM_CLOSE_AP if ARCS_CP_CORE
+	help
+		Enable the LISA power management framework.
+		Provides sleep statistics, system-policy control,
+		optional WiFi extension APIs,
+		and a phase-1 system PM device registry
+		on top of the HAL PM implementation.
+
+if LISA_PM
+
+config LISA_PM_STATS
+	bool "Enable sleep statistics collection"
+	default y
+	help
+		Collect sleep and wakeup statistics through PM hooks.
+
+config LISA_PM_DEVICE_RUNTIME
+	bool "Reserve Runtime PM option for phase 2"
+	help
+		Reserved for a later per-device runtime PM rollout.
+		Phase-1 system PM registration does not depend on this option.
+
+config LISA_PM_SYSTEM_DEVICE_MAX
+	int "Maximum number of system PM devices"
+	default 8
+	help
+		Maximum number of devices that can be discovered from lisa_device
+		and copied into the internal lisa_pm system PM registry.
+
+config LISA_PM_WIFI
+	bool "Enable LISA PM WiFi extension layer"
+	default y
+	depends on LISA_WIFI
+	# WiFi 睡眠期间的 ARP keep-alive 只有在 WiFi PM 场景下才有意义
+	select ARCS_HAL_PM_KEEP_ALIVE
+	help
+		Enable the new lisa_pm_wifi_* atomic APIs for WiFi power-save
+		control and locks. This option aligns with CONFIG_LISA_PM_WIFI used
+		in headers; prefer this switch when designing new code.
+
+config LISA_PM_DEVICE_MAX
+	int "Maximum number of Runtime PM devices"
+	default 8
+	depends on LISA_PM_DEVICE_RUNTIME
+
+config LISA_PM_SNAPSHOT_DEFAULT_ILM_DLM
+	bool "Auto-register ILM/DLM regions to PM snapshot at lisa_pm init"
+	default y
+	help
+		Enable auto-registration of ILM .itcm and DLM .dtcm .data
+		sections to the HAL PM snapshot framework at lisa_pm init.
+		After deep-sleep wakeup, HAL restores these regions from PSRAM.
+
+		Effective only when CONFIG_MEM_ILM_SIZE > 0.
+
+endif
