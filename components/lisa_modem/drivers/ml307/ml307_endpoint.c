@@ -18,7 +18,8 @@
 #define DEFAULT_INIT_BAUDRATE        115200
 #define DEFAULT_TARGET_BAUDRATE      921600
 #define ML307_DEFAULT_RECV_TIMEOUT_MS 1500
-#define ML307_DEFAULT_PULL_TIMEOUT_MS   50
+#define ML307_DEFAULT_PULL_TIMEOUT_MS   120
+#define ML307_PULL_TIMEOUT_FALLBACK_MS 100U
 #define ML307_RX_HIGH_WATERMARK(bytes) (((bytes) * 5U) / 6U)
 #define ML307_RX_LOW_WATERMARK(bytes)  (((bytes) * 4U) / 5U)
 
@@ -49,6 +50,46 @@ static void ml307_endpoint_schedule_rx_ready(ml307_endpoint_t *endpoint)
     (void)modem_dispatcher_mark_rx_ready(endpoint->ctx->dispatcher,
                                          endpoint->public_sockfd,
                                          endpoint->generation);
+}
+
+static uint32_t ml307_endpoint_effective_pull_timeout_ms(const ml307_endpoint_t *endpoint)
+{
+    return modem_endpoint_runtime_effective_pull_timeout(endpoint ? endpoint->pull_timeout_ms : 0U,
+                                                        ML307_PULL_TIMEOUT_FALLBACK_MS,
+                                                        ML307_DEFAULT_PULL_TIMEOUT_MS);
+}
+
+static void ml307_endpoint_wait_prefetch_data(ml307_endpoint_t *endpoint)
+{
+    TickType_t start_tick;
+    TickType_t wait_ticks;
+    TickType_t poll_ticks;
+
+    if (!endpoint || !endpoint->data_sem) {
+        return;
+    }
+
+    wait_ticks = pdMS_TO_TICKS(ml307_endpoint_effective_pull_timeout_ms(endpoint));
+    poll_ticks = pdMS_TO_TICKS(5U);
+    if (poll_ticks == 0) {
+        poll_ticks = 1;
+    }
+    start_tick = xTaskGetTickCount();
+    while (endpoint->prefetching &&
+           ring_buf_size_get(&endpoint->ring_buf) == 0U &&
+           endpoint->rx_hint.available_data_len > 0U &&
+           (xTaskGetTickCount() - start_tick) < wait_ticks) {
+        TickType_t elapsed = xTaskGetTickCount() - start_tick;
+        TickType_t remaining = wait_ticks - elapsed;
+
+        if (remaining == 0 || remaining > wait_ticks) {
+            break;
+        }
+        if (remaining > poll_ticks) {
+            remaining = poll_ticks;
+        }
+        (void)xSemaphoreTake(endpoint->data_sem, remaining);
+    }
 }
 
 static void ml307_endpoint_modem_urc_handler(const char *command, at_arg_value_t *arguments,
@@ -110,7 +151,12 @@ static int ml307_endpoint_instance_init(ml307_endpoint_ctx_t *ctx, ml307_endpoin
     endpoint->event_group = xEventGroupCreate();
     endpoint->recv_event = xEventGroupCreate();
     endpoint->data_sem = xSemaphoreCreateBinary();
-    if (!endpoint->event_group || !endpoint->recv_event || !endpoint->data_sem) {
+    endpoint->prefetch_mutex = xSemaphoreCreateMutex();
+    if (!endpoint->event_group || !endpoint->recv_event || !endpoint->data_sem ||
+        !endpoint->prefetch_mutex) {
+        if (endpoint->prefetch_mutex) {
+            vSemaphoreDelete(endpoint->prefetch_mutex);
+        }
         if (endpoint->data_sem) {
             vSemaphoreDelete(endpoint->data_sem);
         }
@@ -136,6 +182,9 @@ static void ml307_endpoint_instance_deinit(ml307_endpoint_t *endpoint)
 
     if (endpoint->data_sem) {
         vSemaphoreDelete(endpoint->data_sem);
+    }
+    if (endpoint->prefetch_mutex) {
+        vSemaphoreDelete(endpoint->prefetch_mutex);
     }
     if (endpoint->recv_event) {
         vEventGroupDelete(endpoint->recv_event);
@@ -389,6 +438,8 @@ int ml307_endpoint_recv(ml307_endpoint_ctx_t *ctx, int endpoint_id,
     TickType_t t_recv_done;
     bool partial_read;
     bool refill_ready;
+    uint32_t ring_before;
+    size_t hint_before;
 
     if (!endpoint || !endpoint->in_use || !buffer || length == 0) {
         errno = EAGAIN;
@@ -404,6 +455,21 @@ int ml307_endpoint_recv(ml307_endpoint_ctx_t *ctx, int endpoint_id,
     }
 
     t_recv_start = xTaskGetTickCount();
+    ring_before = ring_buf_size_get(&endpoint->ring_buf);
+    hint_before = endpoint->rx_hint.available_data_len;
+
+    if (endpoint->protocol == IPPROTO_TCP &&
+        ring_before == 0U &&
+        hint_before > 0U) {
+        if (endpoint->prefetching && endpoint->data_sem) {
+            ml307_endpoint_wait_prefetch_data(endpoint);
+        }
+        if (ring_buf_size_get(&endpoint->ring_buf) == 0U &&
+            !endpoint->prefetching &&
+            endpoint->rx_hint.available_data_len > 0U) {
+            (void)ml307_at_cmd_prefetch(endpoint);
+        }
+    }
 
     ret = modem_runtime_recv_ring(&endpoint->ring_buf, (char *)buffer, length,
                                   timeout_ms, endpoint->data_sem,
@@ -435,6 +501,8 @@ int ml307_endpoint_recv(ml307_endpoint_ctx_t *ctx, int endpoint_id,
     } else if (ret > 0 && endpoint->protocol == IPPROTO_UDP) {
         if (from && endpoint->udp_last_source.valid) {
             *from = endpoint->udp_last_source.addr;
+        } else if (from && endpoint->udp_peer.valid) {
+            *from = endpoint->udp_peer.addr;
         }
         endpoint->udp_last_source.valid = false;
     }

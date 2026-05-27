@@ -1,9 +1,11 @@
+#define TAG "boot.ota.req"
 #include "boot_ota_request.h"
 
 #include <stddef.h>
 #include <string.h>
 
 #include "boot_control_store.h"
+#include "lisa_log.h"
 
 static int boot_ota_request_has_path(const char *path)
 {
@@ -51,19 +53,25 @@ int boot_ota_request_load(uboot_ota_request_t *req)
     boot_ota_request_record_t record;
 
     if (req == NULL) {
+        LOGE("load: req is NULL");
         return -1;
     }
 
     memset(&record, 0, sizeof(record));
     if (boot_control_store_load(&record) != 0) {
+        LOGE("load: boot_control_store_load failed");
         return -1;
     }
 
     if (record.magic != BOOT_OTA_REQUEST_MAGIC || record.version != BOOT_OTA_REQUEST_VERSION) {
+        LOGE("load: invalid record (magic=0x%08x ver=%u, expect magic=0x%08x ver=%u)",
+             record.magic, record.version,
+             BOOT_OTA_REQUEST_MAGIC, BOOT_OTA_REQUEST_VERSION);
         return -1;
     }
 
     if (boot_ota_request_is_valid(&record.request) != 0) {
+        LOGE("load: request is invalid (source=%d)", (int)record.request.source);
         return -1;
     }
 

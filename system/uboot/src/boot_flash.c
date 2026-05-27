@@ -5,14 +5,17 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include <stdio.h>
 #include <string.h>
 
 #ifndef ARRAY_SIZE
 #define ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
 #endif
 
+/* 函数 + 静态状态钉 .boot_f.*，boot_info_store flash backend 在 boot_f
+ * 阶段就要写 sector；boot_s 复用同一份实现 */
 #define __boot_flash_ramcode__ __attribute__((section(".boot_f.ramcode")))
+#define __boot_flash_data__    __attribute__((section(".boot_f.data")))
+#define __boot_flash_bss__     __attribute__((section(".boot_f.bss")))
 
 /* 单次擦除粒度：boot 看门狗配置 int_time_15 @ 32kHz 约 1s，必须比这小不少。
  * 16KB 在典型 NOR flash 上约 4 个 4KB sector，耗时百毫秒量级，留足余量；
@@ -21,30 +24,31 @@
 
 extern int boot_watchdog_feed(void);
 
-static int boot_flash_register_set(uint32_t addr, uint32_t data_in, uint32_t data_mask, uint32_t *data_out);
-static int boot_flash_register_get(uint32_t addr, uint32_t *data_out);
+__boot_flash_ramcode__ static int boot_flash_register_set(uint32_t addr, uint32_t data_in, uint32_t data_mask, uint32_t *data_out);
+__boot_flash_ramcode__ static int boot_flash_register_get(uint32_t addr, uint32_t *data_out);
 
-static bool boot_flash_auto_unlock = true;
-static uint32_t boot_flash_session_depth;
+__boot_flash_data__ static bool boot_flash_auto_unlock = true;
+__boot_flash_bss__ static uint32_t boot_flash_session_depth;
 
 #if CONFIG_DUAL_FLASH
-static struct flash_status_register fl_status[2] = {0};
+__boot_flash_data__ static struct flash_status_register fl_status[2] = {0};
 #else
-static struct flash_status_register fl_status[1] = {0};
+__boot_flash_data__ static struct flash_status_register fl_status[1] = {0};
 #endif
 
-static FLASH_DEV flash_dev = {
+/* RUN_WITH_INT 跳过 chip-layer vPortEnterCritical：boot_f scheduler 没起，
+ * boot_s OTA 单线程跑；配合 MSTATUS.MIE=0 无抢占风险 */
+__boot_flash_data__ static FLASH_DEV flash_dev = {
     .base_addr = CMN_FLASHC_BASE,
     .d_width = 4,
     .sclk_div = 0xFF,        // divider is 1
-    /* OTA erase/program runs under FreeRTOS in second stage; keep flash ops in a critical section. */
-    .run_mod = RUN_WITHOUT_INT,
+    .run_mod = RUN_WITH_INT,
     .timeout = 2000000,
     .addr_bytes = 3,
     .addr_auto = 0,
 };
 
-struct flash_status_register *boot_flash_status_register_get(uint8_t idx)
+__boot_flash_ramcode__ struct flash_status_register *boot_flash_status_register_get(uint8_t idx)
 {
     if (idx >= ARRAY_SIZE(fl_status)) {
         return NULL;
@@ -53,7 +57,7 @@ struct flash_status_register *boot_flash_status_register_get(uint8_t idx)
     return &fl_status[idx];
 }
 
-static void boot_flash_select_idx(uint8_t idx)
+__boot_flash_ramcode__ static void boot_flash_select_idx(uint8_t idx)
 {
     if (idx) {
         outw(0x47600058, 0xffff0006);
@@ -62,41 +66,28 @@ static void boot_flash_select_idx(uint8_t idx)
     }
 }
 
-static void boot_flash_select_all(void)
+__boot_flash_ramcode__ static void boot_flash_select_all(void)
 {
     outw(0x47600058, 0xffff0000);
 }
 
-int boot_flash_reg_set(uint8_t idx, uint32_t addr, uint32_t data_in, uint32_t data_mask, uint32_t *data_out)
+__boot_flash_ramcode__ int boot_flash_reg_set(uint8_t idx, uint32_t addr, uint32_t data_in, uint32_t data_mask, uint32_t *data_out)
 {
-    int r;
-
     boot_flash_select_idx(idx);
-    r = boot_flash_register_set(addr, data_in, data_mask, data_out);
+    int r = boot_flash_register_set(addr, data_in, data_mask, data_out);
     boot_flash_select_all();
-    if (r) {
-        printf("boot flash register set failed, idx:%d, addr:0x%08x, data_in:0x%08x, data_mask:0x%08x\n", idx, addr,
-               data_in, data_mask);
-    }
-
     return r;
 }
 
-int boot_flash_reg_get(uint8_t idx, uint32_t addr, uint32_t *data_out)
+__boot_flash_ramcode__ int boot_flash_reg_get(uint8_t idx, uint32_t addr, uint32_t *data_out)
 {
-    int r;
-
     boot_flash_select_idx(idx);
-    r = boot_flash_register_get(addr, data_out);
+    int r = boot_flash_register_get(addr, data_out);
     boot_flash_select_all();
-    if (r) {
-        printf("boot flash register get failed, idx:%d, addr:0x%08x, data_out:0x%08x\n", idx, addr, *data_out);
-    }
-
     return r;
 }
 
-static int boot_flash_register_set(uint32_t addr, uint32_t data_in, uint32_t data_mask, uint32_t *data_out)
+__boot_flash_ramcode__ static int boot_flash_register_set(uint32_t addr, uint32_t data_in, uint32_t data_mask, uint32_t *data_out)
 {
     uint32_t data_ret = 0;
     uint32_t set_bits;
@@ -131,7 +122,7 @@ static int boot_flash_register_set(uint32_t addr, uint32_t data_in, uint32_t dat
     return 0;
 }
 
-static int boot_flash_register_get(uint32_t addr, uint32_t *data_out)
+__boot_flash_ramcode__ static int boot_flash_register_get(uint32_t addr, uint32_t *data_out)
 {
     return flash_status_register_get(&flash_dev, addr, data_out);
 }
@@ -140,7 +131,7 @@ static int boot_flash_register_get(uint32_t addr, uint32_t *data_out)
 #define FLASH0_SIZE  (1024 * 1024 * 16)
 #define FLASHDL_BASE (0x47700000)
 
-int boot_flash_init(void)
+__boot_flash_ramcode__ int boot_flash_init(void)
 {
     int r;
 #if CONFIG_DUAL_FLASH
@@ -154,7 +145,6 @@ int boot_flash_init(void)
 #endif
     r = flash_init(&flash_dev, 0, 0);
     if (r != 0) {
-        printf("boot flash init failed, r = %d\n", r);
         return r;
     }
 
@@ -165,19 +155,18 @@ int boot_flash_init(void)
     __enable_irq();
 #endif
 
-    int i;
-    for (i = 0; i < ARRAY_SIZE(fl_status); i++) {
+    /* 静默拉一遍 status register 缓存。printf 在 PSRAM 段，boot_f 阶段
+     * 调到会 hang —— 错误诊断靠返回码冒泡。 */
+    for (int i = 0; i < ARRAY_SIZE(fl_status); i++) {
         boot_flash_reg_get(i, 1, &fl_status[i].register_1);
         boot_flash_reg_get(i, 2, &fl_status[i].register_2);
         boot_flash_reg_get(i, 3, &fl_status[i].register_3);
-        printf("flash %d status register: 0x%04x, 0x%04x, 0x%04x\n", i, fl_status[i].register_1,
-               fl_status[i].register_2, fl_status[i].register_3);
     }
 
     return 0;
 }
 
-void boot_flash_lock_clear(void)
+__boot_flash_ramcode__ void boot_flash_lock_clear(void)
 {
     int i;
     uint32_t data_out;
@@ -196,7 +185,7 @@ void boot_flash_lock_boot(void)
     boot_flash_reg_set(0, 2, 0, 0x40, &data_out);
 }
 
-void boot_flash_lock_resume(void)
+__boot_flash_ramcode__ void boot_flash_lock_resume(void)
 {
     int i;
     uint32_t data_out;
@@ -207,7 +196,7 @@ void boot_flash_lock_resume(void)
     }
 }
 
-void boot_flash_session_begin(void)
+__boot_flash_ramcode__ void boot_flash_session_begin(void)
 {
     if (boot_flash_session_depth == 0) {
         boot_flash_lock_clear();
@@ -217,7 +206,7 @@ void boot_flash_session_begin(void)
     boot_flash_session_depth++;
 }
 
-void boot_flash_session_end(void)
+__boot_flash_ramcode__ void boot_flash_session_end(void)
 {
     if (boot_flash_session_depth == 0) {
         return;

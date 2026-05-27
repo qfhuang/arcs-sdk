@@ -4,6 +4,8 @@
 #include "stdlib.h"
 #include "string.h"
 #include "boot_config.h"
+#include "boot_info_store.h"
+#include "boot_control_store.h"
 #include "boot_flash.h"
 
 #include "FreeRTOS.h"
@@ -413,28 +415,24 @@ static int recovery(int argc, char *argv[])
     }
 
     if (strncmp(argv[1], "exit", strlen(argv[1])) == 0) {
-        /* clear recovery request */
-        int r = boot_recovery_hardware_exit();
+        int r = boot_recovery_clear();
         if (r != 0) {
             shellPrint(sh, "recovery exit failed, r = %d\r\n", r);
             return -1;
         }
-
-        struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
-        info->req = 0;
-        info->recover_reason = RECOVER_REASON_NONE;
-        info->reboot_cnt = 0;
         shellPrint(sh, "recovery exit successfully\r\n");
         return 0;
     } else if (strncmp(argv[1], "soft", strlen(argv[1])) == 0) {
-        struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
-
-        info->recover_reason = RECOVER_REASON_SOFT_REQ;
+        struct boot_info info;
+        boot_info_store_get(&info);
+        info.recover_reason = RECOVER_REASON_SOFT_REQ;
+        boot_info_store_put(&info);
         shellPrint(sh, "recovery software enter successfully\r\n");
         boot_recovery_software_enter();
+        (void)boot_info_store_flush();
         return 0;
     } else if (strncmp(argv[1], "hard", strlen(argv[1])) == 0) {
-        int r = boot_recovery_hardware_enter();
+        int r = boot_control_store_set_recovery(true);
         if (r != 0) {
             shellPrint(sh, "recovery hardware enter failed, r = %d\r\n", r);
             return -1;
@@ -556,12 +554,17 @@ SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(ROOT_CMD) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_
 
 void exception_app_handle(void)
 {
-    struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
-
+    /* Exception context. Update cache + best-effort flush; reboot_software()
+     * will reset the chip and (FLASH backend) lose any unpersisted bits if
+     * the flash op cannot complete from this context. */
+    struct boot_info info;
+    boot_info_store_get(&info);
+    info.recover_reason = RECOVER_REASON_APP_INVALID;
+    boot_info_store_put(&info);
     printf("exception_app_handle\n");
 
-    info->recover_reason = RECOVER_REASON_APP_INVALID;
     boot_recovery_software_enter();
+    (void)boot_info_store_flush();
     reboot_software();
 }
 
@@ -579,8 +582,9 @@ static int info_reason(int argc, char *argv[])
 {
     Shell *sh = shellGetCurrent();
 
-    struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
-    shellPrint(sh, "reason: %d, handshake_timeout: %d\r\n", info->recover_reason, boot_handshake_timeout_backup);
+    struct boot_info info;
+    boot_info_store_get(&info);
+    shellPrint(sh, "reason: %d, handshake_timeout: %d\r\n", info.recover_reason, boot_handshake_timeout_backup);
 
     return 0;
 }
@@ -1203,13 +1207,16 @@ SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
 static void conn_timer_callback(TimerHandle_t xTimer)
 {
     xTimerStop(xTimer, 0);
-    struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
+    struct boot_info info;
+    boot_info_store_get(&info);
 
     if (boot_handshake_is_ok()) {
         /* 握手成功后, 清除超时标记位
          * 表示软重启后, 不再进行握手检测, 恢复为正常模式
          */
-        info->handshake_timeout = 0;
+        info.handshake_timeout = 0;
+        boot_info_store_put(&info);
+        (void)boot_info_store_flush();
         printf("boot handshake ok, nothing to do\n");
         return;
     }
@@ -1229,11 +1236,13 @@ static void conn_timer_callback(TimerHandle_t xTimer)
 
     /* 这里进行软重启到boot中 */
     /* set recovery request */
-    info->recover_reason = RECOVER_REASON_AP_WDT_TIMEOUT;
-    info->req = 1;
+    info.recover_reason = RECOVER_REASON_AP_WDT_TIMEOUT;
+    info.req = 1;
 
     /* 设置超时标记位, 表示重启后需要继续进行握手检测 */
-    info->handshake_timeout = 1;
+    info.handshake_timeout = 1;
+    boot_info_store_put(&info);
+    (void)boot_info_store_flush();
 
     vTaskDelay(pdMS_TO_TICKS(20));
     /* soft reset */
@@ -1246,11 +1255,12 @@ static void conn_timer_callback(TimerHandle_t xTimer)
 
 void boot_handshake_detect_init(void)
 {
-    struct boot_info *info = (struct boot_info *)&IP_AON_CTRL->REG_AON_DIG_RSVD4.all;
+    struct boot_info info;
+    boot_info_store_get(&info);
 
-    boot_handshake_timeout_backup = info->handshake_timeout;
+    boot_handshake_timeout_backup = info.handshake_timeout;
 
-    if (info->recover_reason == RECOVER_REASON_AP_WDT_TIMEOUT || info->handshake_timeout == 1) {
+    if (info.recover_reason == RECOVER_REASON_AP_WDT_TIMEOUT || info.handshake_timeout == 1) {
         printf("boot enter by ap wdt timeout or handshake timeout, wait for 3 seconds\n");
         /* 需要进行握手检测, 握手成功后, 才可通过ADB push/pull disk */
         boot_need_handshake = 1;

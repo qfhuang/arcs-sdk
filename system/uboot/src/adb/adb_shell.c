@@ -7,8 +7,11 @@
 
 #include "shell.h"
 #include "FreeRTOS.h"
+#include "task.h"
 #include "semphr.h"
 #include "queue.h"
+#include "stream_buffer.h"
+#include "event_groups.h"
 
 #include <stdio.h>
 #include <string.h>

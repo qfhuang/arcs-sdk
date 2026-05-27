@@ -12,6 +12,10 @@
 #define LOG_TAG "lisa_qspilcd"
 #include "lisa_log.h"
 
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#endif
+
 typedef struct {
     void *hal_handler;
     lisa_qspilcd_config_t config;
@@ -19,6 +23,7 @@ typedef struct {
     uint32_t cs_pin;
     lisa_mutex_t *lock;
     lisa_semaphore_t *dma_sem;
+    volatile bool xfer_in_flight;       /* PM busy 标记：QSPI_LCD_Send / DMAEnable 入口置 1；DMA 回调清 0 */
 } lisa_qspilcd_priv_t;
 
 #define QSPILCD_LOCK(priv)                                                                                             \
@@ -61,6 +66,7 @@ static void qspilcd_dma_callback(uint32_t event, void *workspace)
     }
 
     if (event & CSK_GPDMA_EVENT_TRANSFER_DONE) {
+        priv->xfer_in_flight = false;
         lisa_semaphore_give(priv->dma_sem);
     }
 }
@@ -100,12 +106,16 @@ static int arcs_qspilcd_transfer(lisa_device_t *dev, const lisa_qspilcd_xfer_t *
             LISA_LOGE(LOG_TAG, "QSPI_LCD_Control failed (%d)", ret);
             goto err;
         }
+        priv->xfer_in_flight = true;
         ret = QSPI_LCD_Send(priv->hal_handler, xfer->buf, xfer->size_bytes);
         if (ret != CSK_DRIVER_OK) {
+            priv->xfer_in_flight = false;
             LISA_LOGE(LOG_TAG, "QSPI_LCD_Send failed (%d)", ret);
             goto err;
         }
         QSPI_LCD_Wait_Done(priv->hal_handler);
+        /* PIO 路径无 DMA 回调，传输完毕直接清零 */
+        priv->xfer_in_flight = false;
     } else {
         ret = QSPI_LCD_SetDMASize(priv->hal_handler, xfer->size_bytes);
         if (ret != CSK_DRIVER_OK) {
@@ -113,8 +123,10 @@ static int arcs_qspilcd_transfer(lisa_device_t *dev, const lisa_qspilcd_xfer_t *
             goto err;
         }
 
+        priv->xfer_in_flight = true;
         ret = QSPI_LCD_DMAEnable(priv->hal_handler);
         if (ret != CSK_DRIVER_OK) {
+            priv->xfer_in_flight = false;
             LISA_LOGE(LOG_TAG, "QSPI_LCD_DMAEnable failed (%d)", ret);
             goto err;
         }
@@ -122,6 +134,7 @@ static int arcs_qspilcd_transfer(lisa_device_t *dev, const lisa_qspilcd_xfer_t *
         ret = GPDMA_Start_Normal(CONFIG_LISA_QSPILCD_GPDMA_CH, (void *)xfer->buf,
                                                 (void *)QSPI_LCD_Buf(), xfer->size_bytes/2);
         if (ret != CSK_DRIVER_OK) {
+            priv->xfer_in_flight = false;
             LISA_LOGE(LOG_TAG, "GPDMA_Start_Normal failed (%d)", ret);
             goto err;
         }
@@ -282,34 +295,50 @@ static const lisa_qspilcd_api_t arcs_qspilcd_api = {
 
 static lisa_qspilcd_priv_t qspilcd_priv;
 
-static int arcs_qspilcd_init(void)
+/**
+ * @brief 创建 QSPI LCD 设备 OS 资源（仅启动期调用一次）
+ *
+ * 仅创建跨 suspend/resume 必须保留的 mutex 与 dma_sem。resume_restore 不会
+ * 调用本函数，避免对已存在 OS 句柄的二次创建/泄漏。
+ */
+static int arcs_qspilcd_init_resources(lisa_qspilcd_priv_t *priv)
 {
-    uint32_t ret = 0;
-
-    memset(&qspilcd_priv, 0, sizeof(qspilcd_priv));
-
-    qspilcd_priv.lock = lisa_mutex_create();
-    if (!qspilcd_priv.lock) {
+    priv->lock = lisa_mutex_create();
+    if (!priv->lock) {
         LISA_LOGE(LOG_TAG, "Failed to create mutex");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    qspilcd_priv.dma_sem = lisa_semaphore_create(1);
-    if (!qspilcd_priv.dma_sem) {
+    priv->dma_sem = lisa_semaphore_create(1);
+    if (!priv->dma_sem) {
         LISA_LOGE(LOG_TAG, "Failed to create DMA semaphore");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    if (qspilcd_priv.cs_gpio && lisa_device_ready(qspilcd_priv.cs_gpio)) {
-        // Configure CS GPIO
-        ret = lisa_gpio_configure(
-            qspilcd_priv.cs_gpio, qspilcd_priv.cs_pin, LISA_GPIO_CONFIG_OUTPUT_HIGH);
+    return LISA_DEVICE_OK;
+}
+
+/**
+ * @brief 幂等的 QSPI LCD HAL 硬件初始化
+ *
+ * 启动期 _init 与唤醒后 resume_restore 共用。不分配 mutex / 堆内存。
+ * GPDMA 在 dvp / rgb 等驱动间共享，依赖 HAL `GPDMA_Initialize` /
+ * `GPDMA_Uninitialize` 自身的幂等性；refcount 留作 follow-up。
+ */
+static int arcs_qspilcd_init_hw(lisa_qspilcd_priv_t *priv)
+{
+    uint32_t ret;
+
+    priv->xfer_in_flight = false;
+
+    if (priv->cs_gpio && lisa_device_ready(priv->cs_gpio)) {
+        ret = lisa_gpio_configure(priv->cs_gpio, priv->cs_pin, LISA_GPIO_CONFIG_OUTPUT_HIGH);
         if (ret != LISA_DEVICE_OK) {
             LISA_LOGE(LOG_TAG, "Failed to configure CS GPIO: %d", ret);
             return LISA_DEVICE_ERR_INIT_FAIL;
         }
     }
-    qspilcd_priv.hal_handler = QSPI_LCD();
+    priv->hal_handler = QSPI_LCD();
 
     csk_gpdma_init_t gpdma_cfg = {
         .dma_ch       = CONFIG_LISA_QSPILCD_GPDMA_CH,
@@ -330,25 +359,25 @@ static int arcs_qspilcd_init(void)
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    ret = GPDMA_Config(&gpdma_cfg, qspilcd_dma_callback, &qspilcd_priv);
+    ret = GPDMA_Config(&gpdma_cfg, qspilcd_dma_callback, priv);
     if (ret != CSK_DRIVER_OK) {
         LISA_LOGE(LOG_TAG, "Failed to config GPDMA: %d", ret);
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    ret = QSPI_LCD_Initialize(QSPI_LCD(), NULL, NULL);
+    ret = QSPI_LCD_Initialize(priv->hal_handler, NULL, NULL);
     if (ret != LISA_DEVICE_OK) {
         LISA_LOGE(LOG_TAG, "Failed to initialize QSPI LCD: %d", ret);
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    ret = QSPI_LCD_PowerControl(QSPI_LCD(), CSK_POWER_FULL);
+    ret = QSPI_LCD_PowerControl(priv->hal_handler, CSK_POWER_FULL);
     if (ret != LISA_DEVICE_OK) {
         LISA_LOGE(LOG_TAG, "Failed to set QSPI LCD power state: %d", ret);
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    ret = QSPI_LCD_SetLcdMode(QSPI_LCD(), CSK_QSPI_LCD_MODE_NORMAL);
+    ret = QSPI_LCD_SetLcdMode(priv->hal_handler, CSK_QSPI_LCD_MODE_NORMAL);
     if (ret != LISA_DEVICE_OK) {
         LISA_LOGE(LOG_TAG, "Failed to set QSPI LCD mode: %d", ret);
         return LISA_DEVICE_ERR_INIT_FAIL;
@@ -358,4 +387,89 @@ static int arcs_qspilcd_init(void)
     return LISA_DEVICE_OK;
 }
 
-LISA_DEVICE_REGISTER(qspilcd0, &arcs_qspilcd_api, &qspilcd_priv, NULL, arcs_qspilcd_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+static int arcs_qspilcd_init(void)
+{
+    memset(&qspilcd_priv, 0, sizeof(qspilcd_priv));
+
+    int ret = arcs_qspilcd_init_resources(&qspilcd_priv);
+    if (ret) {
+        return ret;
+    }
+    return arcs_qspilcd_init_hw(&qspilcd_priv);
+}
+
+#if CONFIG_LISA_PM
+/* ===== System PM 三回调 =====
+ *
+ * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.11）：
+ * - check_idle 只读 priv->xfer_in_flight；不取 mutex、不访问 HAL，避免 PM
+ *   临界区阻塞。dma_sem 状态无法从 PM 临界区安全读取，故单独引入 volatile
+ *   bool xfer_in_flight 作 busy 标记。
+ * - prepare_suspend 调 QSPI_LCD_PowerControl(OFF) + QSPI_LCD_Uninitialize，
+ *   并清 config / hal_handler / xfer_in_flight；lock / dma_sem 跨睡眠保留。
+ *   GPDMA 在 dvp / rgb 等驱动间共享，未做 refcount，依赖 HAL 幂等性。
+ * - resume_restore 复用 arcs_qspilcd_init_hw，把 priv 拉回未配置形态；
+ *   业务侧 transfer 调用前需重新发起所需配置。
+ *
+ * Red-line check（spec §5）：
+ *   1) _init_hw 不调 lisa_mutex_create / lisa_semaphore_create / 堆分配     ✓
+ *   2) prepare_suspend 不释放 priv->lock / priv->dma_sem                   ✓
+ *   3) prepare_suspend 不调任何 free（应用 DMA 缓冲由 busy 阻塞睡眠保护）   ✓
+ *   4) prepare_suspend 仅清业务字段（config / hal_handler / xfer_in_flight）✓
+ *   5) resume_restore 不重建 OS 资源                                       ✓
+ *   6) check_idle 只读 priv，无 lock / HAL / log                           ✓
+ *   7) _init_hw 幂等：suspend 已先 QSPI_LCD_Uninitialize；GPDMA HAL 幂等   ✓
+ */
+static int32_t arcs_qspilcd_pm_check_idle(void *ctx)
+{
+    lisa_qspilcd_priv_t *priv = (lisa_qspilcd_priv_t *)ctx;
+    if (priv == NULL) {
+        return 1; /* 上下文异常时允许睡眠，不阻塞整机 */
+    }
+    return priv->xfer_in_flight ? 0 : 1;
+}
+
+static int32_t arcs_qspilcd_pm_prepare_suspend(void *ctx)
+{
+    lisa_qspilcd_priv_t *priv = (lisa_qspilcd_priv_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+
+    if (priv->hal_handler) {
+        QSPI_LCD_PowerControl(priv->hal_handler, CSK_POWER_OFF);
+        QSPI_LCD_Uninitialize(priv->hal_handler);
+    }
+
+    priv->hal_handler    = NULL;
+    priv->xfer_in_flight = false;
+    memset(&priv->config, 0, sizeof(priv->config));
+
+    return 0;
+}
+
+static int32_t arcs_qspilcd_pm_resume_restore(void *ctx)
+{
+    lisa_qspilcd_priv_t *priv = (lisa_qspilcd_priv_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+    return arcs_qspilcd_init_hw(priv);
+}
+
+static const lisa_pm_system_ops_t arcs_qspilcd_pm_ops = {
+    .check_idle      = arcs_qspilcd_pm_check_idle,
+    .prepare_suspend = arcs_qspilcd_pm_prepare_suspend,
+    .resume_restore  = arcs_qspilcd_pm_resume_restore,
+};
+#endif /* CONFIG_LISA_PM */
+
+#if CONFIG_LISA_PM
+#define ARCS_QSPILCD0_PM_OPS_PTR (&arcs_qspilcd_pm_ops)
+#else
+#define ARCS_QSPILCD0_PM_OPS_PTR NULL
+#endif
+
+LISA_DEVICE_REGISTER_PM(qspilcd0, &arcs_qspilcd_api, &qspilcd_priv, NULL, arcs_qspilcd_init,
+                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                        ARCS_QSPILCD0_PM_OPS_PTR, NULL);

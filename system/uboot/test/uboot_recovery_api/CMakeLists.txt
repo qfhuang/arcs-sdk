@@ -23,6 +23,8 @@ set(PRJ_ROOT ../..)
 
 add_executable(tests
     ${PRJ_ROOT}/api/uboot_recovery_api.c
+    ${PRJ_ROOT}/src/boot_config.c
+    ${PRJ_ROOT}/src/boot_info_store_aon.c
     test_uboot_recovery_api.c
 )
 
@@ -37,6 +39,7 @@ target_compile_definitions(tests PRIVATE
     CONFIG_APPLICATION_ADDRESS=0
     CONFIG_APPLICATION_DYNAMIC_ADDRESS=0
     UBOOT_RECOVERY_API_HOST_TEST=1
+    BOOT_INFO_STORE_HOST_TEST=1
 )
 
 target_link_libraries(tests PRIVATE ${UNITY_LIB})

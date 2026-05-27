@@ -25,9 +25,12 @@ config LISA_SDMMC_INIT_PRIORITY
 
 config LISA_SDMMC_SCAN_TIMEOUT_MS
 	int "Card scan timeout (ms)"
+	default 1000 if BOOT_ADB
 	default 3000
 	help
 			Timeout in milliseconds for SD card scan operation.
+			Boot ADB recovery uses a shorter default so no-card boards
+			fail SDMMC/FS preparation quickly and keep ADB available.
 			Increase this value if card detection is unreliable.
 
 config LISA_SDMMC_ACCESS_BUFFER_ALIGN_SIZE

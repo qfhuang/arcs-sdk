@@ -1616,7 +1616,7 @@ lisa_modem_t *lisa_modem_create_with_transport_and_driver(at_transport_t *transp
 
     client = at_client_create(&(at_client_config_t){
         .rx_buf_initial_size = 512U,
-        .resp_buf_size = 2560U,
+        .resp_buf_size = 4096U,
         .task_priority = 9U,
         .task_stack_size = 2048U,
     });
