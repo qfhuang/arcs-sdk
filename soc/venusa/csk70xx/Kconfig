@@ -1,0 +1,18 @@
+# Copyright (c) 2025, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+config SOC_SERIES_CSK70XX
+	bool
+	select SOC_VENUSA
+
+config SOC_CSK7002G6U
+	bool "CSK7002G6U"
+	select SOC_SERIES_CSK70XX
+	help
+		Dual Core RISC-V 300MHz, 4M PSRAM, no NPU
+
+if SOC_SERIES_CSK70XX
+
+rsource "csk7002g6u/Kconfig.defconfig"
+
+endif # SOC_SERIES_CSK70XX

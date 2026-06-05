@@ -27,7 +27,11 @@
 #define MIN(a, b)         (((a) < (b)) ? (a) : (b))
 #endif
 
+#ifdef CONFIG_LISA_BLUETOOTH_HFP_MSBC_SUPPORT
 #define BT_STACK_HFP_MSBC_SUPPORT        (1)
+#else
+#define BT_STACK_HFP_MSBC_SUPPORT        (0)
+#endif
 #define BT_USE_ASIC_CVSD                 (1)
 
 #ifdef CONFIG_LISA_BLUETOOTH_DEVICE_NAME
@@ -104,7 +108,15 @@
 
 #define BT_NOTIFY_PENDING_MAX                (3)
 
-#define BT_STACK_NVDS_SUPPORT                (CFG_NVS)
+#ifndef CONFIG_LISA_BLUETOOTH_STORAGE_NVS
+#define CONFIG_LISA_BLUETOOTH_STORAGE_NVS    0
+#endif
+
+#ifndef CONFIG_LISA_BLUETOOTH_STORAGE_KV
+#define CONFIG_LISA_BLUETOOTH_STORAGE_KV     0
+#endif
+
+#define BT_STACK_NVDS_SUPPORT                (CONFIG_LISA_BLUETOOTH_STORAGE_NVS || CONFIG_LISA_BLUETOOTH_STORAGE_KV)
 
 
 #define BT_STACK_BLE_HOGPD_HID_MAX_COUNT     (20)

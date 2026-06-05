@@ -28,7 +28,6 @@
 
 #include <elog.h>
 #include <stdio.h>
-#include "arcs_ap.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "semphr.h"
@@ -39,6 +38,7 @@
 TaskHandle_t elog_task_handle = NULL;
 SemaphoreHandle_t elog_async_semphr = NULL;
 SemaphoreHandle_t lock = NULL;
+int soc_cpu_id_get(void);
 
 #if CONFIG_EASYLOGGER_LOG_MODE_ASYNC
 #include "esp_heap_caps.h"
@@ -217,9 +217,15 @@ const char *elog_port_get_time(void)
 
 const char *elog_port_get_p_info(void)
 {
-    static char pid_str[4] = {0};
-    snprintf(pid_str, 4, "%ld", (unsigned long)(__RV_CSR_READ(CSR_MHARTID) & 0xff));
-    return pid_str;
+    static char cpu_id_str[12];
+    int cpu_id = soc_cpu_id_get();
+
+    if (cpu_id < 0) {
+        return "na";
+    }
+
+    snprintf(cpu_id_str, sizeof(cpu_id_str), "%d", cpu_id);
+    return cpu_id_str;
 }
 
 const char *elog_port_get_t_info(void)
@@ -238,6 +244,10 @@ const char *elog_port_get_t_info(void)
 void elog_async_output_notice(void)
 {
 #if CONFIG_EASYLOGGER_LOG_MODE_ASYNC
+    if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) {
+        return;
+    }
+
     if (xPortIsInsideInterrupt()) {
         BaseType_t xHigherPriorityTaskWoken = pdFALSE;
         xSemaphoreGiveFromISR(elog_async_semphr, &xHigherPriorityTaskWoken);

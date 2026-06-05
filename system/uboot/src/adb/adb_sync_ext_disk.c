@@ -14,6 +14,11 @@
 #include "lisa_sdmmc.h"
 #endif
 
+#if defined(CONFIG_MODULE_FREERTOS)
+#include "FreeRTOS.h"
+#include "task.h"
+#endif
+
 #define BOOT_FLASH_BASE_ADDR          0x30000000ULL
 #define BOOT_ADB_RAW_FLASH_ERASE_SIZE (64U * 1024U)
 #define BOOT_ADB_RAW_FLASH_STAGE_SIZE (64U * 1024U)

@@ -23,9 +23,22 @@ string(REPLACE "\\" "/" ARCS_SDK_CMAKE_PATH "${ARCS_SDK_CMAKE_PATH}")
 
 set(ENV{ARCS_BASE} "${ARCS_SDK_BASE}")
 
-set(LISTENAI_TOOLS_MKHDR "${LISTENAI_TOOLS_PATH}/mkhdr/mkhdr")
-set(LISTENAI_TOOLS_KCONFIG "${LISTENAI_TOOLS_PATH}/kconfig/kconfig")
-set(LISTENAI_TOOLS_MENUCONFIG "${LISTENAI_TOOLS_PATH}/menuconfig/menuconfig")
+if(CMAKE_HOST_WIN32)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(LISTENAI_TOOLS_MKHDR "${ARCS_SDK_BASE}/tools/mkhdr/mkhdr.py")
+    set(LISTENAI_TOOLS_MKHDR_COMMAND "${Python3_EXECUTABLE}" "${LISTENAI_TOOLS_MKHDR}")
+    set(LISTENAI_TOOLS_KCONFIG "${LISTENAI_TOOLS_PATH}/kconfig/kconfig.py")
+    set(LISTENAI_TOOLS_KCONFIG_COMMAND "${Python3_EXECUTABLE}" "${LISTENAI_TOOLS_KCONFIG}")
+    set(LISTENAI_TOOLS_MENUCONFIG "${LISTENAI_TOOLS_PATH}/menuconfig/menuconfig.py")
+    set(LISTENAI_TOOLS_MENUCONFIG_COMMAND "${Python3_EXECUTABLE}" "${LISTENAI_TOOLS_MENUCONFIG}")
+else()
+    set(LISTENAI_TOOLS_MKHDR "${ARCS_SDK_BASE}/tools/mkhdr/mkhdr.sh")
+    set(LISTENAI_TOOLS_MKHDR_COMMAND "${LISTENAI_TOOLS_MKHDR}")
+    set(LISTENAI_TOOLS_KCONFIG "${LISTENAI_TOOLS_PATH}/kconfig/kconfig")
+    set(LISTENAI_TOOLS_KCONFIG_COMMAND "${LISTENAI_TOOLS_KCONFIG}")
+    set(LISTENAI_TOOLS_MENUCONFIG "${LISTENAI_TOOLS_PATH}/menuconfig/menuconfig")
+    set(LISTENAI_TOOLS_MENUCONFIG_COMMAND "${LISTENAI_TOOLS_MENUCONFIG}")
+endif()
 
 option(LISTENAI_ADD_BIN_HEADR "kconfig no generate header of bin " ON)
 
@@ -81,7 +94,7 @@ include(${LISTENAI_CMAKE_PATH}/extensions.cmake)
 
 if(CONFIG_BOOT_APP_CORE_AUTO)
     execute_process(
-        COMMAND ${LISTENAI_TOOLS_MKHDR} -h
+        COMMAND ${LISTENAI_TOOLS_MKHDR_COMMAND} -h
         OUTPUT_VARIABLE _mkhdr_help
         ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE
     )
@@ -98,8 +111,12 @@ if (NOT DEFINED CHIP)
     set(CHIP arcs)
 endif()
 
+if (NOT DEFINED ARCH)
+    set(ARCH riscv)
+endif()
+
 include(${LISTENAI_CMAKE_PATH}/${CHIP}-chip.cmake)
-include(${LISTENAI_CMAKE_PATH}/${CHIP}-toolchain.cmake)
+include(${LISTENAI_CMAKE_PATH}/${ARCH}-toolchain.cmake)
 include(${LISTENAI_CMAKE_PATH}/common_compile_options.cmake)
 include(${LISTENAI_CMAKE_PATH}/common_link_options.cmake)
 

@@ -1,0 +1,3 @@
+tests:
+  samples.hal.wifi_pm:
+    build_only: true

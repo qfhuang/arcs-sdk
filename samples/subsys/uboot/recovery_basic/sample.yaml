@@ -3,6 +3,9 @@ tests:
     build_extra_args: "-c prj_boot_a.conf"
     programmer: arcs
     runner: uart
+    erases:
+      - address: "0x40000"
+        size: "0x1000"
     images:
       - file: "boot.bin"
         address: "0x0"
@@ -14,6 +17,9 @@ tests:
     build_extra_args: "-c prj_boot_b.conf"
     programmer: arcs
     runner: uart
+    erases:
+      - address: "0x40000"
+        size: "0x1000"
     images:
       - file: "boot.bin"
         address: "0x0"
@@ -25,6 +31,9 @@ tests:
     build_extra_args: "-c prj_tinyusb.conf"
     programmer: arcs
     runner: uart
+    erases:
+      - address: "0x40000"
+        size: "0x1000"
     images:
       - file: "boot.bin"
         address: "0x0"
@@ -36,6 +45,23 @@ tests:
     build_extra_args: "-c prj_auto_core.conf"
     programmer: arcs
     runner: uart
+    erases:
+      - address: "0x40000"
+        size: "0x1000"
+    images:
+      - file: "boot.bin"
+        address: "0x0"
+    log_analyzer:
+      type: "regex"
+      pattern: "boot adb: start reason="
+
+  samples.subsys.uboot.recovery_basic.fast:
+    build_extra_args: "-c prj_fast.conf"
+    programmer: arcs
+    runner: uart
+    erases:
+      - address: "0x40000"
+        size: "0x1000"
     images:
       - file: "boot.bin"
         address: "0x0"

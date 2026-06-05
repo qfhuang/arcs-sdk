@@ -315,7 +315,7 @@ static void adb_recv_handle(uint8_t *buf, uint32_t len)
 {
 	struct adb_recv_msg msg;
 
-	if (adb_rx_queue == NULL) {
+	if (adb_rx_queue == NULL || len == 0) {
 		return;
 	}
 

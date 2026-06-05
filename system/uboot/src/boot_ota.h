@@ -58,20 +58,40 @@ typedef union {
 } tar_blk_t;
 
 /*
+ * OTA 写入目标类型
+ *
+ * 默认 NOR=0 保证旧 manifest（无 type 字段或 type="nor"）零变化兼容。
+ */
+typedef enum {
+    OTA_TARGET_NOR   = 0,   /* NOR Flash：part_base 是物理地址 (>= CONFIG_MEM_FLASH_BASE) */
+    OTA_TARGET_SDRAW = 1,   /* SD 卡裸扇区：part_base 是字节偏移，须 sector 对齐 */
+} ota_target_kind_t;
+
+/*
  * OTA文件映射信息
  */
 typedef struct {
-    char        path_match[160]; /* 包内文件路径 */
-    uint32_t    part_base;      /* 目标分区基址 */
-    uint32_t    part_size;      /* 目标分区大小 */
-    uint32_t    file_size;      /* 实际文件大小 (输出) */
-    uint8_t     expected_md5[16]; /* manifest 中声明的 MD5 */
-    bool        matched;        /* 包内是否找到该文件 */
-    bool        verified;       /* 是否已经完成并通过 MD5 校验 */
-    bool        written;        /* 是否已经完整写入 */
+    char              path_match[160]; /* 包内文件路径 */
+    ota_target_kind_t target_kind;     /* 写入目标类型 */
+    uint32_t          part_base;       /* NOR: flash 物理地址；SDRAW: 字节偏移 */
+    uint32_t          part_size;       /* 目标区域大小 */
+    uint32_t          file_size;       /* 实际文件大小 (输出) */
+    uint8_t           expected_md5[16];    /* manifest "md5" 字段；仅在 has_md5 为真时有效 */
+    uint8_t           expected_sha256[32]; /* manifest "sha256" 字段；仅在 has_sha256 为真时有效 */
+    bool              has_md5;         /* manifest 是否声明了 MD5 */
+    bool              has_sha256;      /* manifest 是否声明了 SHA-256 (优先选 SHA-256 路径) */
+    bool              matched;         /* 包内是否找到该文件 */
+    bool              verified;        /* 是否已经完成并通过 hash 校验 */
+    bool              written;         /* 是否已经完整写入 */
 } ota_file_t;
 
-#define MAX_OTA_FILES   8
+/*
+ * 单个 ota.txz manifest 内最多能携带的 image 条目数 (nor + sdraw 合并计数)。
+ * ota_param_t.files[MAX_OTA_FILES] 是栈分配，每条 ~200 字节；32 条约 +6.4 KB
+ * 栈占用，分别由 boot_ota_tar_update_from_source / boot_ota_txz_update_from_source
+ * 单独承担，不互相叠加。
+ */
+#define MAX_OTA_FILES   32
 
 /*
  * OTA升级参数

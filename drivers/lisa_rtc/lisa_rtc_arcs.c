@@ -20,6 +20,10 @@
 #include <lisa_mutex.h>
 #include <stdbool.h>
 
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#endif
+
 #define LOG_TAG "lisa_rtc_arcs"
 #include <lisa_log.h>
 
@@ -464,50 +468,117 @@ static const lisa_rtc_api_t arcs_rtc_api = {
 
 /* ===== 设备初始化函数 ===== */
 
-static int arcs_rtc0_init(void)
+/**
+ * @brief OS 资源初始化（mutex），仅 _init 阶段调用一次，跨 suspend/resume 保留
+ */
+static int arcs_rtc_init_resources(lisa_rtc_priv_t *priv)
 {
-    /* 清空私有数据 */
-    memset(&rtc0_priv, 0, sizeof(lisa_rtc_priv_t));
+    priv->mutex = lisa_mutex_create();
+    if (!priv->mutex) {
+        LISA_LOGE(LOG_TAG, "Failed to create mutex");
+        return LISA_DEVICE_ERR_INIT_FAIL;
+    }
+    return LISA_DEVICE_OK;
+}
 
-    /* 获取 HAL CALENDAR 句柄 */
-    rtc0_priv.hal_handler = CALENDAR();
-    if (!rtc0_priv.hal_handler) {
+/**
+ * @brief 幂等的 CALENDAR HAL 硬件初始化
+ *
+ * RTC 位于 always-on 域，硬件 retention，跨 sleep 不掉电；本函数仍按 Setup S.2
+ * 拆分，与其他驱动保持一致的形态。仅做 HAL 初始化与电源开启，不分配 OS 资源。
+ */
+static int arcs_rtc_init_hw(lisa_rtc_priv_t *priv)
+{
+    priv->hal_handler = CALENDAR();
+    if (!priv->hal_handler) {
         LISA_LOGE(LOG_TAG, "Failed to get CALENDAR handler");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    /* 创建互斥锁 */
-    rtc0_priv.mutex = lisa_mutex_create();
-    if (!rtc0_priv.mutex) {
-        LISA_LOGE(LOG_TAG, "Failed to create mutex");
-        return LISA_DEVICE_ERR_INIT_FAIL;
-    }
-
-    /* 初始化 HAL CALENDAR */
-    if (CALENDAR_Initialize(rtc0_priv.hal_handler, rtc_hal_callback, &rtc0_priv) != 0) {
+    if (CALENDAR_Initialize(priv->hal_handler, rtc_hal_callback, priv) != 0) {
         LISA_LOGE(LOG_TAG, "Failed to initialize CALENDAR");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    /* 使能 CALENDAR 电源 */
-    if (CALENDAR_PowerControl(rtc0_priv.hal_handler, CSK_POWER_FULL) != 0) {
+    if (CALENDAR_PowerControl(priv->hal_handler, CSK_POWER_FULL) != 0) {
         LISA_LOGE(LOG_TAG, "Failed to power on CALENDAR");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
     /* 启用校准功能（可选） */
-    CALENDAR_Control(rtc0_priv.hal_handler, CSK_CALENDAR_CTRL_CALIBRATION_EN, 1);
+    CALENDAR_Control(priv->hal_handler, CSK_CALENDAR_CTRL_CALIBRATION_EN, 1);
+
+    return LISA_DEVICE_OK;
+}
+
+static int arcs_rtc0_init(void)
+{
+    /* 清空私有数据 */
+    memset(&rtc0_priv, 0, sizeof(lisa_rtc_priv_t));
+
+    int ret = arcs_rtc_init_resources(&rtc0_priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    ret = arcs_rtc_init_hw(&rtc0_priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
 
     LISA_LOGI(LOG_TAG, "RTC0 initialized successfully");
 
     return LISA_DEVICE_OK;
 }
 
+#if CONFIG_LISA_PM
+/* ===== System PM 三回调 =====
+ *
+ * RTC（CALENDAR）位于 always-on 域，硬件 retention，跨 sleep 不掉电；因此：
+ * - check_idle 恒返 1（始终允许睡眠）。RTC 常作为时间源 / 闹钟唤醒源，禁睡眠
+ *   会破坏其设计语义。
+ * - prepare_suspend / resume_restore 最小占位（空实现），无需触碰 HAL。
+ *
+ * Red-line check（spec §5）：所有项天然满足，因为本驱动 PM 路径无副作用。
+ */
+static int32_t arcs_rtc_pm_check_idle(void *ctx)
+{
+    (void)ctx;
+    return 1;
+}
+
+static int32_t arcs_rtc_pm_prepare_suspend(void *ctx)
+{
+    (void)ctx;
+    return 0;
+}
+
+static int32_t arcs_rtc_pm_resume_restore(void *ctx)
+{
+    (void)ctx;
+    return 0;
+}
+
+static const lisa_pm_system_ops_t arcs_rtc_pm_ops = {
+    .check_idle      = arcs_rtc_pm_check_idle,
+    .prepare_suspend = arcs_rtc_pm_prepare_suspend,
+    .resume_restore  = arcs_rtc_pm_resume_restore,
+};
+#endif /* CONFIG_LISA_PM */
+
+#if CONFIG_LISA_PM
+#define ARCS_RTC0_PM_OPS_PTR (&arcs_rtc_pm_ops)
+#else
+#define ARCS_RTC0_PM_OPS_PTR NULL
+#endif
+
 /* ===== 设备注册 ===== */
-LISA_DEVICE_REGISTER(rtc0,                        /* 设备名称 */
-                     &arcs_rtc_api,               /* API指针 */
-                     &rtc0_priv,                  /* 私有数据指针 */
-                     NULL,                        /* 用户数据 */
-                     arcs_rtc0_init,              /* 初始化函数 */
-                     LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                     LISA_DEVICE_PRIORITY_NORMAL); /* 优先级 */
+LISA_DEVICE_REGISTER_PM(rtc0,                        /* 设备名称 */
+                        &arcs_rtc_api,               /* API指针 */
+                        &rtc0_priv,                  /* 私有数据指针 */
+                        NULL,                        /* 用户数据 */
+                        arcs_rtc0_init,              /* 初始化函数 */
+                        LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
+                        LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
+                        ARCS_RTC0_PM_OPS_PTR,        /* system PM ops */
+                        NULL);                       /* wakeup ops */

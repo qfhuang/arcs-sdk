@@ -31,6 +31,7 @@
 #include "sim_socket.h"
 #include "wlif.h"
 #include "ipc.h"
+#include "ipc_slave_wifi.h"
 #include "ipc_utils.h"
 #include "log_print.h"
 
@@ -721,7 +722,7 @@ err_t net_eth_receive(struct pbuf *pbuf, struct netif *netif)
 int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len, net_buf_free_fn free_fn)
 {
     struct ipc_rxbuf_hdr *hdr;
-    struct ipc_rxdesc entry;
+    struct ipc_wifi_rxdesc entry;
     int ret = 0;
 
     buf->custom_free_function = (pbuf_free_custom_fn)free_fn;
@@ -741,7 +742,7 @@ int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len, 
     hdr->fvif_idx = net_if_to_idx(net_if);
     ASSERT_ERR(hdr->fvif_idx >= 0);
     entry.data = (void*)buf;
-    if ((ret = ipc_slave_wifi_rxdesc_push((void*)(&entry), sizeof(struct ipc_rxdesc))))
+    if ((ret = ipc_slave_wifi_rxdesc_push((void*)(&entry), sizeof(struct ipc_wifi_rxdesc))))
         free_fn(buf);
 
     return ret;
@@ -782,7 +783,7 @@ int net_compat_check(size_t netif_size)
     return (netif_size != sizeof(net_if_t));
 }
 
-int32_t net_ipc_rx_cfm(void *ecb, void *param)
+int32_t net_ipc_rx_cfm(void *ccb, void *param)
 {
 #ifdef IPC_SLAVE_DATA_CHAN_IN_USER_MODE
     if (net_if_fun.rx_push_from_ipc)
@@ -791,12 +792,12 @@ int32_t net_ipc_rx_cfm(void *ecb, void *param)
     struct ipc_msg_desc *desc = param;
 
     if (net_if_fun.rx_push_from_ipc)
-        net_if_fun.rx_push_from_ipc(((struct ipc_rxcfm*)desc->data)->data);
+        net_if_fun.rx_push_from_ipc(((struct ipc_wifi_rxcfm*)desc->data)->data);
 #endif
     return IPC_MSG_RELEASE;
 }
 
-int32_t net_ipc_send(void *ecb, void *param)
+int32_t net_ipc_send(void *ccb, void *param)
 {
 #ifdef IPC_SLAVE_DATA_CHAN_IN_USER_MODE
     if (net_if_fun.tx_start_from_ipc)
@@ -805,18 +806,18 @@ int32_t net_ipc_send(void *ecb, void *param)
     struct ipc_msg_desc *desc = param;
 
     if (net_if_fun.tx_start_from_ipc)
-        net_if_fun.tx_start_from_ipc(((struct ipc_txdesc*)desc->data)->data);
+        net_if_fun.tx_start_from_ipc(((struct ipc_wifi_txdesc*)desc->data)->data);
 #endif
     return IPC_MSG_RELEASE;
 }
 
 void net_tx_cfm(uint32_t frame_id, bool acknowledged, void *arg)
 {
-    struct ipc_txcfm entry;
+    struct ipc_wifi_txcfm entry;
 
     entry.data   = (void*)frame_id;
     entry.status = (uint32_t)acknowledged;
-    ipc_slave_wifi_txcfm_push((void*)&entry, sizeof(struct ipc_txcfm));
+    ipc_slave_wifi_txcfm_push((void*)&entry, sizeof(struct ipc_wifi_txcfm));
 }
 
 net_if_t *netif_alloc(void)
@@ -866,7 +867,7 @@ void net_wifi_init_done(void)
         ASSERT_ERR(ret == 0);
     }
 #endif
-    ipc_send_notify(IPC_EVT_LINKUP);
+    ipc_send_signal(IPC_SIG_LINKUP);
 }
 
 char* net_get_monitor_name(void)

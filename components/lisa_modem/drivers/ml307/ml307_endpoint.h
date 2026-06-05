@@ -26,6 +26,29 @@ extern "C" {
 #define ML307_CONNECT_TIMEOUT_MS       10000
 #define ML307_SEND_TIMEOUT_MS          5000
 #define ML307_UDP_MAX_PACKET_SIZE      730
+#define ML307_DATA_FORMAT_TEXT         0
+#define ML307_DATA_FORMAT_HEX          1
+
+#ifndef ML307_SEND_DATA_FORMAT
+#define ML307_SEND_DATA_FORMAT         ML307_DATA_FORMAT_TEXT
+#endif
+
+#ifndef ML307_RECV_DATA_FORMAT
+#define ML307_RECV_DATA_FORMAT         ML307_DATA_FORMAT_TEXT
+#endif
+
+#if (ML307_SEND_DATA_FORMAT != ML307_DATA_FORMAT_TEXT) && \
+    (ML307_SEND_DATA_FORMAT != ML307_DATA_FORMAT_HEX)
+#error "Unsupported ML307_SEND_DATA_FORMAT"
+#endif
+
+#if (ML307_RECV_DATA_FORMAT != ML307_DATA_FORMAT_TEXT) && \
+    (ML307_RECV_DATA_FORMAT != ML307_DATA_FORMAT_HEX)
+#error "Unsupported ML307_RECV_DATA_FORMAT"
+#endif
+
+#define ML307_STRINGIFY_VALUE(x)       #x
+#define ML307_STRINGIFY(x)             ML307_STRINGIFY_VALUE(x)
 /*
  * One TCP cached-mode MIPRD can fetch up to 4096 bytes. Keep enough local RX
  * space for a small dispatcher burst so high-backlog sockets do not stall
@@ -72,6 +95,7 @@ typedef struct ml307_endpoint {
     EventGroupHandle_t event_group;
     EventGroupHandle_t recv_event;
     SemaphoreHandle_t data_sem;
+    SemaphoreHandle_t prefetch_mutex;
 
     struct ring_buf ring_buf;
     uint8_t recv_buffer_data[ML307_ENDPOINT_RECV_BUFFER_SIZE];
@@ -102,6 +126,9 @@ bool ml307_endpoint_init(ml307_endpoint_ctx_t *ctx);
 void ml307_endpoint_shutdown(ml307_endpoint_ctx_t *ctx);
 void ml307_endpoint_destroy(ml307_endpoint_ctx_t *ctx);
 bool ml307_endpoint_dns_resolve(ml307_endpoint_ctx_t *ctx, const char *domain, char *ip_addr, size_t size);
+bool ml307_endpoint_get_imei(ml307_endpoint_ctx_t *ctx, char *imei, size_t size);
+bool ml307_endpoint_get_iccid(ml307_endpoint_ctx_t *ctx, char *iccid, size_t size);
+bool ml307_endpoint_get_signal_quality(ml307_endpoint_ctx_t *ctx, int *rssi, int *ber);
 
 int ml307_endpoint_open(ml307_endpoint_ctx_t *ctx, int domain, int protocol);
 bool ml307_endpoint_connect(ml307_endpoint_ctx_t *ctx, int endpoint_id, const char *host, uint16_t port);

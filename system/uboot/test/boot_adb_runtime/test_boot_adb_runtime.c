@@ -345,15 +345,16 @@ void test_bringup_rejects_sync_mode_without_sync_init_hook(void)
     TEST_ASSERT_TRUE(strcmp(g_call_order, "") == 0);
 }
 
-void test_bringup_fails_when_storage_prepare_fails(void)
+void test_bringup_starts_transport_when_storage_prepare_fails(void)
 {
     const boot_adb_runtime_ops_t ops = make_ops(true);
 
     g_storage_prepare_result = false;
 
-    TEST_ASSERT_EQUAL_INT(BOOT_ADB_RUNTIME_RESULT_STORAGE_PREPARE_FAILED,
+    TEST_ASSERT_EQUAL_INT(BOOT_ADB_RUNTIME_RESULT_STARTED,
                           boot_adb_runtime_bringup(&ops));
-    TEST_ASSERT_TRUE(strcmp(g_call_order, "cp") == 0);
+    TEST_ASSERT_TRUE(strcmp(g_call_order, "cpaydtun") == 0);
+    TEST_ASSERT_TRUE(strcmp(g_stage_order, "cpaydtunr") == 0);
 }
 
 void test_bringup_fails_when_adb_init_fails(void)
@@ -514,6 +515,49 @@ void test_storage_prepare_fails_when_root_is_not_a_directory(void)
     TEST_ASSERT_TRUE(strcmp(g_storage_call_order, "hdimp") == 0);
 }
 
+static boot_adb_storage_ops_t make_storage_ops_raw_only(const char *default_root)
+{
+    boot_adb_storage_ops_t ops = {
+        .default_root = default_root,
+        .sdmmc_init = stub_sdmmc_init,
+        .disk_init = stub_disk_init,
+    };
+
+    return ops;
+}
+
+void test_storage_prepare_raw_only_returns_ready_after_disk_init(void)
+{
+    const boot_adb_storage_ops_t ops = make_storage_ops_raw_only(BOOT_ADB_STORAGE_DEFAULT_ROOT);
+
+    TEST_ASSERT_EQUAL_INT(BOOT_ADB_STORAGE_RESULT_READY,
+                          boot_adb_storage_prepare(&ops));
+    TEST_ASSERT_TRUE(strcmp(g_storage_call_order, "hd") == 0);
+}
+
+void test_storage_prepare_raw_only_fails_when_disk_init_fails(void)
+{
+    const boot_adb_storage_ops_t ops = make_storage_ops_raw_only(BOOT_ADB_STORAGE_DEFAULT_ROOT);
+
+    g_disk_init_result = -1;
+
+    TEST_ASSERT_EQUAL_INT(BOOT_ADB_STORAGE_RESULT_DISK_INIT_FAILED,
+                          boot_adb_storage_prepare(&ops));
+    TEST_ASSERT_TRUE(strcmp(g_storage_call_order, "hd") == 0);
+}
+
+void test_storage_prepare_rejects_partial_fs_ops(void)
+{
+    boot_adb_storage_ops_t ops = make_storage_ops(BOOT_ADB_STORAGE_DEFAULT_ROOT);
+
+    /* Half of the FS layer present, other half NULL — caller bug, refuse. */
+    ops.mount_sd = NULL;
+
+    TEST_ASSERT_EQUAL_INT(BOOT_ADB_STORAGE_RESULT_INVALID_OPS,
+                          boot_adb_storage_prepare(&ops));
+    TEST_ASSERT_TRUE(strcmp(g_storage_call_order, "") == 0);
+}
+
 void test_storage_result_string_reports_mount_and_root_stages(void)
 {
     TEST_ASSERT_TRUE(strcmp(boot_adb_storage_result_string(
@@ -535,7 +579,7 @@ int main(void)
     RUN_TEST(test_bringup_failure_traces_last_stage_before_usb_task_error, __LINE__);
     RUN_TEST(test_bringup_allows_sync_mode_without_storage_prepare_hook, __LINE__);
     RUN_TEST(test_bringup_rejects_sync_mode_without_sync_init_hook, __LINE__);
-    RUN_TEST(test_bringup_fails_when_storage_prepare_fails, __LINE__);
+    RUN_TEST(test_bringup_starts_transport_when_storage_prepare_fails, __LINE__);
     RUN_TEST(test_bringup_fails_when_adb_init_fails, __LINE__);
     RUN_TEST(test_bringup_fails_when_sync_init_fails, __LINE__);
     RUN_TEST(test_bringup_fails_when_usb_stack_init_fails, __LINE__);
@@ -550,6 +594,9 @@ int main(void)
     RUN_TEST(test_storage_prepare_fails_when_mount_fails, __LINE__);
     RUN_TEST(test_storage_prepare_fails_when_root_create_fails, __LINE__);
     RUN_TEST(test_storage_prepare_fails_when_root_is_not_a_directory, __LINE__);
+    RUN_TEST(test_storage_prepare_raw_only_returns_ready_after_disk_init, __LINE__);
+    RUN_TEST(test_storage_prepare_raw_only_fails_when_disk_init_fails, __LINE__);
+    RUN_TEST(test_storage_prepare_rejects_partial_fs_ops, __LINE__);
     RUN_TEST(test_storage_result_string_reports_mount_and_root_stages, __LINE__);
 
     return UnityEnd();

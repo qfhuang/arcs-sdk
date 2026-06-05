@@ -9,3 +9,4 @@ demo示例
     :maxdepth: 1
 
     face_detect/README.md
+    game/index_zh

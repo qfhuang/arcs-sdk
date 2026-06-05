@@ -3,7 +3,13 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-#include "xutils.h"
+#include "FreeRTOS.h"
+#include "semphr.h"
+#include "queue.h"
+#include "task.h"
+#include "event_groups.h"
+#define OS_STACK_DEF (configMINIMAL_STACK_SIZE)
+#define OS_PRIO_DEF  (configMAX_PRIORITIES / 2)
 #include "usbd_core.h"
 #include "adb_services.h"
 #include "adb_utils.h"

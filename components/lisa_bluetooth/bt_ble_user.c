@@ -47,6 +47,7 @@ extern uint16_t dis_profile_get_cb(uint8_t conidx, uint8_t att_idx, uint8_t *p_v
 extern uint8_t app_ble_adv_start(uint8_t adv_id, uint8_t adv_type);
 extern uint8_t bt_stack_nvs_get(uint8_t param_id, uint8_t * lengthPtr, uint8_t *buf);
 extern uint8_t bt_stack_nvs_del(uint8_t param_id);
+extern void bt_paired_record_update(const gap_bdaddr_t *addr, uint8_t transport);
 extern void gapc_con_param_clear_peer_feat(uint8_t conidx);
 extern uint8_t ble_gap_get_ltk_nocon(gap_addr_t * addr, uint8_t *p_ltk);
 extern uint8_t app_hid_rcv_data(uint8_t conidx, uint16_t index, uint16_t length, uint16_t offset, uint8_t *data);
@@ -65,6 +66,8 @@ void bt_stack_ble_parameter_update_by_timer(uint32_t milli_seconds);
  ****************************************************************************************
  */
 extern struct ble_rf_api lsip_rf;
+static gap_bdaddr_t s_ble_peer_addr;
+static bool s_ble_peer_valid;
 
 /// Message callback handle from APP
 const hogpd_cb_t bt_stack_ble_hogpd_msg_cb =
@@ -286,6 +289,10 @@ void bt_stack_ble_conn_ind(uint8_t conidx, uint16_t conhdl, gap_bdaddr_t *peer_a
 
     stack_env->bt_ble_connected = 1;
     CLOGD("ble connected!");
+    if (peer_addr) {
+        s_ble_peer_addr = *peer_addr;
+        s_ble_peer_valid = true;
+    }
     /// save last device address
     bt_stack_nvs_set(NVS_ID_PEER_ADDRESS, GAP_BD_ADDR_LEN, peer_addr->addr);
 
@@ -354,6 +361,9 @@ void bt_stack_ble_bond_ind(uint8_t conidx, uint16_t status)
                 ble_gap_add_paired_rpa_to_rlist();
 #endif
                 stack_env->bt_ble_encryption = 1;
+                if (s_ble_peer_valid) {
+                    bt_paired_record_update(&s_ble_peer_addr, BT_PAIRED_TRANSPORT_BLE);
+                }
             }
             break;
         case GAP_PAIRING_FAILED :
