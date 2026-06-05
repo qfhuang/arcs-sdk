@@ -33,7 +33,7 @@
   - mkdir -p "$TMPDIR"
 
 test:
-  image: $DOCKER_SOURCE/arcs-sdk-ubuntu:v18.04-0.3.5
+  image: $DOCKER_SOURCE/arcs-sdk-ubuntu:v18.04-0.3.7
   stage: test
   interruptible: true
   tags:
