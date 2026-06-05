@@ -18,11 +18,15 @@
 #include <lisa_semaphore.h>
 #include <lisa_mem.h>
 #include <lisa_time.h>
-#include "arcs_ap.h"
+#include <soc/chip.h>
 #include "dma.h"
 #include "uart.h"
 #include "cache.h"
 #include "board.h"
+
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#endif
 
 #define LOG_TAG "lisa_uart_arcs"
 #include <lisa_log.h>
@@ -291,6 +295,148 @@ static lisa_uart_event_t hal_event_to_lisa_event(uint32_t hal_event)
 
     return event;
 }
+
+/**
+ * @brief 等待 TX FIFO 清空且移位寄存器发送完毕
+ */
+static void arcs_uart_wait_tx_complete(lisa_uart_priv_t *priv)
+{
+    UART_RESOURCES *uart_res = (UART_RESOURCES *)priv->hal_handler;
+    UART_RegDef *uart_reg = uart_res->reg;
+    while (uart_reg->REG_STATUS.bit.TX_ACTIVE);
+}
+
+#if CONFIG_LISA_PM
+/* ===== System PM 三回调 =====
+ *
+ * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-uart-pm-ops-boundary-design.md §1.2）:
+ * AUTO_LIGHT_SLEEP 唤醒后驱动 NOT 保留 configure()/set_callback()/rx_enable() 的运行时状态。
+ * prepare_suspend 把 priv 拆回 _init_fn 入口形态；resume_restore 仅把硬件拉到 _init_fn 出口形态，
+ * 不复用旧 config，强制应用在 wake 后显式重新 configure()。
+ */
+
+/* 前向声明：resume_restore 需要把 ISR 回调挂回 HAL */
+static void uart_hal_event_callback(uint32_t event, void *workspace);
+
+static void arcs_uart_restore_pinmux(lisa_uart_priv_t *priv)
+{
+    if (priv == NULL) {
+        return;
+    }
+
+#ifdef CONFIG_LISA_UART0
+    if (priv == &uart0_priv) {
+        lisa_uart0_pinmux();
+        return;
+    }
+#endif
+#ifdef CONFIG_LISA_UART1
+    if (priv == &uart1_priv) {
+        lisa_uart1_pinmux();
+        return;
+    }
+#endif
+#ifdef CONFIG_LISA_UART2
+    if (priv == &uart2_priv) {
+        lisa_uart2_pinmux();
+    }
+#endif
+}
+
+/* HAL 层 PowerControl(OFF) + Uninitialize：清外设时钟门、IRQ、ISR 注册、HAL flags / cb_event / xfer。
+ * 注意顺序：必须先 PowerControl(OFF)，再 Uninitialize；
+ * PowerControl(OFF) 内部在清 POWERED 后会检查 INITIALIZED，先 Uninitialize 会让 PowerControl(OFF) 报错。 */
+static void arcs_uart_pm_teardown_hal(lisa_uart_priv_t *priv)
+{
+    UART_PowerControl(priv->hal_handler, CSK_POWER_OFF);
+    UART_Uninitialize(priv->hal_handler);
+}
+
+/* 释放 configure() 阶段额外分配的 OS / 动态内存资源 */
+static void arcs_uart_pm_release_resources(lisa_uart_priv_t *priv)
+{
+    if (priv->rx_circ_buf) {
+        uart_rx_circular_buf_free(priv->rx_circ_buf);
+        priv->rx_circ_buf = NULL;
+    }
+    if (priv->tx_sem) {
+        lisa_semaphore_delete(priv->tx_sem);
+        priv->tx_sem = NULL;
+    }
+    if (priv->rx_sem) {
+        lisa_semaphore_delete(priv->rx_sem);
+        priv->rx_sem = NULL;
+    }
+    if (priv->tx_aligned_buf) {
+        lisa_mem_free(priv->tx_aligned_buf);
+        priv->tx_aligned_buf = NULL;
+    }
+}
+
+/* 重置 configure() / set_callback() 沉淀下来的字段状态 */
+static void arcs_uart_pm_reset_state(lisa_uart_priv_t *priv)
+{
+    priv->configured = false;
+    memset(&priv->current_config, 0, sizeof(priv->current_config));
+    priv->callback = NULL;
+    priv->user_data = NULL;
+    priv->tx_busy = false;
+    priv->rx_busy = false;
+}
+
+static int32_t lisa_uart_pm_check_idle(void *ctx)
+{
+    lisa_uart_priv_t *priv = (lisa_uart_priv_t *)ctx;
+    lisa_uart_rx_circular_buf_t *rx_circ_buf;
+
+    if (priv == NULL) {
+        return 1;
+    }
+    if (priv->tx_busy) {
+        return 0;
+    }
+    /* 循环 RX 是常驻能力，不算 busy；由上层 lisa_pm_lock_acquire/release 表达"不希望睡眠" */
+    rx_circ_buf = priv->rx_circ_buf;
+    if (priv->rx_busy && (rx_circ_buf == NULL || !rx_circ_buf->enabled)) {
+        return 0;
+    }
+    return 1;
+}
+
+static int32_t lisa_uart_pm_prepare_suspend(void *ctx)
+{
+    lisa_uart_priv_t *priv = (lisa_uart_priv_t *)ctx;
+    if (priv == NULL || priv->hal_handler == NULL) {
+        return 0;
+    }
+    arcs_uart_pm_teardown_hal(priv);
+    arcs_uart_pm_release_resources(priv);
+    arcs_uart_pm_reset_state(priv);
+    return 0;
+}
+
+static int32_t lisa_uart_pm_resume_restore(void *ctx)
+{
+    lisa_uart_priv_t *priv = (lisa_uart_priv_t *)ctx;
+    if (priv == NULL || priv->hal_handler == NULL) {
+        return 0;
+    }
+    if (UART_Initialize(priv->hal_handler, uart_hal_event_callback, priv) != CSK_DRIVER_OK) {
+        return -1;
+    }
+    if (UART_PowerControl(priv->hal_handler, CSK_POWER_FULL) != CSK_DRIVER_OK) {
+        return -1;
+    }
+    arcs_uart_restore_pinmux(priv);
+    return 0;
+}
+
+static const lisa_pm_system_ops_t arcs_uart_pm_ops = {
+    .check_idle = lisa_uart_pm_check_idle,
+    .prepare_suspend = lisa_uart_pm_prepare_suspend,
+    .resume_restore = lisa_uart_pm_resume_restore,
+};
+#endif /* CONFIG_LISA_PM */
 
 /**
  * @brief HAL UART 事件回调函数
@@ -1027,6 +1173,23 @@ static void arcs_uart_poll_out(lisa_device_t *dev, uint8_t byte)
     while (!uart_reg->REG_STATUS.bit.TX_FIFO_SPACE);
 }
 
+static int arcs_uart_flush(lisa_device_t *dev)
+{
+    if (!lisa_device_is_initialized(dev)) {
+        return LISA_DEVICE_ERR_NOT_READY;
+    }
+
+    lisa_uart_priv_t *priv = (lisa_uart_priv_t *)dev->priv_data;
+
+    if (!priv->configured) {
+        return LISA_DEVICE_ERR_NOT_READY;
+    }
+
+    arcs_uart_wait_tx_complete(priv);
+
+    return LISA_DEVICE_OK;
+}
+
 static int arcs_uart_write_abort(lisa_device_t *dev)
 {
     if (!lisa_device_is_initialized(dev)) {
@@ -1464,6 +1627,7 @@ static const lisa_uart_api_t arcs_uart_api = {
     .read_sync = arcs_uart_read_sync,
     .poll_in = arcs_uart_poll_in,
     .poll_out = arcs_uart_poll_out,
+    .flush = arcs_uart_flush,
     .rx_enable = arcs_uart_rx_enable,
     .rx_disable = arcs_uart_rx_disable,
 #ifdef CONFIG_LISA_UART_ASYNC_API
@@ -1484,12 +1648,21 @@ static const lisa_uart_api_t arcs_uart_api = {
 #define UART_INIT_PRIO   LISA_DEVICE_PRIORITY_NORMAL
 #endif
 
+#if CONFIG_LISA_PM
+#define ARCS_UART_PM_OPS_PTR (&arcs_uart_pm_ops)
+#else
+#define ARCS_UART_PM_OPS_PTR NULL
+#endif
+
 #ifdef CONFIG_LISA_UART0
-LISA_DEVICE_REGISTER(uart0, &arcs_uart_api, &uart0_priv, NULL, arcs_uart0_init, UART_INIT_LEVEL, UART_INIT_PRIO);
+LISA_DEVICE_REGISTER_PM(uart0, &arcs_uart_api, &uart0_priv, NULL, arcs_uart0_init,
+                        UART_INIT_LEVEL, UART_INIT_PRIO, ARCS_UART_PM_OPS_PTR, NULL);
 #endif
 #ifdef CONFIG_LISA_UART1
-LISA_DEVICE_REGISTER(uart1, &arcs_uart_api, &uart1_priv, NULL, arcs_uart1_init, UART_INIT_LEVEL, UART_INIT_PRIO);
+LISA_DEVICE_REGISTER_PM(uart1, &arcs_uart_api, &uart1_priv, NULL, arcs_uart1_init,
+                        UART_INIT_LEVEL, UART_INIT_PRIO, ARCS_UART_PM_OPS_PTR, NULL);
 #endif
 #ifdef CONFIG_LISA_UART2
-LISA_DEVICE_REGISTER(uart2, &arcs_uart_api, &uart2_priv, NULL, arcs_uart2_init, UART_INIT_LEVEL, UART_INIT_PRIO);
+LISA_DEVICE_REGISTER_PM(uart2, &arcs_uart_api, &uart2_priv, NULL, arcs_uart2_init,
+                        UART_INIT_LEVEL, UART_INIT_PRIO, ARCS_UART_PM_OPS_PTR, NULL);
 #endif

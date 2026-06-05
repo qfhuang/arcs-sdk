@@ -4,6 +4,9 @@
 #include <stdbool.h>
 
 #include "lisa_log.h"
+#if CONFIG_CONSOLE
+#include "console.h"
+#endif
 #include "sysheap.h"
 
 #include "string.h"
@@ -85,8 +88,15 @@ int lisa_log_init(void)
     lisa_log_backend_list_mutex = xSemaphoreCreateRecursiveMutex();
     assert(lisa_log_backend_list_mutex != NULL);
 
+#if CONFIG_LOG_BACKEND_CONSOLE
     extern int lisa_log_backend_sys_init(void);
     lisa_log_backend_sys_init();
+#endif
+
+#if CONFIG_LOG_BACKEND_IPC_WRITER
+    extern int lisa_log_backend_ipc_init(void);
+    lisa_log_backend_ipc_init();
+#endif
 
 #if CONFIG_SDK_MODULE_EASYLOGGER
     extern const struct lisa_log_frontend lisa_log_frontend_easylog;
@@ -106,9 +116,14 @@ int lisa_log_init(void)
 
 void log_flush(void)
 {
+    /* 先将前端缓冲区的日志刷到后端（console_write） */
     if (lisa_log_frontend && lisa_log_frontend->flush) {
         lisa_log_frontend->flush(lisa_log_frontend);
     }
+#if CONFIG_CONSOLE
+    /* 再等待硬件 TX FIFO 中的数据全部发出 */
+    console_flush();
+#endif
 }
 
 void logDump(uint8_t *data, int len)

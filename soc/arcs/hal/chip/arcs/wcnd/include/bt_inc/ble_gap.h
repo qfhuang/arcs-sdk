@@ -52,6 +52,9 @@
 /// Request not allowed in current state.
 #define GAP_COMMAND_DISALLOWED                          0x43
 
+/// user use this code to deal private mode.
+#define GAP_CO_ERROR_USER_DEFINED                       0x80
+
 #define GAP_ADV_ID_0           (0)
 #define GAP_ADV_ID_1           (1)
 #define GAP_ADV_ID_2           (2)
@@ -76,6 +79,76 @@ enum gap_event_type
  * TYPE DEFINITIONS
  ****************************************************************************************
  */
+enum bt_error
+{
+    BT_ERROR_NO_ERROR                        = 0x00,
+    BT_ERROR_UNKNOWN_HCI_COMMAND             = 0x01,
+    BT_ERROR_UNKNOWN_CONNECTION_ID           = 0x02,
+    BT_ERROR_HARDWARE_FAILURE                = 0x03,
+    BT_ERROR_PAGE_TIMEOUT                    = 0x04,
+    BT_ERROR_AUTH_FAILURE                    = 0x05,
+    BT_ERROR_PIN_MISSING                     = 0x06,
+    BT_ERROR_MEMORY_CAPA_EXCEED              = 0x07,
+    BT_ERROR_CON_TIMEOUT                     = 0x08,
+    BT_ERROR_CON_LIMIT_EXCEED                = 0x09,
+    BT_ERROR_SYNC_CON_LIMIT_DEV_EXCEED       = 0x0A,
+    BT_ERROR_CON_ALREADY_EXISTS              = 0x0B,
+    BT_ERROR_COMMAND_DISALLOWED              = 0x0C,
+    BT_ERROR_CONN_REJ_LIMITED_RESOURCES      = 0x0D,
+    BT_ERROR_CONN_REJ_SECURITY_REASONS       = 0x0E,
+    BT_ERROR_CONN_REJ_UNACCEPTABLE_BDADDR    = 0x0F,
+    BT_ERROR_CONN_ACCEPT_TIMEOUT_EXCEED      = 0x10,
+    BT_ERROR_UNSUPPORTED                     = 0x11,
+    BT_ERROR_INVALID_HCI_PARAM               = 0x12,
+    BT_ERROR_REMOTE_USER_TERM_CON            = 0x13,
+    BT_ERROR_REMOTE_DEV_TERM_LOW_RESOURCES   = 0x14,
+    BT_ERROR_REMOTE_DEV_POWER_OFF            = 0x15,
+    BT_ERROR_CON_TERM_BY_LOCAL_HOST          = 0x16,
+    BT_ERROR_REPEATED_ATTEMPTS               = 0x17,
+    BT_ERROR_PAIRING_NOT_ALLOWED             = 0x18,
+    BT_ERROR_UNKNOWN_LMP_PDU                 = 0x19,
+    BT_ERROR_UNSUPPORTED_REMOTE_FEATURE      = 0x1A,
+    BT_ERROR_SCO_OFFSET_REJECTED             = 0x1B,
+    BT_ERROR_SCO_INTERVAL_REJECTED           = 0x1C,
+    BT_ERROR_SCO_AIR_MODE_REJECTED           = 0x1D,
+    BT_ERROR_INVALID_LMP_PARAM               = 0x1E,
+    BT_ERROR_UNSPECIFIED_ERROR               = 0x1F,
+    BT_ERROR_UNSUPPORTED_LMP_PARAM_VALUE     = 0x20,
+    BT_ERROR_ROLE_CHANGE_NOT_ALLOWED         = 0x21,
+    BT_ERROR_LMP_RSP_TIMEOUT                 = 0x22,
+    BT_ERROR_LMP_COLLISION                   = 0x23,
+    BT_ERROR_LMP_PDU_NOT_ALLOWED             = 0x24,
+    BT_ERROR_ENC_MODE_NOT_ACCEPT             = 0x25,
+    BT_ERROR_LINK_KEY_CANT_CHANGE            = 0x26,
+    BT_ERROR_QOS_NOT_SUPPORTED               = 0x27,
+    BT_ERROR_INSTANT_PASSED                  = 0x28,
+    BT_ERROR_PAIRING_WITH_UNIT_KEY_NOT_SUP   = 0x29,
+    BT_ERROR_DIFF_TRANSACTION_COLLISION      = 0x2A,
+    BT_ERROR_QOS_UNACCEPTABLE_PARAM          = 0x2C,
+    BT_ERROR_QOS_REJECTED                    = 0x2D,
+    BT_ERROR_CHANNEL_CLASS_NOT_SUP           = 0x2E,
+    BT_ERROR_INSUFFICIENT_SECURITY           = 0x2F,
+    BT_ERROR_PARAM_OUT_OF_MAND_RANGE         = 0x30,
+    BT_ERROR_ROLE_SWITCH_PEND                = 0x32, /* LM_ROLE_SWITCH_PENDING               */
+    BT_ERROR_RESERVED_SLOT_VIOLATION         = 0x34, /* LM_RESERVED_SLOT_VIOLATION           */
+    BT_ERROR_ROLE_SWITCH_FAIL                = 0x35, /* LM_ROLE_SWITCH_FAILED                */
+    BT_ERROR_EIR_TOO_LARGE                   = 0x36, /* LM_EXTENDED_INQUIRY_RESPONSE_TOO_LARGE */
+    BT_ERROR_SP_NOT_SUPPORTED_HOST           = 0x37,
+    BT_ERROR_HOST_BUSY_PAIRING               = 0x38,
+    BT_ERROR_CONTROLLER_BUSY                 = 0x3A,
+    BT_ERROR_UNACCEPTABLE_CONN_PARAM         = 0x3B,
+    BT_ERROR_ADV_TO                          = 0x3C,
+    BT_ERROR_TERMINATED_MIC_FAILURE          = 0x3D,
+    BT_ERROR_CONN_FAILED_TO_BE_EST           = 0x3E,
+    BT_ERROR_CCA_REJ_USE_CLOCK_DRAG          = 0x40,
+    BT_ERROR_TYPE0_SUBMAP_NOT_DEFINED        = 0x41,
+    BT_ERROR_UNKNOWN_ADVERTISING_ID          = 0x42,
+    BT_ERROR_LIMIT_REACHED                   = 0x43,
+    BT_ERROR_OPERATION_CANCELED_BY_HOST      = 0x44,
+    BT_ERROR_PKT_TOO_LONG                    = 0x45,
+
+    BT_ERROR_UNDEFINED                       = 0xFF,
+};
 
 /// for get info
 enum gap_dev_info_type
@@ -106,6 +179,114 @@ enum gap_io_cap
     /// Keyboard Display
     GAP_IO_CAP_KB_DISPLAY,
     GAP_IO_CAP_LAST
+};
+/// GAP Advertising Flags
+enum gap_adv_type
+{
+    /// Flag
+    GAP_ADV_TYPE_FLAGS                      = 0x01,
+    /// Use of more than 16 bits UUID
+    GAP_ADV_TYPE_MORE_16_BIT_UUID           = 0x02,
+    /// Complete list of 16 bit UUID
+    GAP_ADV_TYPE_COMPLETE_LIST_16_BIT_UUID  = 0x03,
+    /// Use of more than 32 bit UUD
+    GAP_ADV_TYPE_MORE_32_BIT_UUID           = 0x04,
+    /// Complete list of 32 bit UUID
+    GAP_ADV_TYPE_COMPLETE_LIST_32_BIT_UUID  = 0x05,
+    /// Use of more than 128 bit UUID
+    GAP_ADV_TYPE_MORE_128_BIT_UUID          = 0x06,
+    /// Complete list of 128 bit UUID
+    GAP_ADV_TYPE_COMPLETE_LIST_128_BIT_UUID = 0x07,
+    /// Shortened device name
+    GAP_ADV_TYPE_SHORTENED_NAME             = 0x08,
+    /// Complete device name
+    GAP_ADV_TYPE_COMPLETE_NAME              = 0x09,
+    /// Transmit power
+    GAP_ADV_TYPE_TRANSMIT_POWER             = 0x0A,
+    /// Class of device
+    GAP_ADV_TYPE_CLASS_OF_DEVICE            = 0x0D,
+    /// Simple Pairing Hash C
+    GAP_ADV_TYPE_SP_HASH_C                  = 0x0E,
+    /// Simple Pairing Randomizer
+    GAP_ADV_TYPE_SP_RANDOMIZER_R            = 0x0F,
+    /// Temporary key value
+    GAP_ADV_TYPE_TK_VALUE                   = 0x10,
+    /// Out of Band Flag
+    GAP_ADV_TYPE_OOB_FLAGS                  = 0x11,
+    /// Slave connection interval range
+    GAP_ADV_TYPE_SLAVE_CONN_INT_RANGE       = 0x12,
+    /// Require 16 bit service UUID
+    GAP_ADV_TYPE_RQRD_16_BIT_SVC_UUID       = 0x14,
+    /// Require 32 bit service UUID
+    GAP_ADV_TYPE_RQRD_32_BIT_SVC_UUID       = 0x1F,
+    /// Require 128 bit service UUID
+    GAP_ADV_TYPE_RQRD_128_BIT_SVC_UUID      = 0x15,
+    /// Service data 16-bit UUID
+    GAP_ADV_TYPE_SERVICE_16_BIT_DATA        = 0x16,
+    /// Service data 32-bit UUID
+    GAP_ADV_TYPE_SERVICE_32_BIT_DATA        = 0x20,
+    /// Service data 128-bit UUID
+    GAP_ADV_TYPE_SERVICE_128_BIT_DATA       = 0x21,
+    /// Public Target Address
+    GAP_ADV_TYPE_PUB_TGT_ADDR               = 0x17,
+    /// Random Target Address
+    GAP_ADV_TYPE_RAND_TGT_ADDR              = 0x18,
+    /// Appearance
+    GAP_ADV_TYPE_APPEARANCE                 = 0x19,
+    /// Advertising Interval
+    GAP_ADV_TYPE_ADV_INTV                   = 0x1A,
+    /// LE Bluetooth Device Address
+    GAP_ADV_TYPE_LE_BT_ADDR                 = 0x1B,
+    /// LE Role
+    GAP_ADV_TYPE_LE_ROLE                    = 0x1C,
+    /// Simple Pairing Hash C-256
+    GAP_ADV_TYPE_SPAIR_HASH                 = 0x1D,
+    /// Simple Pairing Randomizer R-256
+    GAP_ADV_TYPE_SPAIR_RAND                 = 0x1E,
+    /// List of 32-bit Service Solicitation UUIDs
+    GAP_ADV_TYPE_LIST_UUID                  = 0x1F,
+    /// Service Data - 32-bit UUID
+    GAP_ADV_TYPE_SVC_32UUID                 = 0x20,
+    /// Service Data - 128-bit UUID
+    GAP_ADV_TYPE_SVC_128UUID                = 0x21,
+    /// LE Secure Connections Confirmation Value
+    GAP_ADV_TYPE_SEC_CFM                    = 0x22,
+    /// LE Secure Connections Random Value
+    GAP_ADV_TYPE_SEC_RAND                   = 0x23,
+    /// URI
+    GAP_ADV_TYPE_URI                        = 0x24,
+    /// Indoor Positioning
+    GAP_ADV_TYPE_INDOOR_POS                 = 0x25,
+    /// Transport Discovery Data
+    GAP_ADV_TYPE_TRANS_DISC                 = 0x26,
+    /// LE Supported Features
+    GAP_ADV_TYPE_LE_FEATS                   = 0x27,
+    /// Channel Map Update Indication
+    GAP_ADV_TYPE_MAP_IND                    = 0x28,
+    /// Mesh profile PB-ADV
+    GAP_ADV_TYPE_PB_ADV                     = 0x29,
+    /// Mesh Message
+    GAP_ADV_TYPE_MESH_MSG                   = 0x2A,
+    /// Mesh Beacon
+    GAP_ADV_TYPE_MESH_BEACON                = 0x2B,
+    /// BIGInfo
+    GAP_ADV_TYPE_BIG_INFO                   = 0x2C,
+    /// Broadcast_Code
+    GAP_ADV_TYPE_BROADCAST_CODE             = 0x2D,
+    /// Resolvable Set Identifier
+    GAP_ADV_TYPE_RSI                        = 0x2E,
+    /// Advertising Interval - long
+    GAP_ADV_TYPE_ADV_INTV_LONG              = 0x2F,
+    /// Broadcast name
+    GAP_ADV_TYPE_BROADCAST_NAME             = 0x30,
+    /// 3D Information Data
+    GAP_ADV_TYPE_3D_INFO                    = 0x3D,
+
+    /// user private date
+    GAP_ADV_TYPE_USER_PRIVATE               = 0xE0,
+
+    /// Manufacturer specific data
+    GAP_ADV_TYPE_MANU_SPECIFIC_DATA         = 0xFF,
 };
 
 /// Appearance type
@@ -261,6 +442,14 @@ typedef struct gap_bdaddr
     uint8_t addr_type;
 } gap_bdaddr_t;
 
+typedef struct gap_rolv_info
+{
+    /// Identify address of device
+    gap_bdaddr_t addr;
+    /// 
+    uint8_t irk[GAP_KEY_LEN];
+} gap_rolv_info_t;
+
 /// Periodic advertising address information
 /*@TRACE*/
 typedef struct gap_per_adv_bdaddr
@@ -391,6 +580,31 @@ enum gapm_adv_flag
     GAPM_ADV_PROP_SCAN_REQ_NTF_EN = 0x0100,
 };
 
+/// Advertising report information
+enum ble_gapm_adv_report_info
+{
+    /// Report Type
+        /// Extended advertising report
+    BLE_GAPM_REPORT_TYPE_ADV_EXT = 0,
+    /// Legacy advertising report
+    BLE_GAPM_REPORT_TYPE_ADV_LEG,
+    /// Extended scan response report
+    BLE_GAPM_REPORT_TYPE_SCAN_RSP_EXT,
+    /// Legacy scan response report
+    BLE_GAPM_REPORT_TYPE_SCAN_RSP_LEG,
+    /// Periodic advertising report
+    BLE_GAPM_REPORT_TYPE_PER_ADV,
+    
+    BLE_GAPM_REPORT_INFO_REPORT_TYPE_MASK    = 0x07,
+    /// Report is complete
+    BLE_GAPM_REPORT_INFO_COMPLETE_BIT        = (1 << 3),
+    /// Connectable advertising
+    BLE_GAPM_REPORT_INFO_CONN_ADV_BIT        = (1 << 4),
+    /// Scannable advertising
+    BLE_GAPM_REPORT_INFO_SCAN_ADV_BIT        = (1 << 5),
+    /// Directed advertising
+    BLE_GAPM_REPORT_INFO_DIR_ADV_BIT         = (1 << 6),
+};
 
 /// Scanning Types
 enum gapm_scan_type
@@ -407,6 +621,22 @@ enum gapm_scan_type
     GAPM_SCAN_TYPE_CONN_DISC,
     /// Selective connectable discovery
     GAPM_SCAN_TYPE_SEL_CONN_DISC,
+};
+
+/// Scanning Types
+enum ble_gapm_scan_filter
+{
+    /// Controller scan filter disable
+    BLE_SCAN_FILTER_CONTROLLER_DIS = 0,
+    /// Controller scan filter enable
+    BLE_SCAN_FILTER_CONTROLLER_EN = 1,
+    /// Controller scan filter enable
+    BLE_SCAN_FILTER_CONTROLLER_DUR_EN = 2,
+
+    BLE_SCAN_FILTER_CONTROLLER_MASK = 0x0f,
+    
+    BLE_SCAN_FILTER_HOST_ROUND_EN_BIT = (1 << 4),
+
 };
 
 /// Packet Payload type for test mode
@@ -501,6 +731,81 @@ enum gapm_actv_type
 	GAPM_ACTV_TYPE_CONNECT,
 };
 
+enum gap_actv_type
+{
+    GAP_TYPE_GAPM                                    = 0x00,
+    /// Set content of resolving list
+    GAP_TYPE_GAPC                                    = 0x01,
+};
+
+enum gap_gapm_actv_type
+{
+    /// Set content of white list
+    GAP_GAPM_SET_WL                                    = 0x53,
+    /// Set content of resolving list
+    GAP_GAPM_SET_RAL                                   = 0x54,
+};
+
+enum gap_gapc_actv_type
+{
+    /// Start bonding procedure.
+    GAP_GAPC_BOND                                     = 0x50,
+    /// Start encryption procedure.
+    GAP_GAPC_ENCRYPT                                  = 0x51,
+    /// Start security request procedure
+    GAP_GAPC_SECURITY_REQ                             = 0x52,
+    /// Request to inform the remote device when keys have been entered or erased
+    GAP_GAPC_KEY_PRESS_NOTIFICATION                   = 0x53,
+    /// auth request for classic bt
+    GAP_GAPC_AUTH_REQ                                 = 0x54,
+};
+
+/// Privacy configuration
+enum gap_priv_cfg
+{
+    /// Indicate if identity address is a public (0) or static private random (1) address
+    GAP_PRIV_CFG_PRIV_ADDR_BIT = (1 << 0),
+    GAP_PRIV_CFG_PRIV_ADDR_POS = 0,
+    /// Reserved
+    GAP_PRIV_CFG_RSVD_BIT      = (1 << 1),
+    GAP_PRIV_CFG_RSVD_BIT_POS  = 1,
+    /// Indicate if controller privacy is enabled
+    GAP_PRIV_CFG_PRIV_EN_BIT   = (1 << 2),
+    GAP_PRIV_CFG_PRIV_EN_POS   = 2,
+};
+
+enum gap_att_cfg_flag
+{
+    /// Device Name write permission requirements for peer device
+    GAP_ATT_NAME_PERM_MASK                  = 0x0007,
+    GAP_ATT_NAME_PERM_LSB                   = 0,
+    /// Device Appearance write permission requirements for peer device
+    GAP_ATT_APPEARENCE_PERM_MASK            = 0x0038,
+    GAP_ATT_APPEARENCE_PERM_LSB             = 3,
+    /// Slave Preferred Connection Parameters present in GAP attribute database.
+    GAP_ATT_SLV_PREF_CON_PAR_EN_MASK        = 0x0040,
+    GAP_ATT_SLV_PREF_CON_PAR_EN_LSB         = 6,
+    /// Disable automatic MTU exchange at connection establishment
+    GAP_ATT_CLI_DIS_AUTO_MTU_EXCH_MASK      = 0x0080,
+    GAP_ATT_CLI_DIS_AUTO_MTU_EXCH_LSB       = 7,
+    /// Disable automatic client feature enable setup at connection establishment
+    GAP_ATT_CLI_DIS_AUTO_FEAT_EN_MASK       = 0x0100,
+    GAP_ATT_CLI_DIS_AUTO_FEAT_EN_LSB        = 8,
+    /// Disable automatic establishment of Enhanced ATT bearers
+    GAP_ATT_CLI_DIS_AUTO_EATT_MASK          = 0x0200,
+    GAP_ATT_CLI_DIS_AUTO_EATT_LSB           = 9,
+    /// Enable presence of Resolvable private address only.
+    /// This means that after a bond, device must only use resolvable private address
+    GAP_ATT_RSLV_PRIV_ADDR_ONLY_MASK        = 0x0400,
+    GAP_ATT_RSLV_PRIV_ADDR_ONLY_LSB         = 10,
+    /// EATT permission requirements for peer device
+    GAP_ATT_EATT_SEC_MASK                   = 0x1800,
+    GAP_ATT_EATT_SEC_LSB                    = 11,
+    /// Trigger bond information to application even if devices are not bonded
+    GAP_DBG_BOND_INFO_TRIGGER_BIT           = 0x8000,
+    GAP_DBG_BOND_INFO_TRIGGER_POS           = 15,
+};
+
 enum gap_encrypt_type
 {
     GAP_BOND_IND = 0x00,
@@ -513,6 +818,14 @@ enum bt_gap_scan_type
     BT_GAP_ISCAN_EN = 0x01,
     BT_GAP_PSCAN_EN = 0x02,
     BT_GAP_ISCAN_PSCAN_EN = 0x03,
+};
+
+enum bt_gap_role_type
+{
+    ///Master role
+    BT_ROLE_MASTER,
+    ///Slave role
+    BT_ROLE_SLAVE,
 };
 
 enum gap_exit_latency_type
@@ -587,6 +900,13 @@ typedef struct ble_gap_cfg
     uint8_t auth;
     /// Pairing mode authorized (@see enum gapm_pairing_mode)
     uint8_t pairing_mode;
+    /// Privacy configuration bit field (@see enum gap_priv_cfg for bit signification)
+    uint8_t         privacy_cfg;
+    /// Duration before regenerate device address when privacy is enabled. - in seconds
+    uint16_t        renew_dur;
+
+    /// Attribute database configuration (@see enum gap_att_cfg_flag)
+    uint16_t        att_cfg;
 
 } ble_gap_cfg_t;
 
@@ -658,7 +978,7 @@ typedef struct ble_gap_cb
      ****************************************************************************************
      * @brief Handles adv report event from the GAP
      *
-     * @param[in] flag              ADV Report flag, @see enum gapm_adv_flag
+     * @param[in] flag              @see enum ble_gapm_adv_report_info
      * @param[in] peer_addr         peer device address
      * @param[in] rssi              rssi of the adv report
      * @param[in] len               ADV Report Data Length
@@ -873,12 +1193,14 @@ uint8_t ble_gap_get_adv_state(uint8_t adv_id);
  *
  * @param type          Type of scanning to be started (@see enum gapm_scan_type)
  * @param phy           PHY select for the connection, @see enum gap_phy
- * @param scan_intv     Scan interval
- * @param scan_win      Scan window
+ * @param scan_intv     Scan interval 1:0.625us, rang 0x0004(2.5ms)-0x4000(10.24sec)
+ * @param scan_win      Scan window must not lager than scan interval.1:0.625us, rang 0x0004(2.5ms)-0x4000(10.24sec)
+ * @param dup_filter    Duplicate packet filtering policy,0=disabled, 1=enabled, 2=enabled & reset each scan period,bit4:host round filter enable.
+ *                      @see enum ble_gapm_scan_filter
  *
  * @return None.
  */
-void ble_gap_scan_start(uint8_t scan_id, uint8_t type, uint8_t phy, uint16_t scan_intv, uint16_t scan_win);
+void ble_gap_scan_start(uint8_t scan_id, uint8_t type, uint8_t phy, uint16_t scan_intv, uint16_t scan_win, uint8_t dup_filter);
 
 /**
  * Stop scan activity
@@ -1097,13 +1419,22 @@ void ble_gap_set_ltk_nvs_default_id(void);
 //uint8_t ble_gap_get_ltk_nocon(gap_addr_t * addr, uint8_t *p_ltk);
 
 /**
- * gap set ltk use addr.
+ * gap get paired addr.
  *
  * @param addr            Device addr
  *
  * @return Number of paired addr.
  */
 uint8_t ble_gap_get_paired_addr(gap_bdaddr_t *addr_buf);
+
+/**
+ * gap get ral paired info.
+ *
+ * @param addr            Ral device info
+ *
+ * @return Number of ral paired addr.
+ */
+//uint8_t ble_gap_get_paired_ral_info(struct gap_ral_dev_info *ral_info);
 
 /**
  * gap set white list.
@@ -1116,13 +1447,32 @@ uint8_t ble_gap_get_paired_addr(gap_bdaddr_t *addr_buf);
 void ble_gap_wl_list_set(uint8_t size, gap_bdaddr_t* addr);
 
 /**
- * Get disable update connect param by llcp req flag
+ * gap set ral list.
  *
- * @param flag
+ * @param size            list count.
+ * @param addr            ral list addr.
  *
  * @return None.
  */
+//void ble_gap_ral_list_set(uint8_t size, struct gap_ral_dev_info *ral_info);
 
+/**
+ * gap add paired dev to ral list.
+ *
+ * @param size            list count.
+ * @param addr            white list addr.
+ *
+ * @return None.
+ */
+uint8_t ble_gap_add_paired_rpa_to_rlist(void);
+
+/**
+ * gap get connect parameter disable.
+ *
+ * @param None
+ *
+ * @return flag of disable.
+ */
 uint8_t ble_gap_get_con_param_dis(void);
 
 /**
@@ -1188,15 +1538,70 @@ void ble_gap_per_sync_stop();
  */
 void ble_gap_set_loc_pub_addr(uint8_t *addr);
 
-
 /**
- * gap add rpa to list addr.
+ * gap update device name.
  *
- * @param None.
+ * @param name length, name.
  *
  * @return None.
  */
-uint8_t ble_gap_add_paired_rpa_to_rlist(void);
+void ble_gap_update_device_name(uint8_t name_len, uint8_t  *name);
+
+/**
+ * gap set ltk nvs by num id.
+ *
+ * @param num, dev number from 0,max is 2.save_ltk_max, should be not larger than NVS_COUNT_LTK.
+ *
+ * @return None.
+ */
+void ble_gap_set_ltk_nvs_num(uint8_t num, uint8_t save_ltk_max);
+
+/**
+ * gap set disable adv data check for some user.
+ *
+ * @param dis_check, 0:enable check, 1:disable check.defaut is 0.
+ *
+ * @return None.
+ */
+void ble_gap_set_adv_data_dis_check(uint8_t dis_check);
+
+/**
+ * gap get disable adv data check for some user.
+ *
+ * @param dis_check, 0:enable check, 1:disable check.defaut is 0.
+ *
+ * @return dis_check, 0:enable check, 1:disable check.
+ */
+uint8_t gapm_adv_get_data_dis_check(void);
+
+/**
+ * gap update local irk.
+ *
+ * @param index.
+ *
+ * @return None.
+ */
+void ble_gap_update_irk(uint8_t index);
+
+/**
+ * gap use temp local irk.
+ *
+ * @param name length, name.
+ *
+ * @return None.
+ */
+void ble_gap_use_temp_irk(void);
+
+/**
+ * gap save short_time local irk to nvs.
+ *
+ * @param index.
+ *
+ * @return None.
+ */
+void ble_gap_save_temp_irk(uint8_t index);
+
+
 
 #if (BT_STACK_PRESENT)
 /**
@@ -1263,13 +1668,31 @@ void bt_gap_connect_cancel(void);
 /**
  * Bt scan enable
  *
- * @param enable,0:dia, 1:i_scan, 2:p_scan, 3:p_scan&i_scan
+ * @param enable,0:dia, 1:i_scan, 2:p_scan, 3:p_scan&i_scan @see enmu bt_gap_scan_type
  *
  * @return None.
  */
 void bt_classic_scan_enable(uint8_t enable);
 #endif//(BT_STACK_PRESENT)
 
+/**
+ * Get bt role
+ *
+ * @param conidx
+ *
+ * @return role, @see enum bt_gap_role_type
+ */
+uint8_t bt_gap_get_role(uint8_t conidx);
+
+/**
+ * Set bt role
+ *
+ * @param conidx
+ * @param role, @see enum bt_gap_role_type
+ *
+ * @return None.
+ */
+void bt_gap_set_role(uint8_t conidx, uint8_t role);
 
 /**
  * Enable bt gap auth req
@@ -1289,6 +1712,15 @@ void bt_gap_auth_req(uint8_t conidx, uint8_t sec_lvl);
  * @return None.
  */
 void bt_gap_save_lk_mem_to_nvs(uint8_t conidx);
+
+/**
+ * Delete Bt device bond information
+ *
+ * @param addr              BDADDR of the device to delete bond information, NULL for delete all bond information
+ *
+ * @return None.
+ */
+void bt_gap_delete_bond(gap_bdaddr_t *bdaddr);
 
 /**
  * Enable bt set asic cvsd en

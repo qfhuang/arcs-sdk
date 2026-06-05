@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "at_client.h"
+#include "lisa_modem_status.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -37,10 +38,15 @@ void lisa_modem_destroy(lisa_modem_t *modem);
 
 lisa_modem_t *lisa_modem_get_default(void);
 at_client_t *lisa_modem_get_client(lisa_modem_t *modem);
+bool lisa_modem_get_status_on(lisa_modem_t *modem, lisa_modem_status_t *status);
+bool lisa_modem_get_status(lisa_modem_status_t *status);
 
 /* ===== Instance APIs ===== */
 
 bool lisa_modem_dns_resolve_on(lisa_modem_t *modem, const char *domain, char *ip_addr, size_t size);
+bool lisa_modem_get_imei_on(lisa_modem_t *modem, char *imei, size_t size);
+bool lisa_modem_get_iccid_on(lisa_modem_t *modem, char *iccid, size_t size);
+bool lisa_modem_get_signal_quality_on(lisa_modem_t *modem, int *rssi, int *ber);
 
 int  lisa_modem_socket_open_on(lisa_modem_t *modem, int domain, int type, int protocol);
 bool lisa_modem_socket_connect_on(lisa_modem_t *modem, int sockfd, const struct sockaddr *addr, int addrlen);
@@ -62,6 +68,9 @@ int lisa_modem_getpeername_on(lisa_modem_t *modem, int sockfd, struct sockaddr *
 /* ===== Default Modem Compatibility APIs ===== */
 
 bool lisa_modem_dns_resolve(const char *domain, char *ip_addr, size_t size);
+bool lisa_modem_get_imei(char *imei, size_t size);
+bool lisa_modem_get_iccid(char *iccid, size_t size);
+bool lisa_modem_get_signal_quality(int *rssi, int *ber);
 
 int  lisa_modem_socket_open(int domain, int type, int protocol);
 bool lisa_modem_socket_connect(int sockfd, const struct sockaddr *addr, int addrlen);

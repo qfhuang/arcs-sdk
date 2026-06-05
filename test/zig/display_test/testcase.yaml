@@ -1,0 +1,5 @@
+tests:
+  test.zig.display_test:
+    build_only: true
+    platform_allow:
+      - arcs_evb

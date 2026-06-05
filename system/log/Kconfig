@@ -16,18 +16,54 @@ choice
 		select SDK_MODULE_EASYLOGGER
 endchoice
 
-choice
-	prompt "log backend"
-	default LOG_BACKEND_CONSOLE
-	config LOG_BACKEND_CONSOLE
-		bool "console backend"
-endchoice
+config LOG_BACKEND_CONSOLE
+	bool "console backend"
+	default y
+
+config LOG_BACKEND_IPC_WRITER
+	bool "IPC log writer backend"
+	select ARCS_HAL_IPC
+	select ARCS_HAL_IPC_SLAVE
+	select ARCS_HAL_IPC_PRINT
+	help
+		Forward local logs to the peer core through the IPC debug ring buffer.
+
+config LOG_BACKEND_IPC_READER
+	bool "IPC log reader"
+	select ARCS_HAL_IPC
+	select ARCS_HAL_IPC_MASTER
+	select ARCS_HAL_IPC_PRINT
+	help
+		Receive peer-core logs from the IPC debug ring buffer and print them locally.
 
 config LOG_BACKEND_SEGGER_RTT
 	bool "SEGGER RTT backend"
 	select SUPPORT_SEGGER_RTT
 	help
 		Enable SEGGER RTT as log backend.
+
+if LOG_BACKEND_IPC_WRITER
+
+config LOG_BACKEND_IPC_NAME
+	string "IPC log backend name"
+	default "ipc.log"
+	help
+		Define the name of the IPC log backend.
+
+config LOG_BACKEND_IPC_PREFIX
+	string "IPC log prefix"
+	default "[REMOTE] "
+	help
+		Prefix added to AP-side logs forwarded through the IPC backend.
+
+config LOG_BACKEND_IPC_CACHE_SIZE
+	int "IPC log backend cache size"
+	default 4096
+	range 256 65536
+	help
+		Size of the AP-side cache used before the IPC debug ring is ready.
+
+endif
 
 if LOG_BACKEND_SEGGER_RTT
 

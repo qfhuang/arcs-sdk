@@ -31,6 +31,7 @@ config BANNER
 config BOOT
 	bool "BOOT embedded"
 	default y if ARCS_CP_CORE
+	default y if SOC_VENUSA
 
 endif # ARCS_STARTUP_CONFIG
 

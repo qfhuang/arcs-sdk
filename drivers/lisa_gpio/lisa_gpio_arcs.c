@@ -19,6 +19,11 @@
 #include "board.h"
 #include "gpio.h"
 
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#include "pm.h"
+#endif
+
 #define LOG_TAG "lisa_gpio_arcs"
 #include <lisa_log.h>
 
@@ -410,6 +415,30 @@ static const lisa_gpio_api_t arcs_gpio_api = {
 
 /* ===== 设备初始化函数 ===== */
 
+/* HAL 层 GPIO 复位：GPIO_Initialize + pinmux 回写。
+ * 启动期 _init_fn 和唤醒后 resume_restore 共用此函数；只写 HAL 寄存器，
+ * 不分配 mutex / sem / 堆内存，可在 __disable_irq() 上下文调用。 */
+static int arcs_gpio_init_hw(lisa_gpio_priv_t *priv)
+{
+    if (GPIO_Initialize(priv->hal_handler, gpio_hal_irq_callback, priv) != 0) {
+        return LISA_DEVICE_ERR_INIT_FAIL;
+    }
+
+#if CONFIG_LISA_GPIOA
+    if (priv == &gpioa_priv) {
+        lisa_gpioa_pinmux();
+    }
+#endif
+#if CONFIG_LISA_GPIOB
+    if (priv == &gpiob_priv) {
+        lisa_gpiob_pinmux();
+    }
+#endif
+
+    priv->max_pins = MAX_GPIO_PINS;
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_GPIOA
 static int arcs_gpioa_init(void)
 {
@@ -429,15 +458,7 @@ static int arcs_gpioa_init(void)
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    /* 初始化 HAL GPIO，注册中断回调 */
-    if (GPIO_Initialize(gpioa_priv.hal_handler, gpio_hal_irq_callback, &gpioa_priv) != 0) {
-        return LISA_DEVICE_ERR_INIT_FAIL;
-    }
-
-    lisa_gpioa_pinmux();
-
-    gpioa_priv.max_pins = MAX_GPIO_PINS;
-    return LISA_DEVICE_OK;
+    return arcs_gpio_init_hw(&gpioa_priv);
 }
 #endif
 
@@ -460,24 +481,183 @@ static int arcs_gpiob_init(void)
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    /* 初始化 HAL GPIO，注册中断回调 */
-    if (GPIO_Initialize(gpiob_priv.hal_handler, gpio_hal_irq_callback, &gpiob_priv) != 0) {
-        return LISA_DEVICE_ERR_INIT_FAIL;
-    }
-
-    lisa_gpiob_pinmux();
-
-    gpiob_priv.max_pins = MAX_GPIO_PINS;
-    return LISA_DEVICE_OK;
+    return arcs_gpio_init_hw(&gpiob_priv);
 }
 #endif
 
+#if CONFIG_LISA_PM
+/* ===== System PM 三回调 =====
+ *
+ * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
+ * - GPIO 无传输概念，check_idle 永远返回 1（不阻塞 AUTO_LIGHT_SLEEP）。
+ * - prepare_suspend 只调 GPIO_Uninitialize（关时钟门 / disable IRQ / 清 cb_event / 注销 ISR）。
+ *   priv->mutex / priv->irq_info[] 跨睡眠保留：mutex 句柄绝不在 IRQ 禁用的 PM 临界区销毁；
+ *   irq_info[] 中的 callback 指针只是数据，HAL 状态丢失后应用必须重新 configure_irq 才能再次接收中断，
+ *   保留它们不会带来副作用。
+ * - resume_restore 复用 _init_hw：GPIO_Initialize + pinmux 回写。
+ *   应用层负责在唤醒后再次调 configure / configure_irq 才能恢复业务 IO。
+ */
+static int32_t lisa_gpio_pm_check_idle(void *ctx)
+{
+    (void)ctx;
+    return 1;
+}
+
+static int32_t lisa_gpio_pm_prepare_suspend(void *ctx)
+{
+    lisa_gpio_priv_t *priv = (lisa_gpio_priv_t *)ctx;
+    if (priv == NULL || priv->hal_handler == NULL) {
+        return 0;
+    }
+    GPIO_Uninitialize(priv->hal_handler);
+    return 0;
+}
+
+static int32_t lisa_gpio_pm_resume_restore(void *ctx)
+{
+    lisa_gpio_priv_t *priv = (lisa_gpio_priv_t *)ctx;
+    if (priv == NULL || priv->hal_handler == NULL) {
+        return 0;
+    }
+    return arcs_gpio_init_hw(priv);
+}
+
+static const lisa_pm_system_ops_t arcs_gpio_pm_ops = {
+    .check_idle = lisa_gpio_pm_check_idle,
+    .prepare_suspend = lisa_gpio_pm_prepare_suspend,
+    .resume_restore = lisa_gpio_pm_resume_restore,
+};
+
+/* ===== GPIOB wakeup-source 实现 =====
+ *
+ * 仅 GPIOB_00..09 可作 PMU 唤醒源（HAL pm_enable_gpio_wakeup 限制）。
+ * 仅支持电平触发 LEVEL_LOW / LEVEL_HIGH。
+ *
+ * per-pin trigger cache 长度 = ARCS_GPIOB_WAKEUP_PINS。
+ * 未配置标记用 int8_t -1；其余存 lisa_gpio_wakeup_trigger_t。
+ * configure / clear 只更新 cache；set_enabled 时一次性下发 HAL。
+ */
+#define ARCS_GPIOB_WAKEUP_PINS              10
+#define ARCS_GPIOB_WAKEUP_NOT_CONFIGURED    ((int8_t)-1)
+
+static int8_t s_gpiob_wakeup_trigger_cache[ARCS_GPIOB_WAKEUP_PINS] = {
+    ARCS_GPIOB_WAKEUP_NOT_CONFIGURED, ARCS_GPIOB_WAKEUP_NOT_CONFIGURED,
+    ARCS_GPIOB_WAKEUP_NOT_CONFIGURED, ARCS_GPIOB_WAKEUP_NOT_CONFIGURED,
+    ARCS_GPIOB_WAKEUP_NOT_CONFIGURED, ARCS_GPIOB_WAKEUP_NOT_CONFIGURED,
+    ARCS_GPIOB_WAKEUP_NOT_CONFIGURED, ARCS_GPIOB_WAKEUP_NOT_CONFIGURED,
+    ARCS_GPIOB_WAKEUP_NOT_CONFIGURED, ARCS_GPIOB_WAKEUP_NOT_CONFIGURED,
+};
+
+static uint64_t              s_gpiob_wakeup_active_mask = 0;
+static bool                  s_gpiob_wakeup_enabled = false;
+
+static int32_t arcs_gpiob_wakeup_configure(lisa_device_t *dev, uint32_t sub_idx,
+                                            uint32_t trigger)
+{
+    (void)dev;
+    if (sub_idx >= ARCS_GPIOB_WAKEUP_PINS) {
+        return LISA_DEVICE_ERR_RANGE;
+    }
+    switch ((lisa_gpio_wakeup_trigger_t)trigger) {
+    case LISA_GPIO_WAKEUP_LEVEL_LOW:
+    case LISA_GPIO_WAKEUP_LEVEL_HIGH:
+        s_gpiob_wakeup_trigger_cache[sub_idx] = (int8_t)trigger;
+        return 0;
+    default:
+        return LISA_DEVICE_ERR_INVALID;
+    }
+}
+
+static int32_t arcs_gpiob_wakeup_clear(lisa_device_t *dev, uint32_t sub_idx)
+{
+    (void)dev;
+    if (sub_idx >= ARCS_GPIOB_WAKEUP_PINS) {
+        return LISA_DEVICE_ERR_RANGE;
+    }
+    s_gpiob_wakeup_trigger_cache[sub_idx] = ARCS_GPIOB_WAKEUP_NOT_CONFIGURED;
+    return 0;
+}
+
+static int32_t arcs_gpiob_wakeup_set_enabled(lisa_device_t *dev, bool enable)
+{
+    (void)dev;
+
+    if (enable) {
+        if (s_gpiob_wakeup_enabled) {
+            return 0;
+        }
+        uint64_t mask = 0;
+        int first_mode = -1;
+        for (uint32_t i = 0; i < ARCS_GPIOB_WAKEUP_PINS; ++i) {
+            int8_t trig = s_gpiob_wakeup_trigger_cache[i];
+            if (trig == ARCS_GPIOB_WAKEUP_NOT_CONFIGURED) {
+                continue;
+            }
+            int mode = (trig == (int8_t)LISA_GPIO_WAKEUP_LEVEL_HIGH)
+                       ? (int)PM_GPIO_MODE_HIGH : (int)PM_GPIO_MODE_LOW;
+            if (first_mode == -1) {
+                first_mode = mode;
+            } else if (first_mode != mode) {
+                /* HAL 限制：同时刻所有 wakeup pin 必须同电平模式 */
+                return LISA_DEVICE_ERR_NOT_SUPPORT;
+            }
+            mask |= (1ULL << i);
+        }
+        if (mask == 0) {
+            s_gpiob_wakeup_enabled = true;
+            return 0;  /* cache 全空，幂等空启用 */
+        }
+        pm_gpio_wakeup_mode_t mode = (first_mode == (int)PM_GPIO_MODE_HIGH)
+                                     ? PM_GPIO_MODE_HIGH : PM_GPIO_MODE_LOW;
+        int32_t ret = pm_enable_gpio_wakeup(mask, mode);
+        if (ret != 0) {
+            return ret;
+        }
+        s_gpiob_wakeup_active_mask = mask;
+        s_gpiob_wakeup_enabled = true;
+        return 0;
+    } else {
+        if (!s_gpiob_wakeup_enabled) {
+            return 0;
+        }
+        if (s_gpiob_wakeup_active_mask != 0) {
+            int32_t ret = pm_disable_gpio_wakeup(s_gpiob_wakeup_active_mask);
+            if (ret != 0) {
+                return ret;
+            }
+        }
+        s_gpiob_wakeup_active_mask = 0;
+        s_gpiob_wakeup_enabled = false;
+        return 0;
+    }
+}
+
+static const lisa_pm_wakeup_ops_t arcs_gpiob_wakeup_ops = {
+    .configure   = arcs_gpiob_wakeup_configure,
+    .clear       = arcs_gpiob_wakeup_clear,
+    .set_enabled = arcs_gpiob_wakeup_set_enabled,
+};
+
+#endif /* CONFIG_LISA_PM */
+
 /* ===== 设备注册 ===== */
 
+#if CONFIG_LISA_PM
+#define ARCS_GPIO_PM_OPS_PTR        (&arcs_gpio_pm_ops)
+#define ARCS_GPIOB_WAKEUP_OPS_PTR   (&arcs_gpiob_wakeup_ops)
+#else
+#define ARCS_GPIO_PM_OPS_PTR        NULL
+#define ARCS_GPIOB_WAKEUP_OPS_PTR   NULL
+#endif
+
 #if CONFIG_LISA_GPIOA
-LISA_DEVICE_REGISTER(gpioa, &arcs_gpio_api, &gpioa_priv, NULL, arcs_gpioa_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+LISA_DEVICE_REGISTER_PM(gpioa, &arcs_gpio_api, &gpioa_priv, NULL, arcs_gpioa_init,
+                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                        ARCS_GPIO_PM_OPS_PTR, NULL);
 #endif
 
 #if CONFIG_LISA_GPIOB
-LISA_DEVICE_REGISTER(gpiob, &arcs_gpio_api, &gpiob_priv, NULL, arcs_gpiob_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+LISA_DEVICE_REGISTER_PM(gpiob, &arcs_gpio_api, &gpiob_priv, NULL, arcs_gpiob_init,
+                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                        ARCS_GPIO_PM_OPS_PTR, ARCS_GPIOB_WAKEUP_OPS_PTR);
 #endif
