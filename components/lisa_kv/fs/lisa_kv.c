@@ -13,6 +13,7 @@
 
 #include "stdint.h"
 #include "stdio.h"
+#include "stdbool.h"
 #include "string.h"
 #include "stdlib.h"
 
@@ -115,10 +116,16 @@ static int lisa_kv_load(struct lisa_kv_obj *obj)
 
 int lisa_kv_init(void)
 {
-    int r;
+    static bool inited = false;
+
+    if (inited) {
+        return 0;
+    }
+
     lisa_kv_obj.mutex = lisa_mutex_create();
     assert(lisa_kv_obj.mutex != NULL);
     lisa_kv_load(&lisa_kv_obj);
+    inited = true;
 
     return 0;
 }
@@ -314,5 +321,4 @@ int lisa_kv_poweroff_save(void)
     return r;
 }
 #endif
-
 

@@ -487,7 +487,7 @@ __attribute__((weak)) void tfp_vprintf(const char *fmt, va_list ap)
 }
 
 __attribute__((weak)) void tfp_printf(const char *fmt, ...)
-{    
+{
     if(stdout_putf == NULL)
         return;
 

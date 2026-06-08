@@ -1,4 +1,4 @@
-# LISA HWTIMER GPT Timer 周期定时示例
+# HWTIMER GPT Timer 周期定时示例
 
 ## 功能说明
 

@@ -39,12 +39,17 @@
 #include "bt_hfp.h"
 #include "bt_call_hal.h"
 
+extern void bt_paired_record_update(const gap_bdaddr_t *addr, uint8_t transport);
+
+static gap_bdaddr_t s_classic_peer_addr;
+static bool s_classic_peer_valid;
+
 /*
  * DEFINES
  ****************************************************************************************
  */
 
-#define BT_STACK_HFP_CODEC_TYPE    (BT_STACK_HFP_MSBC_SUPPORT + HFP_MEDIA_CODEC_CVSD)
+#define BT_STACK_HFP_CODEC_TYPE    (BT_STACK_HFP_MSBC_SUPPORT ? HFP_MEDIA_CODEC_MSBC : HFP_MEDIA_CODEC_CVSD)
 
 /* 角色配置（从 Kconfig 获取） */
 #ifdef CONFIG_BT_CLASSIC_ROLE_SOURCE
@@ -381,6 +386,10 @@ void bt_stack_classic_conn_ind(uint8_t conidx, uint16_t conhdl, gap_bdaddr_t *pe
 #endif
     
     CLOGD("BT classic connected");
+    if (peer_addr) {
+        s_classic_peer_addr = *peer_addr;
+        s_classic_peer_valid = true;
+    }
     
 #ifdef CONFIG_BT_CLASSIC_ROLE_SOURCE
     bt_gap_auth_req(conidx, 2);
@@ -413,6 +422,9 @@ void bt_stack_classic_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
             peer.addr[2], peer.addr[1], peer.addr[0], reason);
 
     bt_gap_save_lk_mem_to_nvs(conidx);
+    if (s_classic_peer_valid) {
+        bt_paired_record_update(&s_classic_peer_addr, BT_PAIRED_TRANSPORT_CLASSIC);
+    }
 
 #if (BT_STACK_CLASSIC_ROLE == BT_STACK_CLASSIC_SINK)
     bt_classic_scan_enable(3);
@@ -436,6 +448,13 @@ void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status)
     CLOG("bt_stack_classic_bond_ind:idx:%d,sta:0x%x", conidx, status);
     uint8_t info = status >> 8;
     uint8_t value = status & 0xff;
+
+    if (info == GAP_BT_LINK_AUTH_REQ && value == 0) {
+        bt_gap_save_lk_mem_to_nvs(conidx);
+        if (s_classic_peer_valid) {
+            bt_paired_record_update(&s_classic_peer_addr, BT_PAIRED_TRANSPORT_CLASSIC);
+        }
+    }
     
 #ifdef CONFIG_BT_CLASSIC_ROLE_SOURCE
     switch(info)
@@ -491,9 +510,7 @@ static void a2dp_connect_cmp(uint8_t conidx, uint16_t status)
 #endif
 #endif
 
-    if (status == 0) {
-        lisa_bt_classic_notify_profile(conidx, LISA_BT_PROFILE_A2DP, true);
-    }
+    lisa_bt_classic_notify_profile(conidx, LISA_BT_PROFILE_A2DP, status == 0);
 }
 
 static void a2dp_disconnect_cmp(uint8_t conidx, uint16_t status)
@@ -714,9 +731,7 @@ static void hfp_connect_cmp(uint8_t conidx, uint8_t type, uint16_t status)
 #endif
 #endif
 
-    if (status == 0) {
-        lisa_bt_classic_notify_profile(conidx, LISA_BT_PROFILE_HFP, true);
-    }
+    lisa_bt_classic_notify_profile(conidx, LISA_BT_PROFILE_HFP, status == 0);
 }
 
 static void hfp_disconnect_cmp(uint8_t conidx, uint16_t status)
@@ -852,4 +867,3 @@ static void hfp_call_ind(uint8_t conidx, uint8_t req_type, uint8_t call_type, ui
 #endif  // BT_CALL_PRESENT
 
 #endif  // BT_STACK_PRESENT
-

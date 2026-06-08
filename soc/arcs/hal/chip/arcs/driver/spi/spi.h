@@ -17,6 +17,7 @@
 #define SPI_CPOL                      (1UL << 1)
 #define SPI_SLAVE                     (1UL << 2)
 #define SPI_LSB                       (1UL << 3)
+#define SPI_BIDIR                     (1UL << 4)    // Bidirectional SPI (0: Normal, 1: Bidirectional on MOSI/SDIO)
 #define SPI_MERGE                     (1UL << 7)
 #define DATA_BITS_MASK                (0x1F << 8)
 #define DATA_BITS(data_bits)          (((data_bits) - 1) << 8)
@@ -30,6 +31,8 @@
 //#define WR_TRANCNT(num)               (((num) - 1) << 12)   // bit[20:12] @ 0x20 TRANSCTRL, Reserved
 #define RD_TRANCNT(num)                 ((num) - 1)     // bit[31:0] @ 0x1C RD_LEN [NEW]
 #define WR_TRANCNT(num)                 ((num) - 1)     // bit[31:0] @ 0x18 WR_LEN [NEW]
+
+#define DUMMY_CNT(num)                  ((((num) - 1) & 0x3UL) << 9) // bits[10:9] @ TRANSCTRL
 
 #define DQ_IO_MASK                      (0x3 << 22)     // bit[23:22] @ 0x20 TRANSCTRL
 #define DQ_IO_SINGLE                    (0x0 << 22)     //0x0: Regular (Single) mode
@@ -195,6 +198,7 @@ typedef union {
 #define SPI_SEND                      0x1
 #define SPI_RECEIVE                   0x2
 #define SPI_TRANSFER                  0x3
+#define SPI_SEQ_TX_RX                 0x4
 
 // SPI transfer information (Run-time)
 typedef struct _SPI_TRANSFER_INFO

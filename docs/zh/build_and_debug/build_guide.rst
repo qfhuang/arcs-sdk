@@ -15,7 +15,31 @@ ARCS SDK 采用 **CMake + Ninja + Kconfig** 三位一体的构建系统：
 - **Ninja**：高效增量编译（也支持 Unix Makefiles）
 - **Kconfig**：模块化内核配置系统，管理功能开关和参数
 
-构建入口为 SDK 根目录下的 ``build.sh`` 脚本，封装了完整的配置、编译、后处理流程。
+构建入口为 SDK 根目录下的 ``build.sh`` 脚本（Linux）和 ``build.ps1`` 脚本（Windows PowerShell），封装了完整的配置、编译、后处理流程。
+
+构建流程
+========
+
+Zig 工程附加要求
+----------------
+
+绝大多数基于 C 的 sample 或 app 不需要额外安装 Zig。
+但如果工程涉及 `labs/zig/adapter`、`samples/libraries/zig/*` 或 `test/zig/*`，则开发机必须预先安装 **Zig 0.13.0**。`labs/zig/adapter` 源码已随主仓分发，无需额外初始化 Zig 子模块。
+
+建议在开始构建前先执行：
+
+.. code-block:: shell
+
+   zig version
+
+期望输出应为：
+
+.. code-block:: text
+
+   0.13.0
+
+如果 `zig` 命令不存在，或者版本与文档要求不一致，Zig 相关 sample 在 CMake 配置阶段就可能失败。
+更完整的安装步骤和验证方法，请参见 `实验室 -> Zig 实验室 -> Zig 模块使用指南`。
 
 构建流程
 ========
@@ -24,12 +48,12 @@ ARCS SDK 采用 **CMake + Ninja + Kconfig** 三位一体的构建系统：
 
 ::
 
-   build.sh
+   build.sh / build.ps1
      │
      ├── 1. 解析命令行参数 (-S, -DBOARD, -C, ...)
      ├── 2. 发现开发工具 (cmake, ninja, 工具链)
      ├── 3. 自动查找 SDK 根目录 (ARCS_BASE)
-     │     └── 从 build.sh 所在目录向上逐级搜索
+     │     └── 从构建脚本所在目录向上逐级搜索
      │         通过标志文件 cmake/listenai-cmake-config.cmake 识别
      │
      ├── 4. CMake 配置阶段
@@ -82,8 +106,51 @@ build.sh 参数参考
    * - ``-D<var>=<val>``
      - 传递 CMake 变量，可多次使用
 
+build.ps1 参数参考
+==================
+
+Windows PowerShell 下可使用 ``build.ps1``，该脚本会先加载 ``env.ps1``，再调用 Windows 版本的 CMake 和 Ninja。
+``build.ps1`` 的命令行参数与 ``build.sh`` 保持一致，同时保留 ``-Source``、``-Build``、``-Board`` 等兼容写法。
+
+.. code-block:: powershell
+
+   .\build.ps1 [选项] -S <项目路径> -DBOARD=<板型>
+
+.. list-table::
+   :widths: 25 75
+   :header-rows: 1
+
+   * - 选项
+     - 说明
+   * - ``-S <path>``
+     - 指定项目源码路径（默认 ``samples/helloworld``）
+   * - ``-DBOARD=<板型>``
+     - 目标板型（默认 ``arcs_mini``，可指定 ``arcs_evb``）
+   * - ``-B <path>``
+     - 指定构建输出目录（默认 ``build``）
+   * - ``-C``
+     - 清理构建目录后重新构建
+   * - ``-t <target>``
+     - 指定构建目标（如 ``menuconfig``）
+   * - ``-j <N>`` / ``-j<N>``
+     - 并发构建任务数（默认 4）
+   * - ``-r``
+     - Release 模式（移除 DEBUG_PATH 信息）
+   * - ``-w``
+     - 将编译警告视为错误
+   * - ``-v``
+     - 显示详细的编译命令
+   * - ``-d``
+     - 调试模式（自动启用 ``-v``，附加 ninja 诊断输出）
+   * - ``-G <type>``
+     - 指定构建工具（``Ninja`` 或 ``Makefile``，默认 ``Ninja``）
+   * - ``-c <file>``
+     - 指定配置文件（默认 ``prj.conf``）
+   * - ``-D<var>=<val>``
+     - 传递 CMake 变量，可多次使用
+
 命令示例
---------
+========
 
 .. code-block:: shell
 
@@ -100,11 +167,24 @@ build.sh 参数参考
    ./build.sh -S samples/helloworld -DBOARD=my_board \
        -DBOARD_SEARCH_PATH=/path/to/my_boards
 
+Windows PowerShell：
+
+.. code-block:: powershell
+
+   # 基本编译
+   .\build.ps1 -S samples/helloworld -DBOARD=arcs_mini
+
+   # 使用 arcs_evb 清理并重新编译
+   .\build.ps1 -C -S samples/helloworld -DBOARD=arcs_evb
+
+   # 运行 menuconfig 配置界面
+   .\build.ps1 -S samples/helloworld -t menuconfig -DBOARD=arcs_mini
+
 
 环境变量
 ========
 
-``build.sh`` 依赖以下环境变量，均支持自动发现，通常无需手动设置：
+构建脚本依赖以下环境变量。Linux 下通常由 ``env.sh`` 自动设置；Windows 下由 ``env.ps1`` 设置，默认使用 ``%USERPROFILE%\.listenai\gcc`` 和 ``%USERPROFILE%\.listenai\listenai-tools``：
 
 .. list-table::
    :widths: 30 70
@@ -116,9 +196,9 @@ build.sh 参数参考
      - SDK 根目录路径。脚本从自身所在目录向上逐级搜索，通过标志文件
        ``cmake/listenai-cmake-config.cmake`` 自动识别 SDK 位置。
    * - ``LISTENAI_TOOLS_PATH``
-     - 构建工具路径（含 cmake、ninja 等）。脚本向上查找 ``listenai-dev-tools/listenai-tools/`` 目录自动设置。
+     - 构建工具路径（含 cmake、ninja、kconfig、menuconfig 等）。Linux 脚本向上查找 ``listenai-dev-tools/listenai-tools/`` 目录自动设置；Windows ``env.ps1`` 默认指向 ``%USERPROFILE%\.listenai\listenai-tools``。
    * - ``NUCLEI_TOOLCHAIN_PATH``
-     - GCC 交叉编译工具链路径。脚本向上查找 ``listenai-dev-tools/gcc/`` 目录自动设置。
+     - GCC 交叉编译工具链路径。Linux 脚本向上查找 ``listenai-dev-tools/gcc/`` 目录自动设置；Windows ``env.ps1`` 默认指向 ``%USERPROFILE%\.listenai\gcc``。
 
 如果自动发现失败（例如目录结构不符合约定），可手动导出：
 
@@ -127,6 +207,14 @@ build.sh 参数参考
    export ARCS_BASE=/path/to/arcs-sdk
    export LISTENAI_TOOLS_PATH=/path/to/listenai-dev-tools/listenai-tools
    export NUCLEI_TOOLCHAIN_PATH=/path/to/listenai-dev-tools/gcc
+
+Windows PowerShell 可使用：
+
+.. code-block:: powershell
+
+   $env:ARCS_BASE = "C:/listenai/arcs-sdk"
+   $env:LISTENAI_TOOLS_PATH = "$env:USERPROFILE/.listenai/listenai-tools"
+   $env:NUCLEI_TOOLCHAIN_PATH = "$env:USERPROFILE/.listenai/gcc"
 
 
 .. _external_project_integration:

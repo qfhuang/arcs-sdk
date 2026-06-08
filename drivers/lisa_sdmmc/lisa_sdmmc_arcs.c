@@ -29,6 +29,10 @@
 
 #include <lisa_log.h>
 
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#endif
+
 /* ========================================================================
  * DISK 常量定义
  * ======================================================================== */
@@ -49,8 +53,9 @@
  * ======================================================================== */
 
 typedef struct {
-    lisa_mutex_t *mutex;    /* 互斥锁 */
-    bool initialized;       /* 初始化标志 */
+    lisa_mutex_t *mutex;          /* 互斥锁 */
+    bool initialized;             /* 初始化标志 */
+    volatile bool xfer_in_flight; /* 扇区读写在途标志（system PM check_idle 用） */
 } lisa_sdmmc_priv_t;
 
 /* ===== DISK 设备静态实例 ===== */
@@ -180,6 +185,7 @@ static int arcs_sdmmc_read(lisa_device_t *dev, uint8_t *buff, uint32_t sector, u
     lisa_sdmmc_priv_t *priv = (lisa_sdmmc_priv_t *)dev->priv_data;
 
     DEVICE_LOCK(priv);
+    priv->xfer_in_flight = true;
 
     /* 检查缓冲区是否对齐 */
     if ((uint32_t)buff % CONFIG_LISA_SDMMC_ACCESS_BUFFER_ALIGN_SIZE != 0) {
@@ -194,6 +200,7 @@ static int arcs_sdmmc_read(lisa_device_t *dev, uint8_t *buff, uint32_t sector, u
             ret = gm_sdc_api_sdcard_sector_read(SD_PORT, current_sector, sectors_to_read, read_wrap_buffer);
             if (ret != 0) {
                 LISA_LOGE(LOG_TAG, "Disk read failed at sector %u, count %u: %d", current_sector, sectors_to_read, ret);
+                priv->xfer_in_flight = false;
                 DEVICE_UNLOCK(priv);
                 return LISA_DEVICE_ERR_IO;
             }
@@ -208,6 +215,7 @@ static int arcs_sdmmc_read(lisa_device_t *dev, uint8_t *buff, uint32_t sector, u
         ret = gm_sdc_api_sdcard_sector_read(SD_PORT, sector, count, buff);
         if (ret != 0) {
             LISA_LOGE(LOG_TAG, "Disk read failed at sector %u, count %u: %d", sector, count, ret);
+            priv->xfer_in_flight = false;
             DEVICE_UNLOCK(priv);
             return LISA_DEVICE_ERR_IO;
         }
@@ -217,6 +225,7 @@ static int arcs_sdmmc_read(lisa_device_t *dev, uint8_t *buff, uint32_t sector, u
 #endif
     }
 
+    priv->xfer_in_flight = false;
     DEVICE_UNLOCK(priv);
     return LISA_DEVICE_OK;
 }
@@ -241,6 +250,7 @@ static int arcs_sdmmc_write(lisa_device_t *dev, const uint8_t *buff, uint32_t se
     lisa_sdmmc_priv_t *priv = (lisa_sdmmc_priv_t *)dev->priv_data;
 
     DEVICE_LOCK(priv);
+    priv->xfer_in_flight = true;
 
     /* 检查缓冲区是否对齐 */
     if ((uint32_t)buff % CONFIG_LISA_SDMMC_ACCESS_BUFFER_ALIGN_SIZE != 0) {
@@ -257,6 +267,7 @@ static int arcs_sdmmc_write(lisa_device_t *dev, const uint8_t *buff, uint32_t se
             ret = gm_sdc_api_sdcard_sector_write(SD_PORT, current_sector, sectors_to_write, write_wrap_buffer);
             if (ret != 0) {
                 LISA_LOGE(LOG_TAG, "Disk write failed at sector %u, count %u: %d", current_sector, sectors_to_write, ret);
+                priv->xfer_in_flight = false;
                 DEVICE_UNLOCK(priv);
                 return LISA_DEVICE_ERR_IO;
             }
@@ -274,11 +285,13 @@ static int arcs_sdmmc_write(lisa_device_t *dev, const uint8_t *buff, uint32_t se
         ret = gm_sdc_api_sdcard_sector_write(SD_PORT, sector, count, (void *)buff);
         if (ret != 0) {
             LISA_LOGE(LOG_TAG, "Disk write failed at sector %u, count %u: %d", sector, count, ret);
+            priv->xfer_in_flight = false;
             DEVICE_UNLOCK(priv);
             return LISA_DEVICE_ERR_IO;
         }
     }
 
+    priv->xfer_in_flight = false;
     DEVICE_UNLOCK(priv);
     return LISA_DEVICE_OK;
 }
@@ -358,39 +371,131 @@ static const lisa_sdmmc_api_t arcs_sdmmc_api = {
 };
 
 /* ===== 设备初始化函数 ===== */
-static int arcs_sdmmc0_init(void)
-{
-    /* 初始化私有数据 */
-    memset(&sdmmc0_priv, 0, sizeof(sdmmc0_priv));
 
-    /* 创建互斥锁 */
-    sdmmc0_priv.mutex = lisa_mutex_create();
-    if (!sdmmc0_priv.mutex) {
+/* OS 资源初始化：仅在首次 _init_fn 调用一次，不参与 resume 路径 */
+static int arcs_sdmmc_init_resources(lisa_sdmmc_priv_t *priv)
+{
+    priv->mutex = lisa_mutex_create();
+    if (!priv->mutex) {
         LISA_LOGE(LOG_TAG, "Failed to create mutex");
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
+    return LISA_DEVICE_OK;
+}
 
-    /* 平台电源和时钟初始化 */
+/* HAL/硬件初始化：幂等，_init_fn 与 resume_restore 都会调用。
+ * 不分配资源、不创建 OS 对象。仅做平台电源/时钟与 pinmux，
+ * 探卡（sdmmc_hard_init）继续走懒加载，由 arcs_sdmmc_probe 触发。 */
+static int arcs_sdmmc_init_hw(lisa_sdmmc_priv_t *priv)
+{
     int ret = sdmmc_platform_init();
     if (ret != 0) {
         LISA_LOGE(LOG_TAG, "SDMMC platform init failed: %d", ret);
         return LISA_DEVICE_ERR_INIT_FAIL;
     }
 
-    sdmmc0_priv.initialized = false;
+    /* 平台刚（重新）上电，旧的探卡状态作废，等下次 probe 再探。 */
+    priv->initialized = false;
+    priv->xfer_in_flight = false;
 
     lisa_sdio_pinmux();
+
+    return LISA_DEVICE_OK;
+}
+
+static int arcs_sdmmc0_init(void)
+{
+    /* 初始化私有数据 */
+    memset(&sdmmc0_priv, 0, sizeof(sdmmc0_priv));
+
+    int ret = arcs_sdmmc_init_resources(&sdmmc0_priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    ret = arcs_sdmmc_init_hw(&sdmmc0_priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
 
     LISA_LOGD(LOG_TAG, "SDMMC device registered (platform initialized, call lisa_sdmmc_probe to detect card)");
 
     return LISA_DEVICE_OK;
 }
 
+#if CONFIG_LISA_PM
+/* ===== System PM 三回调 =====
+ *
+ * 契约：
+ * - check_idle 只读 priv->xfer_in_flight；不取 mutex、不访问 HAL，避免 PM
+ *   临界区阻塞。xfer_in_flight 在 arcs_sdmmc_read / arcs_sdmmc_write
+ *   入口置 1、所有返回路径（含错误）清 0，覆盖整个扇区 DMA 区间。
+ * - prepare_suspend：HAL 未暴露 *_Uninitialize / PowerControl，
+ *   且 sdmmc_platform_init / sdmmc_hard_init 不可逆。这里仅清 initialized，
+ *   令下次 probe 重新探卡。read/write 路径上的 mutex 与 wrap buffer 跨睡眠保留。
+ * - resume_restore 复用 arcs_sdmmc_init_hw 重做平台电源/时钟与 pinmux；
+ *   probe 由业务侧（FS / 应用）唤醒后按需重新触发。
+ *
+ * Red-line check：
+ *   1) _init_hw 不调 lisa_mutex_create / 堆分配                                ✓
+ *   2) prepare_suspend 不释放 priv->mutex                                      ✓
+ *   3) prepare_suspend 不调 lisa_mem_free（wrap buffer 是静态段，无需 free）   ✓
+ *   4) prepare_suspend 仅清 initialized 业务字段；不 memset 整个 priv          ✓
+ *   5) resume_restore 不重建 OS 资源                                           ✓
+ *   6) check_idle 只读 priv，无 lock / HAL / log                               ✓
+ *   7) _init_hw 幂等：sdmmc_platform_init 重复调用安全，pinmux 是写寄存器       ✓
+ */
+static int32_t arcs_sdmmc_pm_check_idle(void *ctx)
+{
+    lisa_sdmmc_priv_t *priv = (lisa_sdmmc_priv_t *)ctx;
+    if (priv == NULL) {
+        return 1; /* 上下文异常时允许睡眠，不阻塞整机 */
+    }
+    return priv->xfer_in_flight ? 0 : 1;
+}
+
+static int32_t arcs_sdmmc_pm_prepare_suspend(void *ctx)
+{
+    lisa_sdmmc_priv_t *priv = (lisa_sdmmc_priv_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+    /* HAL 无 Uninitialize / PowerControl 显式接口；仅复位探卡标记，
+     * 唤醒后 arcs_sdmmc_probe 走 sdmmc_hard_init 重新探卡。
+     * mutex / wrap buffer 跨睡眠保留。 */
+    priv->initialized = false;
+    return 0;
+}
+
+static int32_t arcs_sdmmc_pm_resume_restore(void *ctx)
+{
+    lisa_sdmmc_priv_t *priv = (lisa_sdmmc_priv_t *)ctx;
+    if (priv == NULL) {
+        return -1;
+    }
+    return arcs_sdmmc_init_hw(priv);
+}
+
+static const lisa_pm_system_ops_t arcs_sdmmc_pm_ops = {
+    .check_idle      = arcs_sdmmc_pm_check_idle,
+    .prepare_suspend = arcs_sdmmc_pm_prepare_suspend,
+    .resume_restore  = arcs_sdmmc_pm_resume_restore,
+};
+#endif /* CONFIG_LISA_PM */
+
+#if CONFIG_LISA_PM
+#define ARCS_SDMMC0_PM_OPS_PTR (&arcs_sdmmc_pm_ops)
+#else
+#define ARCS_SDMMC0_PM_OPS_PTR NULL
+#endif
+
 /* ===== 设备注册 ===== */
-LISA_DEVICE_REGISTER(sdmmc0,                       /* 设备名称 */
-                     &arcs_sdmmc_api,               /* API 指针 */
-                     &sdmmc0_priv,                  /* 私有数据指针 */
-                     NULL,                         /* 用户数据 */
-                     arcs_sdmmc0_init,              /* 初始化函数 */
-                     LISA_DEVICE_LEVEL_NORMAL,      /* 级别 */
-                     CONFIG_LISA_SDMMC_INIT_PRIORITY); /* 优先级 */
+LISA_DEVICE_REGISTER_PM(sdmmc0,                            /* 设备名称 */
+                        &arcs_sdmmc_api,                   /* API 指针 */
+                        &sdmmc0_priv,                      /* 私有数据指针 */
+                        NULL,                              /* 用户数据 */
+                        arcs_sdmmc0_init,                  /* 初始化函数 */
+                        LISA_DEVICE_LEVEL_NORMAL,          /* 级别 */
+                        CONFIG_LISA_SDMMC_INIT_PRIORITY,   /* 优先级 */
+                        ARCS_SDMMC0_PM_OPS_PTR,            /* system PM ops */
+                        NULL                               /* wakeup ops */);

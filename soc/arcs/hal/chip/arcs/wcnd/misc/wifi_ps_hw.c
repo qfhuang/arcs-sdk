@@ -123,7 +123,8 @@ int32_t wifi_ps_hw_init(void)
     IP_AON_CTRL->REG_AON_WF_WAKEUP_TIME.bit.CFG_CORE_RADIOWAKEUPTIME = 130;
     IP_AON_CTRL->REG_AON_WF_WAKEUP_TIME.bit.CFG_WF_RADIOWAKEUPTIME   = 64;
 
-#if defined(CONFIG_PM) && defined(PSRAM_HEAP)
+#if defined(CONFIG_PM) && defined(CONFIG_PM_PSRAM)
+    #if 0 /*One power supply*/
     IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.EN_LDO_VMEM_FORCEDATA = 1;
     IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.EN_LDO_VMEM_FORCE = 1;
 
@@ -132,8 +133,14 @@ int32_t wifi_ps_hw_init(void)
 
     IP_AON_CTRL->REG_AON_FRC_CTRL1.bit.EN_BG_FINE_FORCEDATA = 1;
     IP_AON_CTRL->REG_AON_FRC_CTRL1.bit.EN_BG_FINE_FORCE = 1;
+
+    #else
+    //IP_AON_CTRL->REG_AON_LDO_VMEM.bit.TUNE_LDOVMEM = 5; /*For vddio2 buck*/
+    IP_AON_CTRL->REG_AON_TUNE1.bit.TUNE_LDOCORE = 53; /*For vddcore buck*/
+    IP_AON_CTRL->REG_EFU_LOAD_REG.bit.LDEFU_TUNE_LDOCORE = 1;
+    #endif
 #endif
-    //IP_AON_CTRL->REG_AON_LDO_VMEM.bit.TUNE_LDOVMEM   = 5;
+
     //IP_NEW_DFE->REG_AGC_TOP_CFG0.bit.REG_CD_EN = 0;
 
     return 0;

@@ -15,8 +15,8 @@ extern const char *device_id_str_get(void);
 #define BOOT_ADB_CHERRYUSB_EP_MPS 64
 #endif
 
-#define BOOT_ADB_CHERRYUSB_VID 0x12D1
-#define BOOT_ADB_CHERRYUSB_PID 0x107E
+#define BOOT_ADB_CHERRYUSB_VID 0x0483  /* STMicroelectronics */
+#define BOOT_ADB_CHERRYUSB_PID 0x0adb /* Android Debug Bridge (ADB) device */
 #define BOOT_ADB_CHERRYUSB_DESC_SIZE 23
 #define BOOT_ADB_CHERRYUSB_CONFIG_SIZE (9 + BOOT_ADB_CHERRYUSB_DESC_SIZE)
 

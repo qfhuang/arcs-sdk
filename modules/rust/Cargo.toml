@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members  = ["arcs", "arcs-macros", "arcs-embassy"]
+
+[workspace.package]
+edition      = "2021"
+rust-version = "1.83"
+license      = "Apache-2.0"
+
+[workspace.dependencies]
+log              = { version = "0.4", default-features = false }
+heapless         = { version = "0.8" }
+embedded-hal           = { version = "1.0", default-features = false }
+embedded-io            = { version = "0.6", default-features = false }
+embedded-storage       = { version = "0.3", default-features = false }
+embedded-graphics-core = { version = "0.4", default-features = false }

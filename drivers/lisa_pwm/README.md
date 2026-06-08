@@ -7,13 +7,16 @@
 - **设备支持**: PWM0 控制器
   - 基于 GPT0（通用定时器）实现
   - 8 个独立 PWM 通道（Channel 0-7）
-  - 每个通道可配置不同的频率、占空比和极性
+  - 每个通道可配置不同的频率、占空比、输出模式和极性
 - **频率控制**: 智能时钟分频选择
   - 自动选择最优时钟分频（÷1/2/4/8/16/32/64/128）
   - 支持宽频率范围（取决于系统 PCLK，典型范围 12Hz-100MHz）
   - 支持在相同分频范围内连续动态调整
 - **占空比控制**: 0%-100% 占空比，精度 1%（支持完整范围）
+- **输出模式配置**: 支持边沿对齐（Edge Aligned）与中心对齐（Center Aligned）
 - **极性配置**: 支持正常极性（高电平有效）与反转极性（低电平有效）
+  - 中心对齐模式使用硬件极性翻转
+  - 边沿对齐模式使用 `100% - duty` 模拟反转极性
 - **线程安全**: 内部使用互斥锁保护，可在多线程环境中安全使用
 
 ## 配置选项
@@ -25,7 +28,8 @@
 CONFIG_LISA_PWM=y
 ```
 
-PWM 驱动默认使用 PCLK 时钟源和 Edge Aligned 输出模式，无需额外配置。
+PWM 驱动默认使用 PCLK 时钟源和 Edge Aligned 输出模式，无需额外配置。需要 Center Aligned 输出或反转极性时，可通过 `lisa_pwm_configure()` 配置通道属性。
+`lisa_pwm_config_t` 应零初始化或完整指定所有字段；零初始化时，`mode` 默认为 `LISA_PWM_MODE_EDGE_ALIGNED`，`polarity` 默认为 `LISA_PWM_POLARITY_NORMAL`。
 
 ## API 接口
 
@@ -36,7 +40,7 @@ int lisa_pwm_configure(lisa_device_t *dev, uint32_t channel, const lisa_pwm_conf
 int lisa_pwm_get_config(lisa_device_t *dev, uint32_t channel, lisa_pwm_config_t *config);
 ```
 
-配置 PWM 通道的属性（如极性）。
+配置 PWM 通道的属性（输出模式、极性）。
 
 ### 控制接口
 
@@ -109,7 +113,7 @@ lisa_pwm_disable(pwm, 0);
 - 0% 占空比：输出低电平（正常极性）或高电平（反转极性）
 - 100% 占空比：输出高电平（正常极性）或低电平（反转极性）
 
-### 配置极性
+### 配置输出模式与极性
 
 ```c
 #include "lisa_pwm.h"
@@ -120,9 +124,10 @@ if (!lisa_device_ready(pwm)) {
     return -1;
 }
 
-// 2. 配置通道 0 为反转极性（低电平有效）
+// 2. 配置通道 0 为中心对齐 + 反转极性（低电平有效）
 lisa_pwm_config_t config = {
     .polarity = LISA_PWM_POLARITY_INVERTED,
+    .mode = LISA_PWM_MODE_CENTER_ALIGNED,
 };
 lisa_pwm_configure(pwm, 0, &config);
 
@@ -214,7 +219,7 @@ void lisa_pwm_pinmux()
 
 ### 支持的通道
 
-PWM0 控制器支持 8 个独立通道（Channel 0-7），每个通道可配置不同的频率、占空比和极性。
+PWM0 控制器支持 8 个独立通道（Channel 0-7），每个通道可配置不同的频率、占空比、输出模式和极性。
 
 ### PWM 时钟配置特性表
 
@@ -224,15 +229,15 @@ PWM0 控制器支持 8 个独立通道（Channel 0-7），每个通道可配置�
 | **通道数** | 8 个独立通道 |
 | **计数器位数** | 16 位 |
 | **时钟源** | PCLK（外设时钟） |
-| **输出模式** | Edge Aligned（边沿对齐） |
+| **输出模式** | Edge Aligned（边沿对齐）、Center Aligned（中心对齐） |
 | **支持分频** | 1/2/4/8/16/32/64/128 |
-| **频率范围** | 12Hz-100MHz（@PCLK=100MHz） |
+| **频率范围** | Edge: 12Hz-100MHz；Center: 6Hz-50MHz（@PCLK=100MHz） |
 | **占空比精度** | 1%（0%-100%） |
 | **适用场景** | 电机控制、LED调光、信号生成 |
 
 **说明**：
-- 当前驱动使用 PCLK 时钟源和 Edge Aligned 模式
-- HAL 层还支持 XTAL/EXT 时钟源和 Central Aligned 模式（当前未使用）
+- 当前驱动固定使用 PCLK 时钟源
+- 输出模式可通过 `lisa_pwm_config_t.mode` 选择，默认 `LISA_PWM_MODE_EDGE_ALIGNED`
 
 ## 频率配置说明
 
@@ -256,8 +261,10 @@ PWM 驱动使用 PCLK（外设时钟）作为基准时钟，支持 8 种分频�
 **计算公式**:
 ```
 有效时钟 = PCLK ÷ 2^shift
-最小频率 = 有效时钟 / 65535
-最大频率 = 有效时钟 / 1
+边沿对齐最小频率 = 有效时钟 / 65535
+中心对齐最小频率 = 有效时钟 / (2 × 65535)
+边沿对齐最大频率 = 有效时钟 / 1
+中心对齐最大频率 = 有效时钟 / 2
 ```
 
 ### 频率选择策略
@@ -287,7 +294,18 @@ lisa_pwm_set(pwm, 0, 123, 50);     // ✓ 返回 0，自动重新配置
 lisa_pwm_set(pwm, 0, 50000, 50);   // ✓ 返回 0，自动重新配置
 ```
 
-## 极性配置
+## 输出模式与极性配置
+
+PWM 支持两种输出模式：
+
+- `LISA_PWM_MODE_EDGE_ALIGNED` - 边沿对齐模式
+  - 默认模式
+  - 硬件不支持通过极性位直接翻转波形
+  - 配置反转极性时，驱动会将写入 HAL 的占空比转换为 `100% - duty`
+
+- `LISA_PWM_MODE_CENTER_ALIGNED` - 中心对齐模式
+  - 适用于需要中心对齐波形的场景
+  - 硬件支持极性翻转，驱动直接配置 HAL 极性位
 
 PWM 支持两种输出极性：
 
@@ -301,12 +319,28 @@ PWM 支持两种输出极性：
   - 占空比表示低电平时间比例
   - 适用于需要低电平驱动的设备
 
+示例：
+
+```c
+lisa_pwm_config_t config = {
+    .polarity = LISA_PWM_POLARITY_INVERTED,
+    .mode = LISA_PWM_MODE_EDGE_ALIGNED,
+};
+lisa_pwm_configure(pwm, 0, &config);
+
+/* Edge Aligned + Inverted: 用户请求 30% 低电平有效占空比，
+ * 驱动实际向 HAL 写入 70% 占空比以模拟反相。
+ */
+lisa_pwm_set(pwm, 0, 5000, 30);
+```
+
 ## 参数范围
 
 | 参数 | 范围 | 说明 |
 |------|------|------|
-| 频率 | 12 Hz – 100 MHz | 实际范围取决于 PCLK（100MHz 时约 12Hz-100MHz） |
+| 频率 | 约 6 Hz – 100 MHz | 实际范围取决于 PCLK 和输出模式 |
 | 占空比 | 0% – 100% | 精度 1%，支持完整范围（0%和100%通过直接控制输出电平实现） |
+| 输出模式 | Edge Aligned / Center Aligned | 默认 Edge Aligned |
 | 通道数 | 0 – 7 | 8 个独立通道 |
 
 ## 注意事项
@@ -318,10 +352,11 @@ PWM 支持两种输出极性：
 5. **连续调用支持**: 可在同一时钟分频范围内连续多次调用 `lisa_pwm_set()` 修改频率和占空比
 6. **跨分频自动处理**: 驱动会自动检测并处理跨时钟分频的频率切换，无需手动禁用通道
 7. **频率兼容性检查**: 如果新频率需要不同的时钟分频，驱动会自动重新配置分频器
-8. **极性配置建议**: 极性修改建议在通道禁用状态下进行
+8. **模式与极性配置**: 建议先调用 `lisa_pwm_configure()` 配置模式与极性，再调用 `lisa_pwm_set()` 设置频率和占空比；`lisa_pwm_config_t` 应零初始化或完整指定所有字段
 9. **通道独立性**: 8 个通道完全独立，每个通道的时钟分频、频率、占空比互不影响
 10. **线程安全**: 驱动内部使用互斥锁保护，支持多线程并发访问
 11. **时钟依赖**: PWM 输出频率依赖于系统 PCLK 配置（典型值 24/48/100 MHz）
+12. **边沿对齐反相**: Edge Aligned 模式硬件不支持极性翻转，驱动通过 `100% - duty` 模拟反转极性；Center Aligned 模式使用硬件极性翻转
 
 ## 返回值说明
 
