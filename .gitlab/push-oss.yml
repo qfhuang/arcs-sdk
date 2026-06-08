@@ -6,7 +6,7 @@ push_oss:
   dependencies:
     - build_docs   # 明确声明依赖 build_docs job 的 artifacts
   rules:
-    - if: '$CI_COMMIT_BRANCH == "master"'
+    - when: never
   before_script:
     - pwd && ls -ls && ls -l docs/output/ && ls -l /opt/ossutil64 && chmod +x /opt/ossutil64
     # 配置 OSS
