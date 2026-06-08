@@ -22,53 +22,15 @@ config MEM_PSRAM_SIZE
     hex
     default 0x00800000
 
-config MAIN_TASK_STACK_SIZE
-    int
-    default 2048
+# BOARD_* shim: standalone build 接住 boot_standalone.cmake 注入的
+# CONFIG_BOARD_<X>=y。super build 走 boards/<name>/Kconfig 正本, 不
+# source 本文件, 避免与正本同名重复定义双触发 select 链。
+config BOARD_ARCS_EVB
+    bool "Target board is arcs_evb (set by boot_standalone.cmake)"
 
-config MAIN_TASK_PRIORITY
-    int
-    default 1
+config BOARD_ARCS_MINI
+    bool "Target board is arcs_mini (set by boot_standalone.cmake)"
 
-choice BOOT_APP_CORE
-    prompt "Application target core"
-    default BOOT_APP_CORE_CP
-    help
-      Select which core the application runs on.
-
-config BOOT_APP_CORE_AUTO
-    bool "Auto-detect from image header"
-    help
-      Read target core from the target_core field written by mkhdr -f.
-      When the flag is absent (legacy image), falls back to the
-      BOOT_APP_CORE_AUTO_FALLBACK choice below.
-
-config BOOT_APP_CORE_CP
-    bool "CP core (force)"
-    help
-      Always start the application on the CP core via software reset.
-      Ignores image header flags.
-
-config BOOT_APP_CORE_AP
-    bool "AP core (force, direct call)"
-    help
-      Always call the application entry point directly on the AP core.
-      Ignores image header flags.
-
-endchoice
-
-choice BOOT_APP_CORE_AUTO_FALLBACK
-    prompt "Auto-detect fallback core (legacy image)"
-    default BOOT_APP_CORE_AUTO_FALLBACK_CP
-    depends on BOOT_APP_CORE_AUTO
-    help
-      When auto-detect is enabled but the app image does not contain
-      a valid target core flag, fall back to this core selection.
-
-config BOOT_APP_CORE_AUTO_FALLBACK_CP
-    bool "CP core"
-
-config BOOT_APP_CORE_AUTO_FALLBACK_AP
-    bool "AP core"
-
-endchoice
+config BOARD_VENUSA_RD_EVB
+    bool "Target board is venusa_rd_evb (set by boot_standalone.cmake)"
+    select SOC_CSK7002G6U

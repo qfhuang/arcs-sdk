@@ -7,7 +7,9 @@ if(CONFIG_LISA_UART_DEVICE)
 
 listenai_library_named(lisa_uart_device)
 
-listenai_library_sources_ifdef(CONFIG_SOC_ARCS  lisa_uart_arcs.c)
+if(CONFIG_SOC_ARCS OR CONFIG_SOC_VENUSA)
+    listenai_library_sources(lisa_uart_arcs.c)
+endif()
 
 listenai_include_directories(.)
 

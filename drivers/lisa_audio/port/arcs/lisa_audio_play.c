@@ -570,7 +570,12 @@ static uint32_t process_mono_data(const void *input,
 
 int arcs_audio_play_write(lisa_audio_play_priv_t *priv, const void *buffer, uint32_t samples)
 {
-    if (!buffer || samples == 0) {
+    if (!priv || !buffer || samples == 0) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    if (!priv->free_queue || !priv->play_queue) {
+        LOGE("Play runtime is not configured");
         return LISA_DEVICE_ERR_INVALID;
     }
 

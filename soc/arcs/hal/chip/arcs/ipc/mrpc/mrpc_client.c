@@ -2,9 +2,10 @@
 #include <stdint.h>
 #include "ls_err.h"
 #include "ipc.h"
+#include "ipc_msg.h"
 #include "mrpc.h"
 
-struct ipc_ep *mrpc_client_wl_ep;
+struct ipc_ep *mrpc_client_comm_ep;
 
 int32_t mrpc_msg_send_from(struct ipc_ep *ep_client, void *data, int32_t len, void *resp)
 {
@@ -22,16 +23,6 @@ int32_t mrpc_msg_send_from(struct ipc_ep *ep_client, void *data, int32_t len, vo
     return 0;
 }
 
-struct ipc_ep * mrpc_client_create(uint32_t ipc_chan_local, uint32_t ipc_chan_remote, uint32_t local_eid, uint32_t remote_eid)
-{
-    struct ipc_ep *client_ep;
-
-    if ((client_ep = ipc_ep_register(ipc_chan_local, ipc_chan_remote, local_eid, remote_eid, NULL, NULL)))
-        rtos_mutex_create(&client_ep->lock);
-
-    return client_ep;
-}
-
 int32_t mrpc_msg_send(void *data, int32_t len, void *resp)
 {
 #ifdef IPC_DEBUG
@@ -39,7 +30,7 @@ int32_t mrpc_msg_send(void *data, int32_t len, void *resp)
 
     ipc_dbg("MRPC client send: type=%d, idx=%d, len=%d\n", hdr->id >> 24, hdr->id & 0xFFFFFF, len);
 #endif
-    return mrpc_msg_send_from(mrpc_client_wl_ep, data, len, resp);
+    return mrpc_msg_send_from(mrpc_client_comm_ep, data, len, resp);
 }
 
 /*
@@ -52,7 +43,9 @@ int32_t mrpc_msg_send(void *data, int32_t len, void *resp)
  */
 struct ipc_ep * mrpc_client_init(uint32_t ipc_chan_local, uint32_t ipc_chan_remote, uint32_t local_eid, uint32_t remote_eid)
 {
-    mrpc_client_wl_ep = mrpc_client_create(ipc_chan_local, ipc_chan_remote, local_eid, remote_eid);
+    mrpc_client_comm_ep = ipc_ep_register(ipc_chan_local, ipc_chan_remote, local_eid, remote_eid, NULL, NULL);
+    if (mrpc_client_comm_ep != NULL)
+        rtos_mutex_create(&mrpc_client_comm_ep->lock);
 
-    return mrpc_client_wl_ep;
+    return mrpc_client_comm_ep;
 }

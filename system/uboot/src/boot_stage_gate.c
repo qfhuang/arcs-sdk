@@ -1,9 +1,6 @@
 #include "boot_stage_gate.h"
 
-static bool boot_stage_gate_has_persistent_recovery(const struct boot_config *cfg)
-{
-    return boot_config_has_recovery_request(cfg);
-}
+#include "boot_config.h"
 
 static void boot_stage_gate_note_persistent_recovery(uint32_t *boot_info_raw)
 {
@@ -51,7 +48,7 @@ static void boot_stage_gate_note_transient_recovery(uint32_t *boot_info_raw)
     }
 }
 
-bool boot_stage_gate_should_enter_second_stage(uint32_t *boot_info_raw, const struct boot_config *cfg)
+bool boot_stage_gate_should_enter_second_stage(uint32_t *boot_info_raw, bool persistent_recovery)
 {
     union {
         struct boot_info info;
@@ -74,7 +71,7 @@ bool boot_stage_gate_should_enter_second_stage(uint32_t *boot_info_raw, const st
         }
     }
 
-    if (!boot_stage_gate_has_persistent_recovery(cfg)) {
+    if (!persistent_recovery) {
         return false;
     }
 

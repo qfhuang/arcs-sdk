@@ -1,5 +1,150 @@
 # Change Log
 
+## [Unreleased]
+
+### Added:
+  - 语言绑定:
+    - rust: 新增 Rust no_std 语言支持（MVP）
+      - 目标三元组 `riscv32imac-unknown-none-elf`，验证板型 `arcs_evb`
+      - 提供 `arcs` crate，覆盖模块 log、thread、sync（Mutex/Semaphore/Channel）、gpio、uart
+      - `arcs::entry!` 宏统一注入 panic handler、global allocator 与 log 初始化
+      - 新增示例 `samples/libraries/rust/helloworld` 与 `samples/libraries/rust/blinky`
+      - 新增 `test/rust/binding_test`（已在 arcs_evb 上验证 8/8 通过）
+      - CI 新增 `rust:lint` / `rust:build` / `rust:bindgen-drift` / `rust:onboard-binding-test` 四个 job（最后一个为 manual / scheduled）
+    - rust: R1 新增 embedded-hal 1.0 + embedded-io 0.6 trait 适配层
+      - 新增 host 编译的 `arcs-macros` crate，提供 `#[arcs::main]` 属性宏（固定导出符号 `rust_main`）；`arcs::entry!` 保留（两者二选一）
+      - `GpioPin`（由 `Gpio::pin(n)` 取得）实现 `OutputPin` / `InputPin` / `StatefulOutputPin`；`Uart` 实现 `embedded_io::{Read, Write}`；`Delay` 实现 `DelayNs`
+      - `embedded-hal` 为默认开启的 feature（可用 `--no-default-features` 关闭以编译掉 trait 实现）
+      - 破坏性变更（pre-1.0）：`Uart::read` 改名为 `read_bytes`，避免与 `embedded_io::Read::read` 冲突
+      - 新增示例 `samples/libraries/rust/eh_blink`；`binding_test` 升级为 10/10（已在 arcs_evb 实板验证）
+    - rust: R2 新增 I2C 与 SPI 外设绑定
+      - `sys::i2c` + `hal::i2c::I2c`（主机模式 configure/write/read/write_read/probe），实现 `embedded_hal::i2c::I2c`
+      - `sys::spi` + `hal::spi::Spi`（configure/transfer/write/read；lisa SPI 为异步完成，封装内部注册完成回调并以信号量阻塞，对外呈现同步 API），实现 `embedded_hal::spi::SpiBus<u8>`
+      - `arcs::Error` 增加 `embedded_hal::i2c::Error` 与 `embedded_hal::spi::Error` 实现
+      - 新增示例 `samples/libraries/rust/i2c_scan`（I2C 总线扫描）与 `samples/libraries/rust/spi_loopback`（SPI 全双工/回环），均已在 arcs_evb 实板验证
+      - 修复 `sys::spi::SpiConfig` 枚举字段宽度的 ABI 错误（C enum 为 4 字节，应为 u32 而非 u8；曾导致 master_mode 错位、传输完成中断不触发而超时）
+      - `rust:bindgen-drift` CI 规则纳入 `drivers/lisa_i2c` / `drivers/lisa_spi` 头文件变更
+    - rust: R3 新增 PWM / RTC / ADC / Flash 外设绑定
+      - `sys::pwm` + `hal::pwm::Pwm`（configure/set_duty_percent/enable/disable），实现 `embedded_hal::pwm::SetDutyCycle`
+      - `sys::rtc` + `hal::rtc::Rtc` + `DateTime`（set/now；year 为 2000 起偏移；embedded-hal 1.0 无 RTC trait，仅原生 API）
+      - `sys::adc` + `hal::adc::Adc`（configure_channel/read + `raw_to_mv`；通道 6/7 为内部 VBAT/TEMP；embedded-hal 1.0 无阻塞 ADC trait，仅原生 API）
+      - `sys::flash` + `hal::flash::Flash`（read/write/erase/capacity），实现 `embedded_storage::nor_flash::{ReadNorFlash, NorFlash}`；新增 `embedded-storage = 0.3` 依赖（并入 embedded-hal feature）
+      - `arcs::Error` 增加 `embedded_hal::pwm::Error` 与 `embedded_storage::nor_flash::NorFlashError` 实现
+      - `binding_test` 扩展至 14/14（新增 pwm_configure / rtc_set_get / adc_read / flash_scratch 子测试），新增示例 `samples/libraries/rust/adc_log`；均已在 arcs_evb 实板验证
+      - `rust:bindgen-drift` 纳入 `drivers/lisa_{adc,flash,pwm,rtc}` 头文件变更
+    - rust: R4 新增系统复位与 panic 恢复（调试基础设施）
+      - 新增 `arcs::reboot()`（绑定 `sys_platform_sw_full_reset`，整片软复位，不保留 SRAM）
+      - 新增 opt-in cargo feature `panic-reboot`：Rust panic 先记录日志再触发软复位（恢复），替代默认的 ebreak→SDK 故障处理器挂死（默认关闭，保留可调试的挂起行为）
+      - 新增示例 `samples/libraries/rust/panic_reboot`，已在 arcs_evb 实板验证（panic 记录 `panicked at <file:line>` → 软复位 → 重启循环）
+      - RTT 日志已接通：新增示例 `samples/libraries/rust/rtt_log`（`CONFIG_LOG_BACKEND_SEGGER_RTT=y`），Rust `log` 经 easylogger 输出钩子改道 `SEGGER_RTT_printf`，无需 Rust 侧改动。固件侧已在 arcs_evb 验证（开启 RTT 后端后 UART 日志在 easylogger 初始化后停止＝输出已改道 RTT，固件继续在 CP 核运行）
+      - 主机侧 RTT 读取已验证（J-Link PLUS V11 + J-Link 软件 V9.46，cJTAG 接 CP 核 core1）：经 J-Link 读出 `rtt_log` 的 Rust 日志（`rtt_log: tick 0/1/2...`）。注意旧版 J-Link V7.52a 无法解析 ARCS RISC-V cJTAG（回退 ARM7），需 V9.46+；RTT 控制块在 J-Link 默认搜索范围之下，需按 `_SEGGER_RTT` 符号地址读取
+      - 修复 SDK RTT 后端 bug：`system/log/lisa_log_backend_segger_rtt.c` 误用 `SEGGER_RTT_printf` 把非 NUL 结尾的日志缓冲当格式串，导致首行之后全是乱码；改为 `SEGGER_RTT_Write(0, log, len)`
+      - 暂缓：真正的 defmt 框架接入；「跨复位持久化 panic 记录」需保留式 RAM/复位策略（arcs 故障为挂起、软复位为整片复位不保留 SRAM）
+    - rust: R5 新增 PSRAM/SRAM 双区分配器与 Display 支持
+      - `sys::mem` + `heap::{Zone, alloc_in, dealloc_in, zone_of}` + `RawBox<T>`（区分物理池的 Box，稳定版无需 allocator_api）。PSRAM 走 `lisa_mem_align_alloc`，内部 SRAM 走 `inram_malloc`（注意 `lisa_mem_sram_alloc` 实为 PSRAM 别名，非真 SRAM）。实板验证：SRAM=0x2001_xxxx、PSRAM=0x2880_xxxx
+      - `sys::display` + `hal::display::Display`（get_capabilities/write/blanking/set_brightness）+ `FrameBuffer`（PSRAM 整屏 RGB565 帧缓冲，实现 `embedded_graphics_core::DrawTarget`）；新增 `embedded-graphics-core = 0.4` 依赖（并入 embedded-hal feature）
+      - `binding_test` 扩展至 15/15（新增 dual_alloc 子测试）；新增示例 `samples/libraries/rust/display_gfx`（embedded-graphics 在 ST7789P3 上绘制，已实板验证面板初始化+绘制+刷新）
+
+## [0.1.7] - 2026-05-22:
+
+- All changes since 0.1.6
+
+### Changed:
+  - boot/uboot:
+    - 多轮子模块升级，引入 store-based recovery、SHA-256 HSU OTA 校验和 CRC32 hardening
+    - 支持 mixed nor+sdraw OTA target、SDMMC RAW-only 与 BOOT_OTA_SKIP_UNCHANGED 开关
+    - libuboot_api.a 拆库、arcs_evb 接入 display OTA UI
+    - 优化 boot 占用 SRAM，引入 boot_info_store 抽象层与 flash 默认后端
+  - runtime_ops 解耦:
+    - lisa_sdmmc 和 components/adb 改用 runtime_ops，消除对 boot_watchdog/uboot 的反向依赖
+    - 删除过时 boot_watchdog 并下沉 uboot 资源
+    - lisa_flash 移除对 ARCS_HAL_IPC 的强制依赖
+  - hal:
+    - wifi_bt 库多版本滚动更新到 20260430
+    - 修复 IPC print bounds 与 sdmmc erase 问题
+  - modem/4G:
+    - 优化 ml307 4G 传输速率与默认传输编码模式
+    - 规整 modem 速率测试示例命名与文档
+  - drivers:
+    - lisa_pwm 支持模式极性配置
+    - cherryusb/adb 接入 boot recovery handshake 校验
+  - soc/dual_core: 双核 WiFi 内存布局抽到 Kconfig，跨核地址访问加固
+  - soc/arcs/hal: urpc 线程 stack 支持 Kconfig 配置
+  - ci:
+    - AI review 从 Anthropic Messages API 迁移到 OpenAI Responses API
+    - 大 MR 自动切换概要审查模式并跳过 modules/ 第三方库
+    - submodule 缓存清理 stale lock，AI review 切换至 docker_codex_cli runner
+  - modules/mbedtls: 优化 socket 适配
+  - docs:
+    - 前端文档站接入 AI 助手
+    - 补充 CV/XTTS/Translation/Tuner/WSP 算法组件文档
+    - cAT 示例提取为独立索引页，规整示例目录与标题
+
+### Fixed:
+  - adb:
+    - 修复 task 自删导致的静态 TCB use-after-free
+    - NAND/SDMMC raw 慢 IO 路径补 yield 喂狗
+    - 忽略 USB 零长度包避免虚假 malloc error
+    - shell_task stack 提升至 8 KB
+    - ADB sync ext disk policy 改为显式 ops 注册
+    - 改用公共 boot_flash.h 头文件
+  - sdmmc: 修复 arcs_evb 无 TF 卡时误触发 boot recovery
+  - soc: soc_pre_init 阶段清除 ROM code 遗留的 GPIO 中断使能
+  - lwip: 适配 hal 2.2.1 socket 接口
+  - 4G/ml307: 修复文本模式下数据解析异常
+  - bt_audio: 改进 lifecycle 处理
+  - acomp/xtts: do_cleanup 释放 IPC stream channel
+  - tinyusb: 修复导出错误的包含目录导致 letter_shell 误用 uboot 配置头
+  - drivers/lisa_camera: 修正 tc6036 VGA 窗口配置与 UVC 格式设置时序
+  - samples:
+    - mqtt sample 与 wifi_pm demo 移除硬编码 WiFi 凭据
+    - recovery_basic 默认 app 地址对齐到 0x40000
+    - flash OTA 包大小默认更新为 0xFE1C
+  - ci/ai-review: 流式请求 UTF-8、429 重试、错误日志增强，移除推理痕迹泄漏
+
+### Added:
+  - 语言绑定:
+    - lua: 新增 Lua 解释器接入
+      - 提供 shell 交互式 REPL
+      - 支持 USB MSC 导入并运行 Lua 脚本
+      - 自动生成 LISA driver FFI bindings，启用 GPIOA/GPIOB/I2C
+      - 新增 LVGL display/touch binding 工程
+      - 提供 blink.lua 示例与 lisa.msleep helper
+    - zig: 新增实验性 Zig 语言支持
+      - 完整 Zig 工具链与 sample adapter 接入
+      - adapter 作为 modules/zig 子模块独立维护
+      - CI 切换到 Zig-enabled Ubuntu runner，兼容 Zig 0.13
+      - 配套实验性 Zig 文档与 sample 验证规范
+  - lisa_pm: 新增低功耗管理框架
+    - 应用级 sleep callback 与 API 收敛
+    - ILM/DLM snapshot 与 PSRAM NOLOAD 段管理
+    - 设备侧 wakeup-source API
+    - 各 lisa 驱动接入 system PM 三回调
+    - console flush 链路与 vrtc_init 初始化内化
+    - 新增 wifi_ps 示例（basic/mqtt/gpio_wakeup 三子工程）与设计文档
+  - samples:
+    - demo: 新增 NES 游戏 demo，支持 LVGL 显示、LISA_AUDIO、SD 卡 ROM 加载和 USB Host 键盘输入
+    - network: 新增 4G 速率测试示例
+    - drivers: 新增 lisa_pwm 对齐模式示例
+    - bluetooth: 新增 AVRCP key 日志，a2dp_source NVS 初始化，wifi+a2dp coex threads 命令
+    - subsys/cae: 新增 CAE UAC 验证示例
+  - drivers:
+    - 新增 GC9307 显示驱动和 CHSC6540 触摸驱动
+    - lisa_camera 支持 dvp+i2c 双摄切换
+    - lite_adc 新增 MIC1 增益配置
+  - acomp: 新增 CAE 组件
+  - system:
+    - 新增 sys_chip_id_get 跨芯片 API
+    - 新增 sys_reset_reason 跨芯片 API
+    - PMU 接管 SYSRST_STATUS snapshot，应用层可读复位原因
+  - bluetooth:
+    - 新增 BLE netcfg 自定义操作处理与数据发送
+    - 新增 classic shell connect 命令
+    - 新增 playback drain API
+  - coex: 支持运行时 wifi 与 iperf 参数配置
+
+### Deprecated:
+
 ## [0.1.6] - 2026-04-22:
 
 - All changes since 0.1.5

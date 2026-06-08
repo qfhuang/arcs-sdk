@@ -14,7 +14,7 @@
 /**
  ****************************************************************************************
  * @addtogroup CLI CMD BT
- 
+
  * @{
  ****************************************************************************************
  */
@@ -190,7 +190,7 @@ int bt_reset(char *params)
     lsip_reset_api();
 #else
     lsip_reset();
-#endif 
+#endif
 
     return res;
 }
@@ -857,6 +857,39 @@ int bt_non_signal_rx_get_data(char *params)
 }
 #endif
 
+#if 0//(BT_WIFI_COEX)
+#if BT_EMB_PRESENT
+extern void btcoex_statiscs_op(bool show_cfg, bool clear);
+#endif
+
+static int btcoex_cli_cmd(char *params)
+{
+    bool clear_flag = false;
+    bool show_cfg = false;
+    char *token, *next = params;
+
+    do {
+        token = utils_next_token(&next);
+        if (token != NULL) {
+            if (!strcmp(token, "cfg")) {
+                show_cfg = true;
+            }
+            if (!strcmp(token, "clear")) {
+                clear_flag = true;
+            }
+        } else {
+            break;
+        }
+    } while(1);
+
+#if BT_EMB_PRESENT
+    btcoex_statiscs_op(show_cfg, clear_flag);
+#endif
+
+    return CLI_SUCCESS;
+}
+#endif
+
 static int bt_cli_help(char *params)
 {
     uint8_t i = 0;
@@ -1012,6 +1045,9 @@ static const struct cli_cmd cli_bt_commands[] =
                            "                <infinite_rx_mode>: 1: inifinate rx mode 0: normal rx mode"},
     {bt_non_signal_disable, "btnonsignaldisable",     "btnonsignaldisable\r\n : Disable BT nonsignal test\r\n"},
     {bt_non_signal_rx_get_data, "btnonsignalrxgetdata", "btnonsignalrxgetdata\r\n : Get BT nonsignal rx data, response: <total_packets>,<error_packets>,<total_bits>,<error_bits>\r\n"},
+    #endif
+    #if 0//(BT_WIFI_COEX)
+    {btcoex_cli_cmd, "btcoex", "btcoex cfg/clear"},
     #endif
     {NULL, "", ""}
 };

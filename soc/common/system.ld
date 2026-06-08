@@ -33,7 +33,7 @@ MEMORY {
 #if CONFIG_MEM_PSRAM_SIZE > 0
     PSRAM(rwxa)  : ORIGIN = CONFIG_MEM_PSRAM_BASE, LENGTH = CONFIG_MEM_PSRAM_SIZE
 #endif
-#if CONFIG_BOOT
+#if CONFIG_BOOT && !CONFIG_BOOT_STANDALONE
     FLASH(rxa!w) : ORIGIN = (CONFIG_MEM_FLASH_BASE + CONFIG_BOOT_FLASH_SIZE), LENGTH = (CONFIG_MEM_FLASH_SIZE - CONFIG_BOOT_FLASH_SIZE)
 #else
     FLASH(rxa!w) : ORIGIN = CONFIG_MEM_FLASH_BASE, LENGTH = CONFIG_MEM_FLASH_SIZE
@@ -194,9 +194,11 @@ SECTIONS {
 
     .dtcm : ALIGN(4) {
         . = ALIGN(4);
+        PROVIDE(_dtcm_data_start = .);
         * (.dtcm .dtcm.*)
         #include "generated/snippets-relocate-dtcm-data.ld"
         . = ALIGN(4);
+        PROVIDE(_dtcm_data_end = .);
     } >DTCM AT>ROM
 
     .dtcm.bss (NOLOAD) : ALIGN(4) {
@@ -204,6 +206,7 @@ SECTIONS {
         * (.dtcm.bss .dtcm.bss*)
         #include "generated/snippets-relocate-dtcm-bss.ld"
         . = ALIGN(4);
+        PROVIDE(_dtcm_bss_end = .);
     } >DTCM
 #endif
 
@@ -348,6 +351,7 @@ SECTIONS {
         . += __STACK_SIZE;
         . = ALIGN(16);
         PROVIDE(__StackTop = .);
+        PROVIDE(_sp = .);
         PROVIDE(_estack = .);
 
     } >RAM AT>RAM

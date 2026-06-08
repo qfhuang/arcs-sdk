@@ -107,6 +107,15 @@ static const sensor_func_t camera_sensors[] = {
 // ============================================================================
 
 typedef struct {
+    sensor_t sensor;
+    lisa_camera_capabilities_t capabilities;
+    lisa_camera_pixel_format_t pixel_format;
+    uint16_t frame_width;
+    uint16_t frame_height;
+    bool valid;
+} camera_sensor_priv_t;
+
+typedef struct {
     lisa_camera_config_t config;
     lisa_device_t              *bus_dev;     /* 数据线设备 */
     lisa_camera_pixel_format_t pixel_format; /* 像素格式 */
@@ -123,6 +132,12 @@ typedef struct {
     void *callback_user_data;
     bool is_started;
     bool is_initialized;
+    lisa_camera_sensor_index_t current_sensor;
+    camera_sensor_priv_t sensor_priv[LISA_CAMERA_SENSOR_MAX];
+    lisa_camera_bus_config_t last_bus_config;
+    bool has_bus_config;
+    bool dual_camera_mode;
+    uint32_t fb_slot_size;
 } arcs_camera_priv_t;
 
 static arcs_camera_priv_t arcs_camera_priv;
@@ -247,9 +262,12 @@ static lisa_camera_fb_t *lisa_camera_get_free_fb_from_isr_wrapper(void *ctx)
 /**
  * @brief 初始化帧缓冲区
  */
+static int lisa_camera_fb_reinit(arcs_camera_priv_t *priv);
+
 static int lisa_camera_fb_init(arcs_camera_priv_t *priv, uint32_t frame_size)
 {
     uint8_t fb_count = priv->config.fb_count;
+    uint32_t slot_size = (frame_size + 31U) & ~31U;
     if (fb_count == 0 || fb_count > MAX_BUF_NUM) {
         fb_count = 2;  /* 默认双缓冲 */
     }
@@ -268,7 +286,7 @@ static int lisa_camera_fb_init(arcs_camera_priv_t *priv, uint32_t frame_size)
         /* 如果配置了外部 mem_pool，从外部内存地址分配 */
         if (priv->config.mem_pool != NULL) {
             /* 计算对齐后的偏移量 */
-            uint32_t offset = i * ((frame_size + 31) & ~31);  /* 32字节对齐 */
+            uint32_t offset = i * slot_size;  /* 32字节对齐 */
 
             /* 检查是否超出内存池大小 */
             if (offset + frame_size > priv->config.mem_pool_size) {
@@ -307,12 +325,74 @@ static int lisa_camera_fb_init(arcs_camera_priv_t *priv, uint32_t frame_size)
     }
 
     priv->fb_count = fb_count;
+    priv->fb_slot_size = slot_size;
     if (priv->config.mem_pool != NULL) {
-        LOGI("Frame buffers initialized: count=%d, size=%lu, external mem_pool=%p", fb_count, frame_size, priv->config.mem_pool);
+        LOGI("Frame buffers initialized: count=%d, size=%lu, slot=%lu, external mem_pool=%p",
+             fb_count, frame_size, priv->fb_slot_size, priv->config.mem_pool);
     } else {
         LOGI("Frame buffers initialized: count=%d, size=%lu (system memory)", fb_count, frame_size);
     }
 
+    return LISA_DEVICE_OK;
+}
+
+static void lisa_camera_reset_frame_queues(arcs_camera_priv_t *priv)
+{
+    if (!priv || !priv->queue_free || !priv->queue_filled) {
+        return;
+    }
+
+    lisa_camera_fb_t *fb;
+    while (lisa_queue_pop(priv->queue_filled, (void *)&fb, sizeof(fb), LISA_NO_WAIT) == LISA_OK) {
+    }
+    while (lisa_queue_pop(priv->queue_free, (void *)&fb, sizeof(fb), LISA_NO_WAIT) == LISA_OK) {
+    }
+
+    for (uint8_t i = 0; i < priv->fb_count; i++) {
+        lisa_camera_fb_t *fb_ptr = &priv->fb_list[i];
+        lisa_queue_push(priv->queue_free, (void *)&fb_ptr, sizeof(fb_ptr), LISA_NO_WAIT);
+    }
+
+    LOGI("Frame buffer queues reset: %d buffers available", priv->fb_count);
+}
+
+static int lisa_camera_refresh_fb_metadata(arcs_camera_priv_t *priv, uint32_t frame_size)
+{
+    if (!priv) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    if (priv->fb_count == 0) {
+        return lisa_camera_fb_init(priv, frame_size);
+    }
+
+    uint32_t slot_size = (frame_size + 31U) & ~31U;
+    if (slot_size > priv->fb_slot_size) {
+        if (priv->config.mem_pool != NULL) {
+            uint32_t required = slot_size * priv->fb_count;
+            if (required > priv->config.mem_pool_size) {
+                LOGE("Frame buffers need %lu bytes, mem_pool only %lu", required, priv->config.mem_pool_size);
+                return LISA_DEVICE_ERR_NO_MEM;
+            }
+        } else {
+            return lisa_camera_fb_reinit(priv);
+        }
+        priv->fb_slot_size = slot_size;
+    }
+
+    for (uint8_t i = 0; i < priv->fb_count; i++) {
+        if (priv->config.mem_pool != NULL) {
+            priv->fb_buf[i] = (uint8_t *)priv->config.mem_pool + (i * priv->fb_slot_size);
+        }
+        priv->fb_list[i].buf = priv->fb_buf[i];
+        priv->fb_list[i].len = frame_size;
+        priv->fb_list[i].width = priv->frame_width;
+        priv->fb_list[i].height = priv->frame_height;
+        priv->fb_list[i].format = priv->pixel_format;
+        priv->fb_list[i].timestamp = 0;
+    }
+    lisa_camera_reset_frame_queues(priv);
+    LOGI("Frame buffers refreshed: count=%d, frame=%lu, slot=%lu", priv->fb_count, frame_size, priv->fb_slot_size);
     return LISA_DEVICE_OK;
 }
 
@@ -322,9 +402,11 @@ static int lisa_camera_fb_init(arcs_camera_priv_t *priv, uint32_t frame_size)
 static int lisa_camera_fb_reinit(arcs_camera_priv_t *priv)
 {
     uint32_t frame_size = priv->frame_width * priv->frame_height * 2;  /* 默认 RGB565/YUV422 */
+    uint32_t slot_size;
     if (priv->pixel_format == LISA_CAMERA_PIXFMT_GRAY) {
         frame_size = priv->frame_width * priv->frame_height;
     }
+    slot_size = (frame_size + 31U) & ~31U;
 
     /* 仅重新分配缓冲区内存，不销毁队列 */
     for (uint8_t i = 0; i < priv->fb_count; i++) {
@@ -338,7 +420,7 @@ static int lisa_camera_fb_reinit(arcs_camera_priv_t *priv)
         /* 分配新内存 */
         if (priv->config.mem_pool != NULL) {
             /* 从外部内存地址分配 */
-            uint32_t offset = i * ((frame_size + 31) & ~31);  /* 32字节对齐 */
+            uint32_t offset = i * slot_size;  /* 32字节对齐 */
 
             /* 检查是否超出内存池大小 */
             if (offset + frame_size > priv->config.mem_pool_size) {
@@ -367,6 +449,8 @@ static int lisa_camera_fb_reinit(arcs_camera_priv_t *priv)
         priv->fb_list[i].height = priv->frame_height;
     }
 
+    priv->fb_slot_size = slot_size;
+    lisa_camera_reset_frame_queues(priv);
     LOGI("Frame buffers re-initialized: count=%d, size=%lu", priv->fb_count, frame_size);
 
     return LISA_DEVICE_OK;
@@ -425,6 +509,12 @@ static void lisa_camera_release_runtime(arcs_camera_priv_t *priv)
     priv->pixel_format = LISA_CAMERA_PIXFMT_RAW;
     priv->frame_width = 0;
     priv->frame_height = 0;
+    priv->current_sensor = LISA_CAMERA_SENSOR_0;
+    memset(priv->sensor_priv, 0, sizeof(priv->sensor_priv));
+    memset(&priv->last_bus_config, 0, sizeof(priv->last_bus_config));
+    priv->has_bus_config = false;
+    priv->dual_camera_mode = false;
+    priv->fb_slot_size = 0;
     priv->is_started = false;
     priv->is_initialized = false;
 }
@@ -461,8 +551,27 @@ static int lisa_camera_attach_bus_arcs(lisa_device_t *dev, const lisa_camera_bus
     if (api->init) {
         ret = api->init(bus_dev, bus_config);
     }
+    if (ret == LISA_DEVICE_OK) {
+        memcpy(&priv->last_bus_config, bus_config, sizeof(priv->last_bus_config));
+        priv->has_bus_config = true;
+    }
 
     return ret;
+}
+
+static void lisa_camera_sync_active_sensor_cache(arcs_camera_priv_t *priv)
+{
+    if (!priv || priv->current_sensor >= LISA_CAMERA_SENSOR_MAX) {
+        return;
+    }
+
+    camera_sensor_priv_t *cache = &priv->sensor_priv[priv->current_sensor];
+    cache->sensor = priv->sensor;
+    cache->capabilities = priv->capabilities;
+    cache->pixel_format = priv->pixel_format;
+    cache->frame_width = priv->frame_width;
+    cache->frame_height = priv->frame_height;
+    cache->valid = true;
 }
 
 /**
@@ -513,8 +622,12 @@ static int lisa_camera_set_pixformat_arcs(lisa_device_t *dev, lisa_camera_pixel_
         default:
             return LISA_DEVICE_ERR_INVALID;
         }
-        priv->sensor.set_pixformat(&priv->sensor, pixformat);
-        lisa_camera_fb_reinit(priv);
+        int ret = priv->sensor.set_pixformat(&priv->sensor, pixformat);
+        if (ret != 0) {
+            return ret;
+        }
+        lisa_camera_sync_active_sensor_cache(priv);
+        lisa_camera_refresh_fb_metadata(priv, priv->frame_width * priv->frame_height * 2U);
     }
 
     return LISA_DEVICE_OK;
@@ -564,6 +677,7 @@ static int lisa_camera_set_hmirror_arcs(lisa_device_t *dev, bool enable)
     /* 如果 sensor 已初始化，直接设置 */
     if (priv->sensor.set_hmirror) {
         priv->sensor.set_hmirror(&priv->sensor, enable);
+        lisa_camera_sync_active_sensor_cache(priv);
     }
 
     return LISA_DEVICE_OK;
@@ -593,6 +707,7 @@ static int lisa_camera_set_vflip_arcs(lisa_device_t *dev, bool enable)
     /* 如果 sensor 已初始化，直接设置 */
     if (priv->sensor.set_vflip) {
         priv->sensor.set_vflip(&priv->sensor, enable);
+        lisa_camera_sync_active_sensor_cache(priv);
     }
 
     return LISA_DEVICE_OK;
@@ -711,11 +826,19 @@ static int lisa_camera_set_crop_arcs(lisa_device_t *dev, const lisa_camera_crop_
     }
 
     if (crop && priv->sensor.set_window) {
-        priv->sensor.set_window(&priv->sensor, crop->x, crop->y, 
-                                crop->width, crop->height);
-        priv->frame_width = crop->width;
-        priv->frame_height = crop->height;
-        lisa_camera_fb_reinit(priv);
+        int ret = priv->sensor.set_window(&priv->sensor, crop->x, crop->y,
+                                          crop->width, crop->height);
+        if (ret != 0) {
+            return ret;
+        }
+        if (priv->sensor.get_window) {
+            priv->sensor.get_window(&priv->sensor, &priv->frame_width, &priv->frame_height);
+        } else {
+            priv->frame_width = crop->width;
+            priv->frame_height = crop->height;
+        }
+        lisa_camera_sync_active_sensor_cache(priv);
+        return lisa_camera_refresh_fb_metadata(priv, priv->frame_width * priv->frame_height * 2U);
     }
 
     return LISA_DEVICE_OK;
@@ -805,6 +928,20 @@ static int lisa_camera_pwdn_init(arcs_camera_priv_t *priv)
 {
     lisa_camera_hw_config_t *hw = &priv->config.hw_config;
 
+    if (hw->multiplex_camera) {
+        for (uint8_t i = 0; i < LISA_CAMERA_SENSOR_MAX; i++) {
+            lisa_camera_sensor_pwdn_t *pwdn = &hw->sensor_pwdn[i];
+            if (pwdn->pwdn_gpio_dev == NULL) {
+                continue;
+            }
+            lisa_gpio_configure(pwdn->pwdn_gpio_dev, pwdn->pwdn_pin,
+                                pwdn->pwdn_active_level ? LISA_GPIO_CONFIG_OUTPUT_LOW : LISA_GPIO_CONFIG_OUTPUT_HIGH);
+        }
+        SysTick_Delay_Us(hw->pwdn_delay_us);
+        LOGI("Multiplex camera PWDN pins initialized");
+        return LISA_DEVICE_OK;
+    }
+
     if (hw->pwdn_gpio_dev == NULL) {
         LOGW("PWDN GPIO device not configured, skipping");
         return LISA_DEVICE_OK;
@@ -816,6 +953,31 @@ static int lisa_camera_pwdn_init(arcs_camera_priv_t *priv)
     SysTick_Delay_Us(hw->pwdn_delay_us);
 
     LOGI("PWDN pin initialized (pin=%d)", hw->pwdn_pin);
+    return LISA_DEVICE_OK;
+}
+
+static int lisa_camera_select_sensor_pwdn(arcs_camera_priv_t *priv, lisa_camera_sensor_index_t index)
+{
+    lisa_camera_hw_config_t *hw = &priv->config.hw_config;
+
+    if (!hw->multiplex_camera) {
+        return LISA_DEVICE_OK;
+    }
+    if (index >= LISA_CAMERA_SENSOR_MAX) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    for (uint8_t i = 0; i < LISA_CAMERA_SENSOR_MAX; i++) {
+        lisa_camera_sensor_pwdn_t *pwdn = &hw->sensor_pwdn[i];
+        if (pwdn->pwdn_gpio_dev == NULL) {
+            continue;
+        }
+
+        uint8_t level = (i == (uint8_t)index) ? (pwdn->pwdn_active_level ? 0U : 1U) : pwdn->pwdn_active_level;
+        lisa_gpio_write_pin(pwdn->pwdn_gpio_dev, pwdn->pwdn_pin, level);
+    }
+
+    SysTick_Delay_Us(hw->pwdn_delay_us);
     return LISA_DEVICE_OK;
 }
 
@@ -922,6 +1084,140 @@ static int lisa_camera_sensor_probe(arcs_camera_priv_t *priv)
     return LISA_DEVICE_OK;
 }
 
+static int lisa_camera_probe_selected_sensor(arcs_camera_priv_t *priv, lisa_camera_sensor_index_t index)
+{
+    int ret = -1;
+    uint32_t i;
+    camera_sensor_info_t *sensor_info;
+    uint32_t sensor_count = sizeof(camera_sensors) / sizeof(camera_sensors[0]);
+    camera_sensor_priv_t *cache;
+
+    if (!priv || index >= LISA_CAMERA_SENSOR_MAX) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    cache = &priv->sensor_priv[index];
+    memset(cache, 0, sizeof(*cache));
+    ret = lisa_camera_select_sensor_pwdn(priv, index);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    for (i = 0; i < sensor_count; i++) {
+        sensor_info = camera_sensor_get_info(camera_sensors[i].model);
+        if (sensor_info != NULL) {
+            if (camera_sensors[i].detect(sensor_info->sccb_addr, &cache->sensor.id)) {
+                cache->sensor.slv_addr = sensor_info->sccb_addr;
+                cache->sensor.xclk_freq_hz = priv->config.xclk_freq_hz;
+                camera_sensors[i].init(&cache->sensor);
+                cache->capabilities.max_height = sensor_info->max_height;
+                cache->capabilities.max_width = sensor_info->max_width;
+                cache->capabilities.supported_formats =
+                    convert_sensor_pixfmt_mask_to_lisa(sensor_info->supported_formats);
+                cache->valid = true;
+                LOGI("Sensor[%u] detected: PID=0x%04X, addr=0x%02X",
+                     (unsigned int)index, cache->sensor.id.PID, cache->sensor.slv_addr);
+                return LISA_DEVICE_OK;
+            }
+        }
+    }
+
+    LOGE("No camera sensor detected on index %u", (unsigned int)index);
+    return LISA_DEVICE_ERR_NOT_FOUND;
+}
+
+static int lisa_camera_sensor_probe_all(arcs_camera_priv_t *priv)
+{
+    int ret;
+
+    ret = sensor_twi_init(priv->config.hw_config.i2c_dev);
+    if (ret != 0) {
+        LOGE("Failed to init sensor I2C");
+        return LISA_DEVICE_ERR_IO;
+    }
+
+    for (uint8_t i = 0; i < LISA_CAMERA_SENSOR_MAX; i++) {
+        ret = lisa_camera_probe_selected_sensor(priv, (lisa_camera_sensor_index_t)i);
+        if (ret != LISA_DEVICE_OK) {
+            return ret;
+        }
+    }
+
+    return LISA_DEVICE_OK;
+}
+
+static int lisa_camera_sensor_activate(arcs_camera_priv_t *priv, lisa_camera_sensor_index_t index)
+{
+    int ret;
+    camera_sensor_priv_t *cache;
+
+    if (!priv || index >= LISA_CAMERA_SENSOR_MAX) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    cache = &priv->sensor_priv[index];
+    if (!cache->valid) {
+        return LISA_DEVICE_ERR_NOT_FOUND;
+    }
+
+    ret = lisa_camera_select_sensor_pwdn(priv, index);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    priv->sensor = cache->sensor;
+    priv->capabilities = cache->capabilities;
+    priv->current_sensor = index;
+
+    if (priv->sensor.reset) {
+        priv->sensor.reset(&priv->sensor);
+    }
+    if (priv->sensor.init_status) {
+        priv->sensor.init_status(&priv->sensor);
+    }
+
+    if (priv->sensor.get_window) {
+        priv->sensor.get_window(&priv->sensor, &priv->frame_width, &priv->frame_height);
+    } else {
+        priv->frame_width = cache->frame_width;
+        priv->frame_height = cache->frame_height;
+    }
+
+    if (priv->sensor.get_pixformat) {
+        pixformat_t pixformat = priv->sensor.get_pixformat(&priv->sensor);
+        switch (pixformat) {
+        case PIXFORMAT_RGB565:
+            priv->pixel_format = LISA_CAMERA_PIXFMT_RGB565;
+            break;
+        case PIXFORMAT_RGB888:
+            priv->pixel_format = LISA_CAMERA_PIXFMT_RGB888;
+            break;
+        case PIXFORMAT_YUV422:
+            priv->pixel_format = LISA_CAMERA_PIXFMT_YUV422;
+            break;
+        case PIXFORMAT_YUV420:
+            priv->pixel_format = LISA_CAMERA_PIXFMT_YUV420;
+            break;
+        case PIXFORMAT_GRAYSCALE:
+            priv->pixel_format = LISA_CAMERA_PIXFMT_GRAY;
+            break;
+        case PIXFORMAT_JPEG:
+            priv->pixel_format = LISA_CAMERA_PIXFMT_JPEG;
+            break;
+        default:
+            priv->pixel_format = LISA_CAMERA_PIXFMT_RAW;
+            break;
+        }
+    } else {
+        priv->pixel_format = cache->pixel_format;
+    }
+
+    lisa_camera_sync_active_sensor_cache(priv);
+    LOGI("Sensor[%u] activated: frame=%ux%u fmt=%d",
+         (unsigned int)index, priv->frame_width, priv->frame_height, priv->pixel_format);
+    return LISA_DEVICE_OK;
+}
+
 /**
  * @brief 配置摄像头设备
  */
@@ -945,6 +1241,8 @@ static int lisa_camera_setup_arcs(lisa_device_t *dev, const lisa_camera_config_t
 
     /* 复制配置 */
     memcpy(&priv->config, config, sizeof(lisa_camera_config_t));
+    priv->dual_camera_mode = config->hw_config.multiplex_camera;
+    priv->current_sensor = LISA_CAMERA_SENSOR_0;
 
     /* 设置默认硬件配置（如果用户未配置）*/
     if (priv->config.hw_config.pwdn_delay_us == 0) {
@@ -973,10 +1271,24 @@ static int lisa_camera_setup_arcs(lisa_device_t *dev, const lisa_camera_config_t
     }
 
     /* 3. Probe 并初始化 sensor (包含配置) */
-    ret = lisa_camera_sensor_probe(priv);
-    if (ret != LISA_DEVICE_OK) {
-        LOGE("Failed to probe sensor");
-        return ret;
+    if (priv->dual_camera_mode) {
+        ret = lisa_camera_sensor_probe_all(priv);
+        if (ret != LISA_DEVICE_OK) {
+            LOGE("Failed to probe sensors");
+            return ret;
+        }
+        ret = lisa_camera_sensor_activate(priv, LISA_CAMERA_SENSOR_0);
+        if (ret != LISA_DEVICE_OK) {
+            LOGE("Failed to activate default sensor");
+            return ret;
+        }
+    } else {
+        ret = lisa_camera_sensor_probe(priv);
+        if (ret != LISA_DEVICE_OK) {
+            LOGE("Failed to probe sensor");
+            return ret;
+        }
+        lisa_camera_sync_active_sensor_cache(priv);
     }
 
     /* 4. 初始化帧缓冲区 */
@@ -1064,28 +1376,7 @@ static int lisa_camera_stop_arcs(lisa_device_t *dev)
         priv->sensor.stop(&priv->sensor);
     }
 
-    /* 重置帧缓冲区队列：清空 filled 队列，将所有帧放回 free 队列 */
-    if (priv->queue_free && priv->queue_filled) {
-        lisa_camera_fb_t *fb;
-
-        /* 清空 filled 队列 */
-        while (lisa_queue_pop(priv->queue_filled, (void *)&fb, sizeof(fb), LISA_NO_WAIT) == LISA_OK) {
-            /* 帧已取出，稍后统一放入 free 队列 */
-        }
-
-        /* 清空 free 队列（可能有重复或残留）*/
-        while (lisa_queue_pop(priv->queue_free, (void *)&fb, sizeof(fb), LISA_NO_WAIT) == LISA_OK) {
-            /* 清空 */
-        }
-
-        /* 将所有帧缓冲区重新放入 free 队列 */
-        for (uint8_t i = 0; i < priv->fb_count; i++) {
-            lisa_camera_fb_t *fb_ptr = &priv->fb_list[i];
-            lisa_queue_push(priv->queue_free, (void *)&fb_ptr, sizeof(fb_ptr), LISA_NO_WAIT);
-        }
-
-        LOGI("Frame buffer queues reset: %d buffers available", priv->fb_count);
-    }
+    lisa_camera_reset_frame_queues(priv);
 
     priv->is_started = false;
     LOGI("Camera stopped");
@@ -1174,6 +1465,88 @@ static int lisa_camera_release_fb_arcs(lisa_device_t *dev, lisa_camera_fb_t *fb)
     return LISA_DEVICE_OK;
 }
 
+static int lisa_camera_switch_sensor_arcs(lisa_device_t *dev, lisa_camera_sensor_index_t index)
+{
+    int ret;
+
+    if (!dev || index >= LISA_CAMERA_SENSOR_MAX) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    arcs_camera_priv_t *priv = (arcs_camera_priv_t *)dev->priv_data;
+    if (!priv) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    if (!priv->is_initialized) {
+        LOGE("Camera not initialized");
+        return LISA_DEVICE_ERR_NOT_READY;
+    }
+
+    if (!priv->dual_camera_mode) {
+        return (index == LISA_CAMERA_SENSOR_0) ? LISA_DEVICE_OK : LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+
+    if (priv->current_sensor == index) {
+        return LISA_DEVICE_OK;
+    }
+
+    bool was_started = priv->is_started;
+    if (was_started) {
+        if (priv->bus_dev) {
+            lisa_camera_bus_if_t *api = (lisa_camera_bus_if_t *)priv->bus_dev->api;
+            if (api && api->stop_capture) {
+                api->stop_capture(priv->bus_dev);
+            }
+        }
+        if (priv->sensor.stop) {
+            priv->sensor.stop(&priv->sensor);
+        }
+        priv->is_started = false;
+    }
+
+    lisa_camera_reset_frame_queues(priv);
+    lisa_camera_sync_active_sensor_cache(priv);
+
+    ret = lisa_camera_sensor_activate(priv, index);
+    if (ret != LISA_DEVICE_OK) {
+        LOGE("activate sensor failed: %d", ret);
+        return ret;
+    }
+
+    uint32_t frame_size = priv->frame_width * priv->frame_height * 2U;
+    if (priv->pixel_format == LISA_CAMERA_PIXFMT_GRAY) {
+        frame_size = priv->frame_width * priv->frame_height;
+    }
+    ret = lisa_camera_refresh_fb_metadata(priv, frame_size);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    LOGI("Camera sensor switched to %u", (unsigned int)index);
+    return LISA_DEVICE_OK;
+}
+
+static int lisa_camera_get_current_sensor_arcs(lisa_device_t *dev, lisa_camera_sensor_index_t *index)
+{
+    if (!dev || !index) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    arcs_camera_priv_t *priv = (arcs_camera_priv_t *)dev->priv_data;
+    if (!priv) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    if (!priv->is_initialized) {
+        LOGE("Camera not initialized");
+        return LISA_DEVICE_ERR_NOT_READY;
+    }
+
+    *index = priv->current_sensor;
+    return LISA_DEVICE_OK;
+}
+
 static const lisa_camera_api_t arcs_camera_api = {
     .setup            = lisa_camera_setup_arcs,
     .start            = lisa_camera_start_arcs,
@@ -1191,6 +1564,8 @@ static const lisa_camera_api_t arcs_camera_api = {
     .get_reg          = lisa_camera_get_reg_arcs,
     .set_callback     = lisa_camera_set_callback_arcs,
     .get_pixformat    = lisa_camera_get_pixformat_arcs,
+    .switch_sensor     = lisa_camera_switch_sensor_arcs,
+    .get_current_sensor = lisa_camera_get_current_sensor_arcs,
 };
 
 

@@ -199,7 +199,8 @@ FreeRTOS 模式
 sys_init 分级初始化机制
 ========================
 
-**源文件：** ``system/init/sys_init.c`` ， ``system/init/sys_init.h``
+**源文件：** ``system/init/sys_init.c`` ， ``system/init/sys_init.h`` ，
+``system/init/sys-init-sections.ld``
 
 SDK 提供了分级初始化机制，模块可通过宏在指定级别注册初始化函数：
 
@@ -233,8 +234,8 @@ SDK 提供了分级初始化机制，模块可通过宏在指定级别注册初�
     /* 在 PRE_KERNEL 阶段，子优先级 10 执行 my_driver_init */
     SYS_INIT(my_driver_init, PRE_KERNEL, 10);
 
-初始化函数通过 linker script 放入对应的 ``__sys_init_<level>_start/end`` 段，
-``sys_init_run_level()`` 在对应阶段遍历执行所有已注册函数。
+初始化函数通过 ``system/init/sys-init-sections.ld`` 放入对应的
+``__sys_init_<level>_start/end`` 段，``sys_init_run_level()`` 在对应阶段遍历执行所有已注册函数。
 
 
 异常处理机制
@@ -281,3 +282,5 @@ SDK 提供了分级初始化机制，模块可通过宏在指定级别注册初�
      - 分级初始化框架实现
    * - ``system/init/sys_init.h``
      - 分级初始化宏定义（ ``SYS_INIT`` 等）
+   * - ``system/init/sys-init-sections.ld``
+     - ``SYS_INIT`` 的 linker fragment，导出各级 ``__sys_init_*`` 段边界符号
