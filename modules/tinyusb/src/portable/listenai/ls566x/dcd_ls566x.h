@@ -9,6 +9,13 @@
 #include <stdint.h>
 #include "usb_reg.h"
 
+#if defined(CONFIG_SOC_VENUSA)
+#include "venusa_ap.h"
+#include "dcd_ls566x_venusa_compat.h"
+#else
+#include "arcs_ap.h"
+#endif
+
 //BSD: decrease EP0 MPS to 16 so as to reduce bandwidth requirement
 #define USB_MAX_CTRL_MPS    64 // 16   /**< maximum packet size (MPS) for EP 0 */
 #define USB_CTRL_FIFO_SIZE  64   /**< FIFO size of EP 0, fixed in MUSB IP, CANNOT BE MODIFIED */

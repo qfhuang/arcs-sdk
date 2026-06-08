@@ -1,5 +1,50 @@
 # Change Log
 
+## [Unreleased]
+
+### Added:
+  - 语言绑定:
+    - rust: 新增 Rust no_std 语言支持（MVP）
+      - 目标三元组 `riscv32imac-unknown-none-elf`，验证板型 `arcs_evb`
+      - 提供 `arcs` crate，覆盖模块 log、thread、sync（Mutex/Semaphore/Channel）、gpio、uart
+      - `arcs::entry!` 宏统一注入 panic handler、global allocator 与 log 初始化
+      - 新增示例 `samples/libraries/rust/helloworld` 与 `samples/libraries/rust/blinky`
+      - 新增 `test/rust/binding_test`（已在 arcs_evb 上验证 8/8 通过）
+      - CI 新增 `rust:lint` / `rust:build` / `rust:bindgen-drift` / `rust:onboard-binding-test` 四个 job（最后一个为 manual / scheduled）
+    - rust: R1 新增 embedded-hal 1.0 + embedded-io 0.6 trait 适配层
+      - 新增 host 编译的 `arcs-macros` crate，提供 `#[arcs::main]` 属性宏（固定导出符号 `rust_main`）；`arcs::entry!` 保留（两者二选一）
+      - `GpioPin`（由 `Gpio::pin(n)` 取得）实现 `OutputPin` / `InputPin` / `StatefulOutputPin`；`Uart` 实现 `embedded_io::{Read, Write}`；`Delay` 实现 `DelayNs`
+      - `embedded-hal` 为默认开启的 feature（可用 `--no-default-features` 关闭以编译掉 trait 实现）
+      - 破坏性变更（pre-1.0）：`Uart::read` 改名为 `read_bytes`，避免与 `embedded_io::Read::read` 冲突
+      - 新增示例 `samples/libraries/rust/eh_blink`；`binding_test` 升级为 10/10（已在 arcs_evb 实板验证）
+    - rust: R2 新增 I2C 与 SPI 外设绑定
+      - `sys::i2c` + `hal::i2c::I2c`（主机模式 configure/write/read/write_read/probe），实现 `embedded_hal::i2c::I2c`
+      - `sys::spi` + `hal::spi::Spi`（configure/transfer/write/read；lisa SPI 为异步完成，封装内部注册完成回调并以信号量阻塞，对外呈现同步 API），实现 `embedded_hal::spi::SpiBus<u8>`
+      - `arcs::Error` 增加 `embedded_hal::i2c::Error` 与 `embedded_hal::spi::Error` 实现
+      - 新增示例 `samples/libraries/rust/i2c_scan`（I2C 总线扫描）与 `samples/libraries/rust/spi_loopback`（SPI 全双工/回环），均已在 arcs_evb 实板验证
+      - 修复 `sys::spi::SpiConfig` 枚举字段宽度的 ABI 错误（C enum 为 4 字节，应为 u32 而非 u8；曾导致 master_mode 错位、传输完成中断不触发而超时）
+      - `rust:bindgen-drift` CI 规则纳入 `drivers/lisa_i2c` / `drivers/lisa_spi` 头文件变更
+    - rust: R3 新增 PWM / RTC / ADC / Flash 外设绑定
+      - `sys::pwm` + `hal::pwm::Pwm`（configure/set_duty_percent/enable/disable），实现 `embedded_hal::pwm::SetDutyCycle`
+      - `sys::rtc` + `hal::rtc::Rtc` + `DateTime`（set/now；year 为 2000 起偏移；embedded-hal 1.0 无 RTC trait，仅原生 API）
+      - `sys::adc` + `hal::adc::Adc`（configure_channel/read + `raw_to_mv`；通道 6/7 为内部 VBAT/TEMP；embedded-hal 1.0 无阻塞 ADC trait，仅原生 API）
+      - `sys::flash` + `hal::flash::Flash`（read/write/erase/capacity），实现 `embedded_storage::nor_flash::{ReadNorFlash, NorFlash}`；新增 `embedded-storage = 0.3` 依赖（并入 embedded-hal feature）
+      - `arcs::Error` 增加 `embedded_hal::pwm::Error` 与 `embedded_storage::nor_flash::NorFlashError` 实现
+      - `binding_test` 扩展至 14/14（新增 pwm_configure / rtc_set_get / adc_read / flash_scratch 子测试），新增示例 `samples/libraries/rust/adc_log`；均已在 arcs_evb 实板验证
+      - `rust:bindgen-drift` 纳入 `drivers/lisa_{adc,flash,pwm,rtc}` 头文件变更
+    - rust: R4 新增系统复位与 panic 恢复（调试基础设施）
+      - 新增 `arcs::reboot()`（绑定 `sys_platform_sw_full_reset`，整片软复位，不保留 SRAM）
+      - 新增 opt-in cargo feature `panic-reboot`：Rust panic 先记录日志再触发软复位（恢复），替代默认的 ebreak→SDK 故障处理器挂死（默认关闭，保留可调试的挂起行为）
+      - 新增示例 `samples/libraries/rust/panic_reboot`，已在 arcs_evb 实板验证（panic 记录 `panicked at <file:line>` → 软复位 → 重启循环）
+      - RTT 日志已接通：新增示例 `samples/libraries/rust/rtt_log`（`CONFIG_LOG_BACKEND_SEGGER_RTT=y`），Rust `log` 经 easylogger 输出钩子改道 `SEGGER_RTT_printf`，无需 Rust 侧改动。固件侧已在 arcs_evb 验证（开启 RTT 后端后 UART 日志在 easylogger 初始化后停止＝输出已改道 RTT，固件继续在 CP 核运行）
+      - 主机侧 RTT 读取已验证（J-Link PLUS V11 + J-Link 软件 V9.46，cJTAG 接 CP 核 core1）：经 J-Link 读出 `rtt_log` 的 Rust 日志（`rtt_log: tick 0/1/2...`）。注意旧版 J-Link V7.52a 无法解析 ARCS RISC-V cJTAG（回退 ARM7），需 V9.46+；RTT 控制块在 J-Link 默认搜索范围之下，需按 `_SEGGER_RTT` 符号地址读取
+      - 修复 SDK RTT 后端 bug：`system/log/lisa_log_backend_segger_rtt.c` 误用 `SEGGER_RTT_printf` 把非 NUL 结尾的日志缓冲当格式串，导致首行之后全是乱码；改为 `SEGGER_RTT_Write(0, log, len)`
+      - 暂缓：真正的 defmt 框架接入；「跨复位持久化 panic 记录」需保留式 RAM/复位策略（arcs 故障为挂起、软复位为整片复位不保留 SRAM）
+    - rust: R5 新增 PSRAM/SRAM 双区分配器与 Display 支持
+      - `sys::mem` + `heap::{Zone, alloc_in, dealloc_in, zone_of}` + `RawBox<T>`（区分物理池的 Box，稳定版无需 allocator_api）。PSRAM 走 `lisa_mem_align_alloc`，内部 SRAM 走 `inram_malloc`（注意 `lisa_mem_sram_alloc` 实为 PSRAM 别名，非真 SRAM）。实板验证：SRAM=0x2001_xxxx、PSRAM=0x2880_xxxx
+      - `sys::display` + `hal::display::Display`（get_capabilities/write/blanking/set_brightness）+ `FrameBuffer`（PSRAM 整屏 RGB565 帧缓冲，实现 `embedded_graphics_core::DrawTarget`）；新增 `embedded-graphics-core = 0.4` 依赖（并入 embedded-hal feature）
+      - `binding_test` 扩展至 15/15（新增 dual_alloc 子测试）；新增示例 `samples/libraries/rust/display_gfx`（embedded-graphics 在 ST7789P3 上绘制，已实板验证面板初始化+绘制+刷新）
+
 ## [0.1.7] - 2026-05-22:
 
 - All changes since 0.1.6

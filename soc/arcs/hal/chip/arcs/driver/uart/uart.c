@@ -24,6 +24,7 @@
 #include "ClockManager.h"
 #if CONFIG_PM && CONFIG_PM_UART_WAKEUP
 #include "pm.h"
+#include "pm_impl.h"
 #endif
 
 #define CSK_UART_DRV_VERSION    CSK_DRIVER_VERSION_MAJOR_MINOR(1, 0)  /* driver version */

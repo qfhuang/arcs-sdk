@@ -88,8 +88,15 @@ int lisa_log_init(void)
     lisa_log_backend_list_mutex = xSemaphoreCreateRecursiveMutex();
     assert(lisa_log_backend_list_mutex != NULL);
 
+#if CONFIG_LOG_BACKEND_CONSOLE
     extern int lisa_log_backend_sys_init(void);
     lisa_log_backend_sys_init();
+#endif
+
+#if CONFIG_LOG_BACKEND_IPC_WRITER
+    extern int lisa_log_backend_ipc_init(void);
+    lisa_log_backend_ipc_init();
+#endif
 
 #if CONFIG_SDK_MODULE_EASYLOGGER
     extern const struct lisa_log_frontend lisa_log_frontend_easylog;

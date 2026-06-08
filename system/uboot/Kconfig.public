@@ -6,6 +6,51 @@ config BOOT_AP_ENTRY
     hex "AP entry"
     default 0
 
+# 留在 Kconfig.public 让 super build (SDK app) 可见, app prj.conf 才
+# 能写 `CONFIG_BOOT_APP_CORE_AP=y` 通过 boot.cmake 转发给 boot 子项目。
+choice BOOT_APP_CORE
+    prompt "Application target core"
+    default BOOT_APP_CORE_CP
+    help
+      Select which core the application runs on.
+
+config BOOT_APP_CORE_AUTO
+    bool "Auto-detect from image header"
+    help
+      Read target core from the target_core field written by mkhdr -f.
+      When the flag is absent (legacy image), falls back to the
+      BOOT_APP_CORE_AUTO_FALLBACK choice below.
+
+config BOOT_APP_CORE_CP
+    bool "CP core (force)"
+    help
+      Always start the application on the CP core via software reset.
+      Ignores image header flags.
+
+config BOOT_APP_CORE_AP
+    bool "AP core (force, direct call)"
+    help
+      Always call the application entry point directly on the AP core.
+      Ignores image header flags.
+
+endchoice
+
+choice BOOT_APP_CORE_AUTO_FALLBACK
+    prompt "Auto-detect fallback core (legacy image)"
+    default BOOT_APP_CORE_AUTO_FALLBACK_CP
+    depends on BOOT_APP_CORE_AUTO
+    help
+      When auto-detect is enabled but the app image does not contain
+      a valid target core flag, fall back to this core selection.
+
+config BOOT_APP_CORE_AUTO_FALLBACK_CP
+    bool "CP core"
+
+config BOOT_APP_CORE_AUTO_FALLBACK_AP
+    bool "AP core"
+
+endchoice
+
 config BOOT_SECOND_STAGE
     bool "Enable boot second stage (boot_s)"
     default n
@@ -14,16 +59,8 @@ config BOOT_SECOND_STAGE
         ADB, display, and other advanced features.
         When disabled, boot_f jumps directly to the application.
 
-# Standalone boot 不 source 板级 Kconfig（避免引入 SoC 默认值冲掉 boot
-# link script 期望的内存布局），但仍然需要识别当前 BOARD 来选 SPI bus /
-# 选 boot_display.c 里的板级常量。cmake/boot_standalone.cmake 会根据
-# CMake BOARD 变量把对应的 CONFIG_BOARD_<X>=y 注进 _BOOT_STANDALONE
-# _REQUIRED_CONFIGS，这里给 prompt 让 fragment 赋值生效。
-config BOARD_ARCS_EVB
-    bool "Target board is arcs_evb (set by boot_standalone.cmake)"
-
-config BOARD_ARCS_MINI
-    bool "Target board is arcs_mini (set by boot_standalone.cmake)"
+# BOARD_* shim 在 Kconfig.boot — 仅 standalone build 可见, 避免 super
+# build 与 boards/<name>/Kconfig 正本双定义。
 
 config BOOT_DISPLAY
     bool "Bootloader LCD recovery indicator"
@@ -195,6 +232,7 @@ config BOOT_DUAL_FLASH
 
 config BOOT_FLASH_SIZE
     hex "Flash size"
+    default 0x40000 if SOC_VENUSA
     default 0x40000 if BOOT_ADB_SYNC
     default 0x28000 if BOOT_OTA_SOURCE_TF
     default 0x1C000 if BOOT_SECOND_STAGE && BOOT_OTA_PACKAGE
@@ -472,6 +510,7 @@ config BOOT_FEATURES_API
 
 config BOOT_EARLY_CLOCK_INIT
     bool "Early clock initialization in boot_f (Flash XIP stage)"
+    default n if SOC_VENUSA
     default y
     help
       在 boot_f 入口主动调用 BootClock_Init 把时钟拉到目标频率。
@@ -481,6 +520,7 @@ config BOOT_EARLY_CLOCK_INIT
 
 config BOOT_EARLY_PSRAM_INIT
     bool "Early PSRAM initialization in boot_f (Flash XIP stage)"
+    default n if SOC_VENUSA
     default y
     help
       在 boot_f 入口主动调用 PSRAM_Initialize 完成 PSRAM 校准。

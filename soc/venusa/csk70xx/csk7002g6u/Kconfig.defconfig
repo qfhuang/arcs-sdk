@@ -1,0 +1,33 @@
+# Copyright (c) 2025, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+if SOC_CSK7002G6U
+
+config HARTID
+	default 1    # 与 arcs 一致, app 跑 CP; AP 由 startup.S AMP 分流后进 wfi
+
+config MEM_SRAM_BASE
+	default 0x20000000
+
+config MEM_SRAM_SIZE
+	default 0x00080000    # 512KB
+
+config MEM_PSRAM_BASE
+	default 0x38000000
+
+config MEM_PSRAM_SIZE
+	default 0x00400000    # 4MB
+
+config MEM_FLASH_BASE
+	default 0x30000000
+
+config MEM_FLASH_SIZE
+	default 0x00400000    # 4MB
+
+config MEM_ILM_SIZE
+	default 0x0           # disable TCM
+
+config MEM_DLM_SIZE
+	default 0x0           # disable TCM
+
+endif # SOC_CSK7002G6U

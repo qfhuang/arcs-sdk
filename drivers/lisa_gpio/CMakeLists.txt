@@ -8,6 +8,7 @@ if(CONFIG_LISA_GPIO_DEVICE)
 listenai_library_named(lisa_gpio_device)
 
 listenai_library_sources_ifdef(CONFIG_SOC_ARCS  lisa_gpio_arcs.c)
+listenai_library_sources_ifdef(CONFIG_SOC_VENUSA  lisa_gpio_venusa.c)
 
 listenai_include_directories(.)
 

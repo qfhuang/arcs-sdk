@@ -11,6 +11,7 @@
 
     wake_up/index_zh
     face_detect/README.md
+    palm/README.md
     tuner/README.md
     translation/README.md
     xtts/README.md

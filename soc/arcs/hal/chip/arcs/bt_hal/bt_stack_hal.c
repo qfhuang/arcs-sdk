@@ -23,6 +23,7 @@
 #include "ble_task.h"
 #include "ble_drv.h"
 #include "ble_plf_config.h"
+#include "bt_storage_port.h"
 #include "ble_gap.h"
 #include "ble_prf.h"
 
@@ -757,6 +758,9 @@ uint8_t bt_stack_nvs_del(uint8_t param_id)
 #else
 uint8_t bt_stack_nvs_get(uint8_t param_id, uint8_t * lengthPtr, uint8_t *buf)
 {
+#if CONFIG_LISA_BLUETOOTH_STORAGE_KV
+    return bt_storage_port_get(param_id, lengthPtr, buf);
+#else
     uint32_t len = 0;
     uint8_t ret = 0;
     len = *lengthPtr;
@@ -764,17 +768,26 @@ uint8_t bt_stack_nvs_get(uint8_t param_id, uint8_t * lengthPtr, uint8_t *buf)
     *lengthPtr = len;
     //CLOGD("nvs_get,id:0x%x, ret:%d", param_id, ret);
     return ret;
+#endif
 }
 uint8_t bt_stack_nvs_set(uint8_t param_id, uint8_t length, uint8_t *buf)
 {
+#if CONFIG_LISA_BLUETOOTH_STORAGE_KV
+    return bt_storage_port_set(param_id, length, buf);
+#else
     uint8_t ret = 0;
     ret = nvds_put(param_id, length, buf);
     //CLOGD("nvs_set,id:0x%x, ret:%d", param_id, ret);
     return ret;
+#endif
 }
 uint8_t bt_stack_nvs_del(uint8_t param_id)
 {
+#if CONFIG_LISA_BLUETOOTH_STORAGE_KV
+    return bt_storage_port_del(param_id);
+#else
     return nvds_del(param_id);
+#endif
 }
 #endif // (!NVDS_SUPPORT)
 

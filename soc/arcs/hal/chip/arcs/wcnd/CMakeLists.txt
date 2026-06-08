@@ -21,6 +21,7 @@ if(CONFIG_ARCS_HAL_WCND)
     elseif (CONFIG_BLE)
         listenai_compile_definitions(WCN_TYPE=bt)
         listenai_compile_definitions(RFCALI_BT_EN=1 WCN_TYPE_BT=1)
+        listenai_compile_definitions(RFCALI_WF_EN=1)
         listenai_compile_definitions(BT_WIFI_COEX=1) # 启用蓝牙相关的接口和AT指令功能
     endif()
 
@@ -43,6 +44,7 @@ if(CONFIG_ARCS_HAL_WCND)
         listenai_library_sources(
             ${CMAKE_CURRENT_SOURCE_DIR}/dma/ls_dma.c
             ${CMAKE_CURRENT_SOURCE_DIR}/sleep/ls_sleep.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/timer/timer.c
         )
 
         listenai_include_directories(
@@ -62,7 +64,6 @@ if(CONFIG_ARCS_HAL_WCND)
         ${ARCS_HAL_LIB_PATH}/chip/arcs/wcnd/misc/*.c
         ${ARCS_HAL_LIB_PATH}/chip/arcs/wcnd/nv/*.c
         ${ARCS_HAL_LIB_PATH}/chip/arcs/wcnd/rf/*.c
-        ${ARCS_HAL_LIB_PATH}/chip/arcs/wcnd/timer/*.c
         ${ARCS_HAL_LIB_PATH}/chip/arcs/wcnd/wf_drv/*.c
     )
     if (CONFIG_ARCS_HAL_WCND_RF_SELFCALI_FROM_NV)

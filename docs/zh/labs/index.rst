@@ -10,3 +10,4 @@
    :maxdepth: 1
 
    /labs/zig/index
+   /labs/lnn/index

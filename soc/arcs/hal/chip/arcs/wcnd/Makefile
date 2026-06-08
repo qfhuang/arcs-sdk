@@ -21,7 +21,7 @@ CSRCS	= $(wildcard *.c) $(wildcard sleep/*.c)  $(wildcard wf_drv/*.c) $(wildcard
 else ifeq ($(strip $(WCN_TYPE)), wf)
 CSRCS	= $(wildcard *.c)  $(wildcard wf_drv/*.c) $(wildcard nv/*.c) $(wildcard misc/*.c)
 else ifeq ($(strip $(WCN_TYPE)), bt)
-CSRCS	= $(wildcard *.c) $(wildcard sleep/*.c)  $(wildcard ext_rf/*.c) $(wildcard bt_drv/*.c) $(wildcard timer/*.c) $(wildcard dma/*.c) $(wildcard nv/*.c) $(wildcard wf_drv/*.c) misc/ls_efuse.c
+CSRCS	= $(wildcard *.c) $(wildcard sleep/*.c)  $(wildcard ext_rf/*.c) $(wildcard bt_drv/*.c) $(wildcard timer/*.c) $(wildcard dma/*.c) $(wildcard nv/*.c) $(wildcard wf_drv/*.c) $(wildcard misc/*.c)
 endif
 CSRCS += rf/DpdEst.c $(wildcard rf/rf*.c)
 ifeq ($(CFG_DPD_LUNA), 1)
@@ -125,6 +125,8 @@ CFLAGS +=  -I $(TOPDIR)/include/CMSIS \
           -I $(TOPDIR)/chip/${CHIP}/include/ \
           -I $(TOPDIR)/chip/${CHIP}/include/wifi \
           -I $(TOPDIR)/chip/${CHIP}/include/bt \
+          -I $(TOPDIR)/chip/${CHIP}/include/ipc \
+          -I $(TOPDIR)/chip/${CHIP}/include/utils \
           -I $(TOPDIR)/chip/${CHIP}/wcnd/include/ \
           -I $(TOPDIR)/chip/${CHIP}/wcnd/include/bt_inc/ \
           -I $(TOPDIR)/chip/${CHIP}/wcnd/ext_rf/ \

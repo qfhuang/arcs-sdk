@@ -2,7 +2,7 @@
 
 ## 功能说明
 
-本示例演示在双核环境下使用 LISA Flash 驱动，通过启用 `CONFIG_LISA_FLASH_ARCS_HALT_REMOTE_CORE` 配置，在 Flash 操作期间自动停止远端核心，确保 Flash 访问的安全性和数据完整性。
+本示例演示在双核环境下使用 LISA Flash 驱动，通过 CP 核启用 `CONFIG_LISA_FLASH_ARCS_HALT_REMOTE_CORE`、AP 核启用 `CONFIG_LISA_FLASH_ARCS_HALT_BY_REMOTE_CORE`，在 Flash 操作期间自动停止远端核心，确保 Flash 访问的安全性和数据完整性。
 
 ## 硬件连接
 
@@ -114,7 +114,8 @@ lisa_flash_read(flash, offset, buffer, size);
 ## 配置说明
 
 ```kconfig
-CONFIG_LISA_FLASH_ARCS_HALT_REMOTE_CORE=y  # 启用双核 Flash 保护
+CONFIG_LISA_FLASH_ARCS_HALT_REMOTE_CORE=y     # CP 核：发起停止 remote core
+CONFIG_LISA_FLASH_ARCS_HALT_BY_REMOTE_CORE=y  # AP 核：允许被 remote core 停止
 ```
 
 ## 注意事项

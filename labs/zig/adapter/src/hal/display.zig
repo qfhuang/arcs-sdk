@@ -17,6 +17,10 @@ pub const Display = struct {
     pub const PixelFormat = c_display.PixelFormat;
     pub const Orientation = c_display.Orientation;
     pub const Capabilities = c_display.Capabilities;
+    pub const Config = c_display.Config;
+    pub const BusType = c_display.BusType;
+    pub const BacklightType = c_display.BacklightType;
+    pub const BacklightPolarity = c_display.BacklightPolarity;
 
     pub fn open(name: [:0]const u8) !Self {
         const dev = c_device.lisa_device_get(name.ptr) orelse return error.DeviceNotFound;
@@ -54,6 +58,12 @@ pub const Display = struct {
     pub fn setOrientation(self: Self, orientation: Orientation) !void {
         const ret = c_display.setOrientation(self.dev, orientation);
         if (ret != 0) return error.SetOrientationFailed;
+    }
+
+    /// 绑定显示总线配置
+    pub fn attachBus(self: Self, config: *const Config) !void {
+        const ret = c_display.attachBus(self.dev, config);
+        if (ret != 0) return error.AttachBusFailed;
     }
 
     /// 关闭显示 (blanking)

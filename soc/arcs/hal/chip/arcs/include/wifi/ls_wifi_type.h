@@ -839,6 +839,7 @@ typedef const struct wifi_ops {
     uint8_t dpd_track_temp_disable;
     uint8_t dpd_track_connect_en;
     uint8_t fw_log_level; /* 1~5 CRT/ERR/WAR/INFO/VRB, default level 4*/
+    uint8_t max_scan_num;
     int8_t (* get_mac)(uint8_t *mac_addr);
     int (* get_temp)(float *vout);
 } _wifi_ops, *pwifi_ops;

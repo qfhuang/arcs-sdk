@@ -47,7 +47,7 @@ list(APPEND UBOOT_API_PUBLIC_HEADERS ${UBOOT_API_INCLUDE_DIR}/uboot_ota_api.h)
 # wrapper（uboot_wdt_feed -> boot_watchdog_feed）提供，所以这里仅在外层
 # SDK build 中编入实现，避免 boot 自带 build 里出现两份同名符号。
 # Header 始终暴露，作为 uboot api 表面的一部分。
-if(NOT BOOT_STANDALONE_BUILD)
+if(NOT BOOT_STANDALONE_BUILD AND DEFINED CONFIG_BOOT_WDT_API)
     listenai_library_sources(
         uboot_wdt_api.c
     )

@@ -485,7 +485,6 @@ void rf_set_wf_dig_gain_by_idx(uint32_t base_addr, uint8_t index, uint16_t dig_v
     uint32_t mask = 0xfff << lsf;
     uint32_t val = dig_val << lsf;
     uint32_t wdata = (rdata & (~mask)) | val;
-
     MEM_WR32(addr, wdata);
 }
 
@@ -840,12 +839,12 @@ bool rf_por_temp_config(int32_t temp)
     } else {
         IP_RFIF->REG_SX_REG0.bit.RF_SX_LDO_OUT = 4;
     }
-    CLOGI("Die temp:%d, idx:%d, power_offset:%d, dac_trim:%d\n",\
+   /* CLOGI("Die temp:%d, idx:%d, power_offset:%d, dac_trim:%d\n",\
         temp,\
         tbl_idx,\
         IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET,\
         IP_RFIF->REG_TX_DAC_LOGIC0.bit.REG_RFDAC_SRC_10U_TRIM_DSSS
-        );
+        );*/
     return ret;
 }
 
@@ -910,13 +909,16 @@ void rf_init()
     rf_load_nv_config();
     rf_delay_config(CRM_GetCmn_peri_pclkFreq());
     rf_war_config();
-#if defined(WCN_TYPE_WF)
-    /* Get parameters from efuse */
+    #if defined(WCN_TYPE_WF) || RFCALI_WF_EN == 1
+    //get para from efuse
     ls_get_efuse_para();
-    ls_temp_default_por(); /* default 26C temperature POR */
+    ls_temp_default_por(); //default 26 temp por
+    #endif
     wf_clk_init();
     wf_soc_init();
-    /* Update efuse calibration data */
+
+#if defined(WCN_TYPE_WF)
+    /* update efuse calibrate data */
     nv_fixzone_load_rf_config();
 #endif
 #if defined(WCN_TYPE_BT)
@@ -965,7 +967,7 @@ _PM_TEXT_TEXT void rf_set_channel(uint16_t freq)
     RFIF->REG_SX_LOGIC1.bit.RF_SX_DIVN_FRAC_FORCE = 0;
     RFIF->REG_SX_LOGIC1.bit.RF_SX_DIG_START_FORCE = 0;
 
-#if defined(WCN_TYPE_WF)
+#if defined(WCN_TYPE_WF) || RFCALI_WF_EN == 1
     /* Set wf_channel level for PA balun cap */
     /* PA_CAP_SW_0 [2412M, 2435M]
      * PA_CAP_SW_1 [2436M, 2459M]
@@ -1189,7 +1191,7 @@ RF_OPS rf_ops = {
     #if defined(WCN_TYPE_WF)
     .calc_temp = ls_calc_temp,
     .temp_rf_por_config = ls_temp_rf_por_config,
-    .get_wf_factory_partition_addr = nv_fixzone_get_wf_conf_base_addr,
+    .get_wf_factory_partition_addr = nv_get_wf_mfg_conf_base_addr,
     #endif
 };
 

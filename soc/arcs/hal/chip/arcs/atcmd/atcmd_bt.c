@@ -18,6 +18,9 @@
 #include "ls_event.h"
 #include "ls_bt_type.h"
 #include "bt_config.h"
+#include "bt_stack_hal.h"
+#include "ble_plf_config.h"
+#include "nvs.h"
 
 #ifdef CFG_AMP_IPC
 #include "bt_ipc_api.h"
@@ -379,7 +382,6 @@ int atcmd_blescanparam(int type, char *params)
     }
     else if (type == ATCMD_EXEC)
     {
-        //const char *tokens[] = {"scan_type", "scan_intv", "scan_window", "own_addr_type", "scan_filt_policy"};
         int cnt = 0;
         if (params)
         {

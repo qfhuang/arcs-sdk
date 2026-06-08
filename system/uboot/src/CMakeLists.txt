@@ -51,6 +51,7 @@ listenai_include_directories(
     ${ARCS_SDK_BASE}/system/init
     ${ARCS_SDK_BASE}/system/log
     ${ARCS_SDK_BASE}/system/os/inc
+    ${ARCS_SDK_BASE}/system/sys/inc
     ${ARCS_SDK_BASE}/modules/letter-shell/src
 )
 
@@ -66,9 +67,31 @@ if(CONFIG_SDK_MODULE_LETTER_SHELL)
     )
 endif()
 
+# 按 SoC 选启动文件 (boot 跑 AP 核, 两份独立 .S 各自对接当前芯片 ROM
+# 退出后的硬件契约: vector table 长度 / image header 偏移 / CSR 初始化
+# 序列)。文件名均保留 start.S, 通过 soc/<chip>/ 子目录区分。
+if(CONFIG_SOC_VENUSA)
+    set(_BOOT_START_SRC
+        soc/venusa/amp.c
+        soc/venusa/start.S
+        soc/venusa/bringup.c
+    )
+    set_source_files_properties(soc/venusa/amp.c soc/venusa/bringup.c
+        PROPERTIES COMPILE_OPTIONS "-mno-save-restore"
+    )
+else()
+    set(_BOOT_START_SRC
+        soc/arcs/start.S
+        soc/arcs/bringup.c
+    )
+    set_source_files_properties(soc/arcs/bringup.c
+        PROPERTIES COMPILE_OPTIONS "-mno-save-restore"
+    )
+endif()
+
 if(CONFIG_BOOT_SECOND_STAGE)
     listenai_library_sources(
-        start.S
+        ${_BOOT_START_SRC}
         boot.c
         scatload.c
         syslog.c
@@ -76,12 +99,22 @@ if(CONFIG_BOOT_SECOND_STAGE)
     )
 else()
     listenai_library_sources(
-        start.S
+        ${_BOOT_START_SRC}
         boot.c
         scatload.c
-        cache.c
-        runtime_globals.c
     )
+    if(CONFIG_SOC_VENUSA)
+        # venusa: SDK soc/venusa/soc.c 提供 strong HAL_*DCache_by_Addr,
+        # cache.c 不要 link (multiple definition); runtime_globals.c 必须
+        # link 提供 SystemIRegionInfo (boot_f 内 boot_get_iregion_info 引用),
+        # SystemCoreClock 在那里已 weak 不会跟 soc.c 冲突。
+        listenai_library_sources(runtime_globals.c)
+    else()
+        listenai_library_sources(
+            cache.c
+            runtime_globals.c
+        )
+    endif()
 endif()
 
 set(BOOT_PRE_PSRAM_SOURCES
@@ -366,7 +399,7 @@ else()
     )
 endif()
 
-target_link_libraries(boot_app PUBLIC arcs-hal freertos heap)
+target_link_libraries(boot_app PUBLIC hal freertos heap)
 
 # Hardware-accelerated SHA-256 (HSU) is only consumed in second-stage boot:
 # the OTA verify path and the recovery `sha256_bench` shell command. The
@@ -404,7 +437,7 @@ if(DEFINED CONFIG_BOOT_OTA_PACKAGE)
 endif()
 
 if(CONFIG_BOOT_SECOND_STAGE)
-    listenai_code_relocate(LIBRARY arcs-hal LOCATION PSRAM)
+    listenai_code_relocate(LIBRARY hal LOCATION PSRAM)
     listenai_code_relocate(LIBRARY c LOCATION PSRAM EXCLUDE_OBJECTS libc_a-impure.o libc_a-rand.o)
     listenai_code_relocate(LIBRARY c_nano LOCATION PSRAM EXCLUDE_OBJECTS libc_a-impure.o libc_a-rand.o)
     listenai_code_relocate(LIBRARY gcc LOCATION SRAM)

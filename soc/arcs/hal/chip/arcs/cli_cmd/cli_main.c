@@ -692,7 +692,7 @@ int cli_version(char *params)
 static int cli_light_sleep(char *params)
 {
     char *ptr = NULL, *next = params;
-    uint32_t val;
+    uint32_t val, level = 0;
     pm_config_t config = {.mode = PM_MODE_LIGHT_SLEEP};
     pm_sleep_config_t sleep_config;
 
@@ -739,6 +739,11 @@ static int cli_light_sleep(char *params)
                         sleep_config.gpio_mask = 1 << val;
                     }
                     break;
+                case ('l'):
+                    if (!(ptr = utils_next_token(&next)))
+                        return CLI_SHOW_USAGE;
+                    level = atoi(ptr);
+                    break;
                 case ('p'):
                     if (!(ptr = utils_next_token(&next)))
                         return CLI_SHOW_USAGE;
@@ -750,6 +755,10 @@ static int cli_light_sleep(char *params)
         }
         ptr = utils_next_token(&next);
     };
+
+    if (sleep_config.gpio_mask != 0)
+        if (level)
+            sleep_config.gpio_level = sleep_config.gpio_mask;
 
     pm_set_sleep_config(&sleep_config);
 END:
@@ -794,49 +803,12 @@ static int cli_deep_sleep(char *params)
 }
 #endif
 #ifdef CFG_AMP_IPC
-#ifdef IPC_STATS
 static int cli_ipc_dump(char *params)
 {
-    int32_t i = 0;
-    struct ipc_ccb *ccb;
-    struct ipc_instance *dev;
-    struct dl_list *hdr[2];
-
-    dev    = ipc_get_ep_dump();
-    hdr[0] = &dev->local_ccb;
-    hdr[1] = &dev->remote_ccb;
-    CLI_LOG("IRQ\n\trx_irq_cnt %u\n", dev->rx_irq_cnt);
-    CLI_LOG("MSG chain\n");
-    ipc_msg_print();
-    while (i < 2)
-    {
-        dl_list_for_each(ccb, hdr[i], struct ipc_ccb, list)
-        {
-            CLI_LOG("%s: %p chan 0x%08x flags 0x%08x \n", ccb->name, ccb, ccb->chan, ccb->flags);
-            if (ccb->vq)
-            {
-                CLI_LOG("\tsize %u num %u\n", ccb->stats.q_size, ccb->stats.q_num);
-                if (ccb->flags & IPC_CHAN_FLAGS_REMOTE)
-                {
-                    CLI_LOG("\ttx_ok %u tx_retry %u tx_failed %u send_notify %u\n",
-                        ccb->stats.tx.tx_ok, ccb->stats.tx.tx_retry, ccb->stats.tx.tx_failed, ccb->stats.tx.send_notify);
-                    CLI_LOG("\tavail_wr_idx %u avail_rd_idx %u ready_wr_idx %u ready_rd_idx_%u\n", ccb->stats.tx.txq_avail_wr_idx,
-                        ccb->stats.tx.txq_avail_rd_idx, ccb->stats.tx.txq_ready_wr_idx , ccb->stats.tx.txq_ready_rd_idx);
-                }
-                else
-                {
-                    CLI_LOG("\trx_ok %u rx_retry %u\n",  ccb->stats.rx.rx_ok, ccb->stats.rx.rx_retry);
-                    CLI_LOG("\tavail_wr_idx %u avail_rd_idx %u ready_wr_idx %u ready_rd_idx %u\n", ccb->stats.rx.rxq_avail_wr_idx,
-                        ccb->stats.rx.rxq_avail_rd_idx, ccb->stats.rx.rxq_ready_wr_idx , ccb->stats.rx.rxq_ready_rd_idx);
-                }
-            }
-        }
-        i++;
-    }
+    ipc_stats_dump();
 
     return 0;
 }
-#endif
 
 #ifdef IPC_TEST_CASE
 int cli_ipc_test(char *params)
@@ -1225,8 +1197,8 @@ static const struct cli_cmd cli_main_commands[] =
     {cli_help, "help", ""},
     {cli_help, "?", ""},
     {cli_version,     "version", "show version information"},
-#ifndef WIFI_RAM_ATE
     {net_cli_reboot, "reset", ""},
+#ifndef WIFI_RAM_ATE
 #if CFG_PING
     {net_cli_ping, "ping",
      "[-s <pkt_size>] [-r <rate>] [-d (duration)] [-Q <ToS>] [-G (background)] <dest_ip>\n"
@@ -1240,9 +1212,7 @@ static const struct cli_cmd cli_main_commands[] =
     {cli_memdump,   "memdump",            "dump memory through uart"},
 #endif
 #ifdef CFG_AMP_IPC
-#ifdef IPC_STATS
     {cli_ipc_dump, "ipc_dump", ""},
-#endif
 #ifdef IPC_TEST_CASE
      {cli_ipc_test, "ipc_test", "[-n number] [-c count]\n    stop"},
      {cli_ipc_slave_test, "ipc_slave_test", "[-n number] [-c count]\n    stop"},

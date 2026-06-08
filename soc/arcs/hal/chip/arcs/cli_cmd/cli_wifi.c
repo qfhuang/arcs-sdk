@@ -400,7 +400,11 @@ static int wifi_cli_get_scan_results(char *params)
 
     ret = wifi_get_scan_result(&scan_results,&cnt);
 
-    for (i = 0; i < MAX_AP_SCAN; i++)
+    /* To compatible with old lib , default max scan num 32 */
+    if (cnt < MAX_AP_SCAN)
+        cnt = MAX_AP_SCAN;
+
+    for (i = 0; i < cnt; i++)
     {
         if (((wifi_scan_result_t *)(scan_results + i))->is_used)
         {

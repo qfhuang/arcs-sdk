@@ -117,6 +117,9 @@ bool ec801e_endpoint_init(ec801e_endpoint_ctx_t *ctx);
 void ec801e_endpoint_shutdown(ec801e_endpoint_ctx_t *ctx);
 void ec801e_endpoint_destroy(ec801e_endpoint_ctx_t *ctx);
 bool ec801e_endpoint_dns_resolve(ec801e_endpoint_ctx_t *ctx, const char *domain, char *ip_addr, size_t size);
+bool ec801e_endpoint_get_imei(ec801e_endpoint_ctx_t *ctx, char *imei, size_t size);
+bool ec801e_endpoint_get_iccid(ec801e_endpoint_ctx_t *ctx, char *iccid, size_t size);
+bool ec801e_endpoint_get_signal_quality(ec801e_endpoint_ctx_t *ctx, int *rssi, int *ber);
 
 int ec801e_endpoint_open(ec801e_endpoint_ctx_t *ctx, int domain, int protocol);
 bool ec801e_endpoint_connect(ec801e_endpoint_ctx_t *ctx, int endpoint_id, const char *host, uint16_t port);

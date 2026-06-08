@@ -17,17 +17,20 @@
 #include "amp_shared.h"
 #include "PSRAMManager.h"
 
-
-#define PM_GPIO_DBG         0
+#define PM_GPIO_DBG         1
 
 #if PM_GPIO_DBG
+#define PM_SET_GPIOB(pin, level) (((union CORE_IOMUX_REG_PAD_GPIOB_00*)(0x48100000UL + (pin<<2)))->bit.PAD_GPIOB_00_OUT_REG = level)
+#else
+#define PM_SET_GPIOB(pin, level)
+#endif
+
+#if CONFIG_PM_DEBUG
 #define pm_dbg(fmt, ...)    logDbg(fmt, ##__VA_ARGS__)
 #define pm_err(fmt, ...)    logDbg(fmt, ##__VA_ARGS__)
-#define PM_SET_GPIOB(pin, level) (((union CORE_IOMUX_REG_PAD_GPIOB_00*)(0x48100000UL + (pin<<2)))->bit.PAD_GPIOB_00_OUT_REG = level)
 #else
 #define pm_dbg(fmt, ...)
 #define pm_err(fmt, ...)    logDbg(fmt, ##__VA_ARGS__)
-#define PM_SET_GPIOB(pin, level)
 #endif
 
 #if (BOOT_HARTID == 0)
@@ -37,6 +40,7 @@
 #endif
 
 
+#define PM_UART_IDLE_TIME  1000000
 #define PM_GPIO_IDLE_TIME  1000000
 #define PM_RAM_RETENTION_BIT_MASK  0xFFFF
 #define PM_SNAPSHOT_MAGIC          0x504D534EU
@@ -60,17 +64,7 @@ extern uint32_t __pm_startup_reserved_end;
 #define PM_STARTUP_RESERVED_SIZE   ((uint32_t)(&__pm_startup_reserved_end) - (uint32_t)(&__pm_startup_reserved_start))
 
 
-
-#if !defined(CFG_AMP_IPC) || defined(CFG_AMP_IPC_SLAVE)
-/* In dual-core applications, the last core to enter sleep is the primary core;
- * in single-core applications, only the primary core exists.
-**/
-#define  IS_PM_CORE_PRIMARY  1
-#else
-#define  IS_PM_CORE_PRIMARY  0
-#endif
-
-#if (CONFIG_CORE_NUM == 1) || (IS_PM_CORE_PRIMARY == 0)
+#if (CONFIG_CORE_NUM == 1) || (PM_CORE_PRIMARY == 0)
 #define PM_GPIO_ACTIVE_DET      1
 #if CONFIG_PM_UART_WAKEUP
 #undef PM_GPIO_ACTIVE_DET
@@ -159,5 +153,9 @@ int32_t pm_snapshot_prepare(void);
 
 int32_t pm_snapshot_add_region(uint32_t dst_addr, uint32_t size, uint32_t flags);
 
+#if CONFIG_PM_CLOSE_AP
+void pm_save_boot_gpio(void);
 
+void pm_restore_boot_gpio(void);
+#endif
 #endif  /* _PM_IMPL_H_ */

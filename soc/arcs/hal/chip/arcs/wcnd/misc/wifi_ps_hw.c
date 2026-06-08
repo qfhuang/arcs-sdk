@@ -123,7 +123,7 @@ int32_t wifi_ps_hw_init(void)
     IP_AON_CTRL->REG_AON_WF_WAKEUP_TIME.bit.CFG_CORE_RADIOWAKEUPTIME = 130;
     IP_AON_CTRL->REG_AON_WF_WAKEUP_TIME.bit.CFG_WF_RADIOWAKEUPTIME   = 64;
 
-#if defined(CONFIG_PM) && defined(CONFIG_PSRAM)
+#if defined(CONFIG_PM) && defined(CONFIG_PM_PSRAM)
     #if 0 /*One power supply*/
     IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.EN_LDO_VMEM_FORCEDATA = 1;
     IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.EN_LDO_VMEM_FORCE = 1;

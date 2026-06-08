@@ -2,15 +2,9 @@ include(ExternalProject)
 add_dependencies(${LISTENAI_EXECUTABLE_NAME} boot)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
-# 允许外部指定生成 app.bin 的 target，默认为 mkhdr
-if(NOT DEFINED LISTENAI_BOOT_APP_BIN_TARGET)
-    set(LISTENAI_BOOT_APP_BIN_TARGET "mkhdr")
-endif()
-
 set(boot_bin_path ${CMAKE_BINARY_DIR}/boot/boot.bin)
 set(padded_boot_bin_path ${CMAKE_BINARY_DIR}/boot/boot.padded.bin)
 set(boot_source_dir ${CMAKE_CURRENT_LIST_DIR}/uboot)
-set(app_bin_path ${CMAKE_BINARY_DIR}/${LISTENAI_EXECUTABLE_NAME}.bin)
 set(app_without_boot_path ${CMAKE_BINARY_DIR}/${LISTENAI_EXECUTABLE_NAME}.bin.without.boot)
 set(MERGED_BINARY_PATH ${CMAKE_BINARY_DIR}/${LISTENAI_EXECUTABLE_NAME}_with_boot.bin)
 set(FILL_DATA_PATH ${CMAKE_BINARY_DIR}/fill_data.bin)
@@ -88,10 +82,20 @@ endif()
 set(BOOT_REQUIRED_CONFIGS
     "CONFIG_APPLICATION_ADDRESS=${CP_ENTRY_HEX}"
     "CONFIG_BOOT_CP_ENTRY=${CP_ENTRY_HEX}"
-    "CONFIG_ARCS_AP_CORE=y"
     "# CONFIG_LINK_OPTION_LISTENAI_LIBRARY_WHOLE_ARCHIVE is not set"
     "CONFIG_LINK_OPTION_LISTENAI_LIBRARY_GROUP=y"
 )
+
+# arcs 的 boot Kconfig 用 ARCS_AP_CORE 选 AP 路径; venusa 的 boot 通过
+# CHIP=venusa 走自己的 system_entry override (system/uboot/cmake/
+# boot_standalone.cmake 里强制 CONFIG_HARTID=0), 不需要 ARCS_AP_CORE。
+if(NOT CHIP STREQUAL "venusa")
+    list(APPEND BOOT_REQUIRED_CONFIGS "CONFIG_ARCS_AP_CORE=y")
+else()
+    # venusa boot 走自带的 raw UART (amp.c + bflog), 不依赖 SDK CONSOLE/LOG;
+    # BOOT_EARLY_LOG=y 让 bflog_init 在 boot_f 入口跑 → 输出 [bf] 日志。
+    list(APPEND BOOT_REQUIRED_CONFIGS "CONFIG_BOOT_EARLY_LOG=y")
+endif()
 
 if(DEFINED CONFIG_BOOT_ADB OR DEFINED CONFIG_BOOT_ADB_SYNC)
     if(DEFINED CONFIG_BOOT_ADB_BACKEND_CHERRYUSB)
@@ -157,6 +161,7 @@ ExternalProject_Add(
         -DCMAKE_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}
         -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
         -DCHIP=${CHIP}
+        -DARCH=${ARCH}
         -DBOARD=${BOARD}
         -DARCS_SDK_BASE=${ARCS_SDK_BASE}
         -DCONFIG_FILES=${BOOT_APP_CONFIG_FILE}
@@ -165,15 +170,50 @@ ExternalProject_Add(
     INSTALL_COMMAND ${CMAKE_COMMAND} --install .
 )
 
-# Freeze the app-only payload before merge_boot overwrites the final .bin.
-# Use a target instead of an OUTPUT rule so the copy always follows the
-# freshly generated headered app bin, even in incremental builds.
+set(_boot_app_objcopy_args -S)
+if(LISTENAI_EX_SECTIONS)
+    list(APPEND _boot_app_objcopy_args -R ${LISTENAI_EX_SECTIONS})
+endif()
+list(APPEND _boot_app_objcopy_args
+    -O binary
+    ${LISTENAI_EXECUTABLE_NAME}
+    ${app_without_boot_path}
+)
+
+set(_boot_app_mkhdr_flags_arg "")
+if(NOT DEFINED LISTENAI_TOOLS_MKHDR_COMMAND)
+    set(LISTENAI_TOOLS_MKHDR_COMMAND "${LISTENAI_TOOLS_MKHDR}")
+endif()
+if(LISTENAI_MKHDR_TARGET_CORE AND DEFINED CONFIG_HARTID)
+    execute_process(
+        COMMAND ${LISTENAI_TOOLS_MKHDR_COMMAND} -h
+        OUTPUT_VARIABLE _boot_app_mkhdr_help
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    if(_boot_app_mkhdr_help MATCHES "-f ")
+        set(_boot_app_mkhdr_flags_arg -f ${CONFIG_HARTID})
+    else()
+        message(WARNING "mkhdr does not support -f (target_core); update mkhdr to write boot core into image header")
+    endif()
+endif()
+
+# Regenerate the app-only payload from the ELF before every merge. The final
+# merged firmware also uses <name>.bin, so never use that path as app input.
 add_custom_target(
-    boot_app_bin
-    COMMAND ${CMAKE_COMMAND} -E copy ${app_bin_path} ${app_without_boot_path}
-    DEPENDS ${LISTENAI_BOOT_APP_BIN_TARGET}
+    boot_app_mkhdr
+    ALL
+    COMMAND ${CMAKE_COMMAND} -E echo "-- Generating app-only binary: ${LISTENAI_EXECUTABLE_NAME}.bin.without.boot"
+    COMMAND ${CMAKE_OBJCOPY} ${_boot_app_objcopy_args}
+    COMMAND ${CMAKE_COMMAND} -E echo "-- Generating ListenAI Boot Header for ${LISTENAI_EXECUTABLE_NAME}.bin.without.boot"
+    COMMAND ${LISTENAI_TOOLS_MKHDR_COMMAND} ${_boot_app_mkhdr_flags_arg} ${app_without_boot_path}
+    DEPENDS ${LISTENAI_EXECUTABLE_NAME}
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )
+
+set(_boot_merge_deps boot boot_app_mkhdr)
+if(TARGET mkhdr)
+    list(APPEND _boot_merge_deps mkhdr)
+endif()
 
 add_custom_target(
     merge_boot
@@ -193,6 +233,6 @@ add_custom_target(
     COMMAND ${CMAKE_COMMAND} -E cat ${padded_boot_bin_path} ${app_without_boot_path} > ${MERGED_BINARY_PATH}
     COMMAND ${CMAKE_COMMAND} -E rename ${MERGED_BINARY_PATH} ${LISTENAI_EXECUTABLE_NAME}.bin
 
-    DEPENDS boot boot_app_bin
+    DEPENDS ${_boot_merge_deps}
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )

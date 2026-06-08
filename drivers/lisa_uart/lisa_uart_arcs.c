@@ -18,7 +18,7 @@
 #include <lisa_semaphore.h>
 #include <lisa_mem.h>
 #include <lisa_time.h>
-#include "arcs_ap.h"
+#include <soc/chip.h>
 #include "dma.h"
 #include "uart.h"
 #include "cache.h"

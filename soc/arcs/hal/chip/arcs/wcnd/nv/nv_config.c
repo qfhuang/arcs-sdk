@@ -459,7 +459,9 @@ static void nv_fixzone_ensure_cache(void)
 {
     if (s_nv_fixzone_last_parse_result == NV_FIXZONE_PARSE_NOT_TRIED ||
         s_nv_fixzone_cache_base_addr != wf_conf_base_addr) {
+        #ifndef WIFI_RAM_ATE
         nv_fixzone_init();
+        #endif
     }
 }
 
@@ -477,6 +479,9 @@ static void nv_fixzone_apply_wf_ppa_cap(const uint8_t *ppa_cap)
     IP_RFIF->REG_TX_LOGIC0.bit.REG_RF_TX_PPA_CAP_SW_WF_1_DSSS = ppa_cap[1];
     IP_RFIF->REG_TX_LOGIC0.bit.REG_RF_TX_PPA_CAP_SW_WF_2_OFDM = ppa_cap[2];
     IP_RFIF->REG_TX_LOGIC1.bit.REG_RF_TX_PPA_CAP_SW_WF_2_DSSS = ppa_cap[2];
+    IP_RFIF->REG_TX_LOGIC1.bit.REG_RF_TX_PPA_CAP_SW_BT_0 = ppa_cap[0];
+    IP_RFIF->REG_TX_LOGIC1.bit.REG_RF_TX_PPA_CAP_SW_BT_1 = ppa_cap[1];
+    IP_RFIF->REG_TX_LOGIC1.bit.REG_RF_TX_PPA_CAP_SW_BT_2 = ppa_cap[2];
 }
 
 static void nv_fixzone_apply_wf_ppa_gain(const uint8_t *ppa_gain)
@@ -869,10 +874,16 @@ int8_t nv_fixzone_init()
     return 0;
 }
 
-uint32_t nv_fixzone_get_wf_conf_base_addr(void)
+uint32_t nv_get_wf_mfg_conf_base_addr(void)
 {
     return wf_conf_base_addr;
 }
+
+void nv_set_wf_mfg_conf_base_addr(uint32_t addr)
+{
+     wf_conf_base_addr = addr;
+}
+
 #if 0
 static void gen_random_mac(uint8_t *mac_addr)
 {
@@ -1033,6 +1044,7 @@ int8_t nv_fixzone_load_rf_config(void)
     nv_fixzone_rf_load_state_t state = {0};
 
     CLOGI(NV_FIXZONE_DBG_PREFIX "load_rf_config begin\n");
+    #ifndef WIFI_RAM_ATE
     nv_fixzone_init();
 
     if (ls_nv_fixzone_valid_flag) {
@@ -1044,6 +1056,7 @@ int8_t nv_fixzone_load_rf_config(void)
     } else {
         CLOGI(NV_FIXZONE_DBG_PREFIX "load source=flash cache invalid\n");
     }
+    #endif
     if (!state.xo_cap || !state.wf_power_offset || !state.wf_rssi_offset) {
         nv_fixzone_golden_val_config(&state);
     }

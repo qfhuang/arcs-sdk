@@ -21,6 +21,7 @@
 #include "vrtc.h"
 #include "amp_shared.h"
 #ifdef CFG_AMP_IPC
+#include "ipc.h"
 #include "ipc_utils.h"
 #include "ic_spinlock.h"
 #endif
@@ -167,8 +168,8 @@ static volatile uint32_t start_time, raw_time, timer_begin;
 #if !defined(CFG_AMP_IPC) || defined(CFG_AMP_IPC_SLAVE)
 int32_t vrtc_is_allow_sleep(uint16_t auto_mode)
 {
-    uint32_t val = IP_AON_TIMER->REG_OSTIMER_CURVAL.all;
-
+    if (!IRQ_enabled(IRQ_RCCAL_DONE_VECTOR))
+        return 1;
     /*A short wake-up period may prevent RC calibration from completing.
     * If the system is interrupted while transitioning to sleep, it can cause the hardware state machine
     * to enter an inconsistent state.
@@ -178,6 +179,8 @@ int32_t vrtc_is_allow_sleep(uint16_t auto_mode)
 
     if (auto_mode)
     {
+        uint32_t val = IP_AON_TIMER->REG_OSTIMER_CURVAL.all;
+
         if ((val < VRTC_MIN_SLEEP_TICK) || (IP_AON_TIMER->REG_OS_TIMER_IRQ_CAUSE.bit.OSTIMER_STATUS))
             return 0;
     }
@@ -316,7 +319,7 @@ PERM_TIMER:
 #if defined(CFG_AMP_IPC_SLAVE)
 static void vrtc_isr_ipc_cb(void)
 {
-    ipc_send_notify(IPC_EVT_VRTC_ALERT);
+    ipc_send_signal(IPC_SIG_VRTC_ALERT);
     vrtc_dbg("ISR: ipc\n");
 }
 #endif
@@ -440,7 +443,7 @@ int32_t vrtc_set_timer_from_ipc(void)
 int32_t vrtc_set_timer(int32_t timer_idx, uint32_t duration_us, void (*handler) (void))
 {
     vrtc_reg->timeout_req = duration_us - 32;
-    ipc_send_notify(IPC_EVT_VRTC_SET);
+    ipc_send_signal(IPC_SIG_VRTC_SET);
 
     return 0;
 }
@@ -456,7 +459,7 @@ int32_t vrtc_init(void)
     memset(&reg_info, 0, sizeof(struct vrtc_reg_info));
     vrtc_reg = &reg_info;
 #else
-    vrtc_reg = &(ipc_get_shared_info()->vrtc_reg);
+    vrtc_reg = &(amp_shared_get()->vrtc_reg);
 #endif
 
 #if !defined(CFG_AMP_IPC) || defined(CFG_AMP_IPC_SLAVE)
@@ -477,6 +480,7 @@ int32_t vrtc_init(void)
     vrtc_reg->sec    = 0;
     vrtc_reg->usec   = 0;
     vrtc_reg->period = VRTC_DEFAULT_VAL;
+    vrtc_flags = 0;
 
     vrtc_dbg("vrtc_init: freq %d fact %d\n", vrtc_reg->freq, vrtc_reg->freq_fact);
 

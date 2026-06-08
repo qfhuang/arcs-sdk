@@ -25,7 +25,7 @@
  */
 void BootClock_Init(){
 
-#if defined(IC_BOARD) && (IC_BOARD == 1)
+#if defined(IC_BOARD) && (IC_BOARD == 1) && !defined(CONFIG_SKIP_BOOTCLOCK)
     __HAL_CRM_USB_CLK_DISABLE();
 
     HAL_CRM_SetRc32kCaliLength(5);

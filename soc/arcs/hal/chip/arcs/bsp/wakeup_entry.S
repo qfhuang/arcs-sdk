@@ -14,6 +14,7 @@
 .globl __light_sleep_entry
 .type __light_sleep_entry, @function
 __light_sleep_entry:
+#if PM_CORE_PRIMARY
     /* Set LDO_AON_VTRIM to 0.*/
     li      a0, 0x480000d4
     lw      a1, 0(a0)
@@ -21,32 +22,18 @@ __light_sleep_entry:
     andn    a1, a1, a2
     sw      a1, 0(a0)
 
-    /* To utilize the necessary 100μs transition time,
-     * the system executes instructions from Flash memory
-     */
+#endif
     /* ===== Startup Stage 1 ===== */
     /* Disable Global Interrupt */
     csrc CSR_MSTATUS, MSTATUS_MIE
 
-    /* Initialize GP and TP */
-    .option push
-    .option norelax
-    la gp, __global_pointer$
-    la tp, __tls_base
-    .option pop
-
-    la sp, _sp
     call  sleep_wakeup
 #else
 
-.section .ramcode
+.section .pm.ramcode
 .globl __light_sleep_entry
 .type __light_sleep_entry, @function
 __light_sleep_entry:
-    /* ===== Startup Stage 1 ===== */
-    /* Disable Global Interrupt */
-    csrc CSR_MSTATUS, MSTATUS_MIE
-
     /* Initialize GP and TP */
     .option push
     .option norelax
@@ -56,9 +43,22 @@ __light_sleep_entry:
     la sp, _sp
 #endif
 
-.section .ramcode
+#if PM_CORE_PRIMARY
+.section .pm.ramcode
+#else
+.section .text
+#endif
 .type sleep_wakeup, @function
 sleep_wakeup:
+
+    /* Initialize GP and TP */
+    .option push
+    .option norelax
+    la gp, __global_pointer$
+    la tp, __tls_base
+    .option pop
+    la sp, _sp
+
     /*
      * Set the the NMI base mnvec to share
      * with mtvec by setting CSR_MMISC_CTL
@@ -68,12 +68,6 @@ sleep_wakeup:
     csrs CSR_MMISC_CTL, t0
 
     /*
-     * Intialize ECLIC vector interrupt
-     * base address mtvt to vector_base
-     */
-    la t0, vector_base /* vector_base */
-    csrw CSR_MTVT, t0
-    /*
      * Set ECLIC non-vector entry to be controlled
      * by mtvt2 CSR register.
      * Intialize ECLIC non-vector interrupt
@@ -82,7 +76,6 @@ sleep_wakeup:
     la t0, irq_entry
     csrw CSR_MTVT2, t0
     csrs CSR_MTVT2, 0x1
-
 
     /*
      * When all initialization steps done
@@ -141,7 +134,7 @@ sleep_wakeup:
 __light_sleep_stash:
     .space 4
 
-.section .ramcode
+.section .pm.ramcode
 .globl __light_sleep_save
 .type __light_sleep_save, @function
 __light_sleep_save:
@@ -176,9 +169,21 @@ __light_sleep_save:
     sw s10,108(sp)
     la t0, __light_sleep_stash
     sw sp,0(t0)
+#if PM_CORE_PRIMARY
+    li      t0, 0x480000d4
+    lw      t1, 0(t0)
+    li      t2, 0x7e            /* bit[6:1] */
+    andn    t1, t1, t2          /* t1 &= ~0x7e */
+    ori     t1, t1, 0x44        /* 0x22 << 1 */
+    sw      t1, 0(t0)
+    call  __set_aon_and_sleep
+#else
     wfi
+    add sp,sp,112
+    ret
+#endif
 
-.section .ramcode
+.section .pm.ramcode
 .globl __light_sleep_restore
 .type __light_sleep_restore, @function
 __light_sleep_restore:
@@ -216,6 +221,36 @@ __light_sleep_restore:
     lw s10,108(sp)
     add sp,sp,112
     ret
+
+#if PM_CORE_PRIMARY
+.section .pm.ilm
+.type __set_aon_and_sleep, @function
+__set_aon_and_sleep:
+    wfi
+    call __restore_from_wfi
+
+.section .text
+.type __restore_from_wfi, @function
+__restore_from_wfi:
+    li      a0, 0x480000d4
+    lw      a1, 0(a0)
+    li      a2, 0x7E
+    andn    a1, a1, a2
+    sw      a1, 0(a0)
+
+    li      t0, 5000
+loop:
+    addi    t0, t0, -1
+    bnez    t0, loop
+
+    lw t0,8(sp)
+    lw a0,20(sp)
+    lw a1,24(sp)
+    lw a2,28(sp)
+    lw ra,0(sp)
+    add sp,sp,112
+    ret
+#endif
 
 .section .text.mem_copy
 .globl mem_copy

@@ -13,7 +13,7 @@
 ///! │   Thread / Mutex / Semaphore / Channel / Timer          │
 ///! │   Allocator (psram / sram) / Log / RingBuffer           │
 ///! ├─────────────────────────────────────────────────────────┤
-///! │   Bindings Layer (C FFI 1:1 映射, 20 个模块)             │
+///! │   Bindings Layer (C FFI 1:1 映射, SDK 模块)             │
 ///! ├─────────────────────────────────────────────────────────┤
 ///! │   ARCS SDK (C) — FreeRTOS / Drivers / Components        │
 ///! └─────────────────────────────────────────────────────────┘
@@ -43,6 +43,7 @@
 pub const c = struct {
     pub const types = @import("bindings/c_types.zig");
     pub const mem = @import("bindings/mem.zig");
+    pub const sysheap = @import("bindings/sysheap.zig");
     pub const thread = @import("bindings/thread.zig");
     pub const sync = @import("bindings/sync.zig");
     pub const timer = @import("bindings/timer.zig");
@@ -56,12 +57,17 @@ pub const c = struct {
     pub const log_raw = @import("bindings/log.zig");
     pub const flash = @import("bindings/flash.zig");
     pub const display = @import("bindings/display.zig");
+    pub const camera = @import("bindings/camera.zig");
     pub const rtc = @import("bindings/rtc.zig");
     pub const audio = @import("bindings/audio.zig");
     pub const bluetooth = @import("bindings/bluetooth.zig");
     pub const wifi = @import("bindings/wifi.zig");
     pub const console = @import("bindings/console.zig");
     pub const ringbuf = @import("bindings/ringbuf.zig");
+    pub const iomux = @import("bindings/iomux.zig");
+    pub const httpclient = @import("bindings/httpclient.zig");
+    pub const kv = @import("bindings/kv.zig");
+    pub const app_player = @import("bindings/app_player.zig");
 };
 
 // ════════════════════════════════════════════════════════════════════
@@ -129,6 +135,7 @@ test {
     // Bindings layer
     _ = @import("bindings/c_types.zig");
     _ = @import("bindings/mem.zig");
+    _ = @import("bindings/sysheap.zig");
     _ = @import("bindings/thread.zig");
     _ = @import("bindings/sync.zig");
     _ = @import("bindings/timer.zig");
@@ -142,12 +149,17 @@ test {
     _ = @import("bindings/log.zig");
     _ = @import("bindings/flash.zig");
     _ = @import("bindings/display.zig");
+    _ = @import("bindings/camera.zig");
     _ = @import("bindings/rtc.zig");
     _ = @import("bindings/audio.zig");
     _ = @import("bindings/bluetooth.zig");
     _ = @import("bindings/wifi.zig");
     _ = @import("bindings/console.zig");
     _ = @import("bindings/ringbuf.zig");
+    _ = @import("bindings/iomux.zig");
+    _ = @import("bindings/httpclient.zig");
+    _ = @import("bindings/kv.zig");
+    _ = @import("bindings/app_player.zig");
 
     // HAL layer
     _ = @import("hal/allocator.zig");

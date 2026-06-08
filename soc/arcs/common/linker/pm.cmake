@@ -41,6 +41,8 @@ if(CONFIG_ARCS_HAL_PM)
         ._wf_critical
         .text.pm
         .text.mem_copy
+        .text.entry
+        .pm.ilm
     LOCATION SRAM_TEXT)
 else()
     listenai_code_relocate(SECTIONS .pm.ramcode LOCATION SRAM_TEXT)
