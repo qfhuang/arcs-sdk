@@ -52,7 +52,7 @@ AP 侧运行期日志参考 ``samples/subsys/logger/dual_core_ipc`` 通过 HAL I
 
 .. code-block:: shell
 
-   cd labs/lnn/thinker_resnet18_real
+   ./build.sh -DBOARD=arcs_evb -S ./labs/lnn/thinker_resnet18_real
    cskburn -C arcs -s /dev/ttyACM0 -b 3000000 0x0 build/merged.bin
 
 如果需要分开烧录，可按以下偏移写入：
@@ -125,3 +125,4 @@ AP 侧运行期日志参考 ``samples/subsys/logger/dual_core_ipc`` 通过 HAL I
 2. CP 使用摄像头 DVP、LCD SPI、触摸 I2C 和 mailbox；和其他外设组合时需要确认引脚、DMA channel 和 mailbox channel 不冲突。
 3. AP 侧运行 Thinker/Luna，模型资源必须与 ``CONFIG_THINKER_RESNET18_REAL_MODEL_ADDR`` 和 ``CONFIG_THINKER_RESNET18_REAL_MODEL_SIZE`` 保持一致。
 4. IPC 共享块链接在 ``.ipc.lnn``，需要 CP/AP 两侧 ``CONFIG_MEM_IPC_BASE`` 和 ``CONFIG_MEM_IPC_SIZE`` 保持一致；当前 IPC RAM 使用 ``0x2004D000..0x20050000``，AP Thinker SHARE_MEM 池从 ``0x20051000`` 开始，避免互相覆盖。
+5. AP(remote) 推理任务栈需要放在 SRAM 上；本示例在 ``remote/src/main.c`` 中通过 ``.fast.data`` 静态栈创建推理任务。

@@ -130,4 +130,5 @@ Thinker 内部日志通过 ``printf`` 输出。若希望这些 ``printf`` 统一
 1. 默认模型地址 ``0x30300000`` 位于应用镜像之后，``CONFIG_MEM_FLASH_SIZE`` 已限制为 ``0x00300000``，避免应用和模型资源重叠。
 2. ``CONFIG_THINKER_RESNET18_PSRAM_POOL_SIZE`` 控制 Thinker 运行期 PSRAM 内存池大小，内存计划不足时会在日志中报出需要的大小。
 3. ``CONFIG_THINKER_RESNET18_SHARE_POOL_SIZE`` 控制 Thinker ``SHARE_MEM`` 内存池大小，默认链接到 ``APRAM``，即 Luna 共享内存窗口 ``0x20050000`` 起始区域。
-4. 本示例固定使用 common ``arcs_dma_cpy`` 的 DMA copy 路径，并持久占用算法 DMA channel。
+4. 推理任务栈需要放在 SRAM 上；本示例在 ``src/main.c`` 中通过 ``.fast.data`` 静态栈创建推理任务。
+5. 本示例固定使用 common ``arcs_dma_cpy`` 的 DMA copy 路径，并持久占用算法 DMA channel。
