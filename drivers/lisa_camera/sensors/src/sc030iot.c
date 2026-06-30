@@ -1,6 +1,6 @@
 /*
  * SC030IOT driver.
- * 
+ *
  * Copyright 2020-2022 Espressif Systems (Shanghai) PTE LTD
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -8,7 +8,7 @@
  * You may obtain a copy of the License at
 
  *     http://www.apache.org/licenses/LICENSE-2.0
- * 
+ *
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
@@ -63,7 +63,7 @@ static int set_reg(sensor_t *sensor, int reg, int mask, int value)
     if(CAMERA_WRITE_REG8(sensor->slv_addr, 0xf0, reg_high)) {
         return -1;
     }
-    
+
     ret = CAMERA_WRITE_REG8(sensor->slv_addr, reg_low, value & 0xFF);
     return ret;
 }
@@ -148,7 +148,7 @@ static int set_agc_gain(sensor_t *sensor, int gain)
     WRITE_REG_OR_RETURN(0x0069, (gain >> 8) & 0xFF); // Window weight setting2
     WRITE_REG_OR_RETURN(0x006a, (gain >> 16) & 0xFF); // Window weight setting3
     WRITE_REG_OR_RETURN(0x006b, (gain >> 24) & 0xFF); // Window weight setting4
-    
+
     return ret;
 }
 
@@ -190,7 +190,7 @@ static int set_contrast(sensor_t *sensor, int level)
 static int reset(sensor_t *sensor)
 {
     int ret = set_regs(sensor, sc030iot_default_init_regs, sizeof(sc030iot_default_init_regs)/(sizeof(uint8_t) * 2));
-    
+
     // Delay
     CAMERA_DELAY_MS(50);
 
@@ -202,6 +202,28 @@ static int reset(sensor_t *sensor)
     return ret;
 }
 
+static int start(sensor_t *sensor)
+{
+    int ret = set_reg(sensor, 0x3100, 0xFF, 0x01);
+    CAMERA_DELAY_MS(10);
+    CAMERA_LOGI(TAG"start ret=%d, 0x3100=0x%02x, 0x0100=0x%02x, 0x017a=0x%02x, 0x0177=0x%02x",
+                ret,
+                get_reg(sensor, 0x3100, 0xFF),
+                get_reg(sensor, 0x0100, 0xFF),
+                get_reg(sensor, 0x017a, 0xFF),
+                get_reg(sensor, 0x0177, 0xFF));
+    return ret;
+}
+
+static int stop(sensor_t *sensor)
+{
+    int ret = set_reg(sensor, 0x3100, 0xFF, 0x00);
+    CAMERA_LOGI(TAG"stop ret=%d, 0x3100=0x%02x", ret, get_reg(sensor, 0x3100, 0xFF));
+    return ret;
+}
+
+
+#if 0
 static int set_window(sensor_t *sensor, int offset_x, int offset_y, int w, int h)
 {
     int ret = 0;
@@ -225,45 +247,69 @@ static int set_framesize(sensor_t *sensor, framesize_t framesize)
     uint16_t w = resolution[framesize].width;
     uint16_t h = resolution[framesize].height;
     if(w>SC030_MAX_FRAME_WIDTH || h > SC030_MAX_FRAME_HIGH) {
-        goto err; 
+        goto err;
     }
 
-    uint16_t offset_x = (640-w) /2;   
+    uint16_t offset_x = (640-w) /2;
     uint16_t offset_y = (480-h) /2;
-    
+
     if(set_window(sensor, offset_x, offset_y, w, h)) {
-        goto err; 
+        goto err;
     }
-    
+
     sensor->status.framesize = framesize;
     return 0;
 err:
     CAMERA_LOGE(TAG"frame size err");
     return -1;
 }
+#endif
+
 
 static int set_pixformat(sensor_t *sensor, pixformat_t pixformat)
 {
     int ret=0;
-    sensor->pixformat = pixformat;
 
     switch (pixformat) {
     case PIXFORMAT_RGB565:
     case PIXFORMAT_RAW:
     case PIXFORMAT_GRAYSCALE:
         CAMERA_LOGE(TAG"Not support");
-        break;
+        return -1;
     case PIXFORMAT_YUV422: // For now, sc030/sc031 sensor only support YUV422.
         break;
     default:
         return -1;
     }
 
+    sensor->pixformat = pixformat;
+
     return ret;
+}
+
+static pixformat_t get_pixformat(sensor_t *sensor)
+{
+    (void)sensor;
+    return PIXFORMAT_YUV422;
+}
+
+static int get_window(sensor_t *sensor, uint16_t *w, uint16_t *h)
+{
+    (void)sensor;
+
+    if (!w || !h) {
+        return -1;
+    }
+
+    *w = SC030_MAX_FRAME_WIDTH;
+    *h = SC030_MAX_FRAME_HIGH;
+    return 0;
 }
 
 static int init_status(sensor_t *sensor)
 {
+    sensor->pixformat = PIXFORMAT_YUV422;
+    sensor->status.framesize = FRAMESIZE_VGA;
     return 0;
 }
 
@@ -283,7 +329,7 @@ int sc030iot_detect(int slv_addr, sensor_id_t *id)
         uint8_t MIDL = CAMERA_READ_REG8(slv_addr, SC030_SENSOR_ID_LOW_REG);
         uint8_t MIDH = CAMERA_READ_REG8(slv_addr, SC030_SENSOR_ID_HIGH_REG);
         uint16_t PID = MIDH << 8 | MIDL;
-        if (SC030IOT_PID == PID) {
+        if ((PID & 0x0FFF) == 0x0A46) { /* SC030IOT有多种PID,这里做兼容处理 */
             id->PID = PID;
             return PID;
         } else {
@@ -297,10 +343,14 @@ int sc030iot_init(sensor_t *sensor)
 {
     // Set function pointers
     sensor->reset = reset;
+    sensor->start = start;
+    sensor->stop = stop;
     sensor->init_status = init_status;
     sensor->set_pixformat = set_pixformat;
-    sensor->set_framesize = set_framesize;
-    
+    sensor->get_pixformat = get_pixformat;
+    sensor->get_window = get_window;
+    // sensor->set_framesize = set_framesize;
+
     sensor->set_saturation= set_saturation;
     sensor->set_colorbar = set_colorbar;
     sensor->set_hmirror = set_hmirror;
@@ -316,12 +366,12 @@ int sc030iot_init(sensor_t *sensor)
     sensor->set_special_effect = set_dummy;
     sensor->set_wb_mode = set_dummy;
     sensor->set_ae_level = set_dummy;
-    
+
 
     sensor->get_reg = get_reg;
     sensor->set_reg = set_reg;
     sensor->set_xclk = set_xclk;
-    
+
     CAMERA_LOGD(TAG"sc030iot Attached");
 
     return 0;

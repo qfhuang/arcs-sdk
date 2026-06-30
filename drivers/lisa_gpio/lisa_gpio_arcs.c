@@ -531,11 +531,13 @@ static const lisa_pm_system_ops_t arcs_gpio_pm_ops = {
 /* ===== GPIOB wakeup-source 实现 =====
  *
  * 仅 GPIOB_00..09 可作 PMU 唤醒源（HAL pm_enable_gpio_wakeup 限制）。
- * 仅支持电平触发 LEVEL_LOW / LEVEL_HIGH。
+ * 仅支持电平触发 LEVEL_LOW / LEVEL_HIGH，可按 pin 混合配置触发电平。
  *
  * per-pin trigger cache 长度 = ARCS_GPIOB_WAKEUP_PINS。
  * 未配置标记用 int8_t -1；其余存 lisa_gpio_wakeup_trigger_t。
- * configure / clear 只更新 cache；set_enabled 时一次性下发 HAL。
+ * configure / clear 只更新 cache；set_enabled 时一次性下发 HAL：
+ * - gpio_mask 表示启用哪些 GPIOB wakeup pin
+ * - gpio_level bit=1 表示对应 pin high-active，bit=0 表示 low-active
  */
 #define ARCS_GPIOB_WAKEUP_PINS              10
 #define ARCS_GPIOB_WAKEUP_NOT_CONFIGURED    ((int8_t)-1)
@@ -548,7 +550,7 @@ static int8_t s_gpiob_wakeup_trigger_cache[ARCS_GPIOB_WAKEUP_PINS] = {
     ARCS_GPIOB_WAKEUP_NOT_CONFIGURED, ARCS_GPIOB_WAKEUP_NOT_CONFIGURED,
 };
 
-static uint64_t              s_gpiob_wakeup_active_mask = 0;
+static uint32_t              s_gpiob_wakeup_active_mask = 0;
 static bool                  s_gpiob_wakeup_enabled = false;
 
 static int32_t arcs_gpiob_wakeup_configure(lisa_device_t *dev, uint32_t sub_idx,
@@ -586,30 +588,24 @@ static int32_t arcs_gpiob_wakeup_set_enabled(lisa_device_t *dev, bool enable)
         if (s_gpiob_wakeup_enabled) {
             return 0;
         }
-        uint64_t mask = 0;
-        int first_mode = -1;
+        uint32_t mask = 0;
+        uint32_t level_mask = 0;
         for (uint32_t i = 0; i < ARCS_GPIOB_WAKEUP_PINS; ++i) {
             int8_t trig = s_gpiob_wakeup_trigger_cache[i];
             if (trig == ARCS_GPIOB_WAKEUP_NOT_CONFIGURED) {
                 continue;
             }
-            int mode = (trig == (int8_t)LISA_GPIO_WAKEUP_LEVEL_HIGH)
-                       ? (int)PM_GPIO_MODE_HIGH : (int)PM_GPIO_MODE_LOW;
-            if (first_mode == -1) {
-                first_mode = mode;
-            } else if (first_mode != mode) {
-                /* HAL 限制：同时刻所有 wakeup pin 必须同电平模式 */
-                return LISA_DEVICE_ERR_NOT_SUPPORT;
+            uint32_t bit = 1U << i;
+            mask |= bit;
+            if (trig == (int8_t)LISA_GPIO_WAKEUP_LEVEL_HIGH) {
+                level_mask |= bit;
             }
-            mask |= (1ULL << i);
         }
         if (mask == 0) {
             s_gpiob_wakeup_enabled = true;
             return 0;  /* cache 全空，幂等空启用 */
         }
-        pm_gpio_wakeup_mode_t mode = (first_mode == (int)PM_GPIO_MODE_HIGH)
-                                     ? PM_GPIO_MODE_HIGH : PM_GPIO_MODE_LOW;
-        int32_t ret = pm_enable_gpio_wakeup(mask, mode);
+        int32_t ret = pm_enable_gpio_wakeup(mask, level_mask);
         if (ret != 0) {
             return ret;
         }

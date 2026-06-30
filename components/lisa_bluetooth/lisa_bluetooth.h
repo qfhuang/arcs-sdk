@@ -9,9 +9,25 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <bt_stack_hal.h>
 
 #define MAX_DISCOVERED_DEVICES 10
+#define BT_PAIRED_NAME_MAX_LEN 248
+#define BT_PAIRED_MAX_COUNT 16
+
+typedef enum {
+    BT_PAIRED_TRANSPORT_UNKNOWN = 0,
+    BT_PAIRED_TRANSPORT_BLE = 1,
+    BT_PAIRED_TRANSPORT_CLASSIC = 2,
+} bt_paired_transport_t;
+
+typedef struct {
+    gap_bdaddr_t addr;
+    uint8_t transport;
+    uint8_t name_len;
+    uint8_t name[BT_PAIRED_NAME_MAX_LEN];
+} bt_paired_info_t;
 
 /// BT Discovery Types
 typedef enum
@@ -177,7 +193,7 @@ int lisa_bluetooth_connect_by_index(uint8_t index);
 /**
  * @brief Connect to a bluetooth device by address
  * @param addr Bluetooth device address. For BT Classic, addr_type is usually 0.
- * @return 0 on success, non-zero on failure, -2 on invalid parameter
+ * @return 0 on success, -1 on submit failure, -2 on invalid parameter
  */
 int lisa_bluetooth_connect_by_addr(const gap_bdaddr_t *addr);
 
@@ -214,6 +230,31 @@ int lisa_bluetooth_get_discovered_devices(const lisa_bt_discovery_info_t **list,
  * @brief Clear the discovered device list
  */
 void lisa_bluetooth_clear_discovered_devices(void);
+
+/**
+ * @brief Get paired Bluetooth devices.
+ * @param list Output array, or NULL with max_count 0 to query count only
+ * @param max_count Maximum output item count
+ * @param out_count Actual paired device count
+ * @return 0 on success, -EINVAL on invalid parameter, -ENOSPC if list is too small
+ */
+int bt_paired_list_get(bt_paired_info_t *list, uint8_t max_count, uint8_t *out_count);
+
+/**
+ * @brief Get paired device name by address.
+ * @param addr Paired device address
+ * @param name Output string buffer
+ * @param name_len Output string buffer length
+ * @return 0 on success, -ENOENT if not paired, -ENODATA if name is unavailable
+ */
+int bt_paired_name_get(const gap_bdaddr_t *addr, char *name, size_t name_len);
+
+/**
+ * @brief Remove paired device. Passing NULL removes all pairing records.
+ * @param addr Paired device address, or NULL to remove all
+ * @return 0 on success, negative errno-style value on error
+ */
+int bt_paired_remove(const gap_bdaddr_t *addr);
 
 /**
  * @brief Register BLE connection callback

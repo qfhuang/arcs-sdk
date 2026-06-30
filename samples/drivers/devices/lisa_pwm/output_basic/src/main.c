@@ -27,16 +27,25 @@
 #include "task.h"
 
 #define PWM_CHANNEL    0
-#define PWM_PIN        20
 #define PWM_DEVICE     "pwm0"
+
+#if defined(CONFIG_BOARD_ARCS_EVB)
+#define PWM_PAD        CSK_IOMUX_PAD_A
+#define PWM_PIN        20
+#define PWM_PIN_FUNC   12
+#elif defined(CONFIG_BOARD_VENUSA_RD_EVB)
+#define PWM_PAD        CSK_IOMUX_PAD_A
+#define PWM_PIN        14
+#define PWM_PIN_FUNC   CSK_IOMUX_FUNC_ALTER11
+#endif
 
 /*
     为满足不同板型示例场景，重定向pwm设备的pinmux配置
 */
-#ifdef CONFIG_BOARD_ARCS_EVB
+#if defined(PWM_PIN)
 void lisa_pwm_pinmux()
 {
-    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, PWM_PIN, 12);
+    IOMuxManager_PinConfigure(PWM_PAD, PWM_PIN, PWM_PIN_FUNC);
 }
 #endif
 

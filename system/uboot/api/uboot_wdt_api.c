@@ -3,7 +3,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifndef UBOOT_WDT_API_HOST_TEST
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+#ifdef UBOOT_WDT_API_HOST_TEST
+#include "chip.h"
+#else
+#include "soc/chip.h"
+#endif
+#include "../src/boot_venusa_aon_wdt.h"
+#define UBOOT_WDT_API_VENUSA 1
+#elif !defined(UBOOT_WDT_API_HOST_TEST)
 #include "arcs_ap.h"
 #endif
 
@@ -33,33 +41,48 @@
 
 __attribute__((weak)) volatile uint32_t *uboot_wdt_api_wren_reg(void)
 {
+#ifdef UBOOT_WDT_API_VENUSA
+    return NULL;
+#else
 #ifdef UBOOT_WDT_API_HOST_TEST
     return NULL;
 #else
     return &IP_AP_WDT->REG_WREN.all;
 #endif
+#endif
 }
 
 __attribute__((weak)) volatile uint32_t *uboot_wdt_api_ctrl_reg(void)
 {
+#ifdef UBOOT_WDT_API_VENUSA
+    return NULL;
+#else
 #ifdef UBOOT_WDT_API_HOST_TEST
     return NULL;
 #else
     return &IP_AP_WDT->REG_CTRL.all;
 #endif
+#endif
 }
 
 __attribute__((weak)) volatile uint32_t *uboot_wdt_api_restart_reg(void)
 {
+#ifdef UBOOT_WDT_API_VENUSA
+    return NULL;
+#else
 #ifdef UBOOT_WDT_API_HOST_TEST
     return NULL;
 #else
     return &IP_AP_WDT->REG_RESTART.all;
 #endif
+#endif
 }
 
 int uboot_wdt_enable(void)
 {
+#ifdef UBOOT_WDT_API_VENUSA
+    return boot_venusa_aon_wdt_start(BOOT_VENUSA_AON_WDT_DEFAULT_LOAD);
+#else
     volatile uint32_t *wren = uboot_wdt_api_wren_reg();
     volatile uint32_t *ctrl = uboot_wdt_api_ctrl_reg();
 
@@ -70,10 +93,14 @@ int uboot_wdt_enable(void)
     *wren = UBOOT_WDT_UNLOCK_KEY;
     *ctrl = UBOOT_WDT_ENABLE_CTRL_VALUE;
     return 0;
+#endif
 }
 
 int uboot_wdt_disable(void)
 {
+#ifdef UBOOT_WDT_API_VENUSA
+    return boot_venusa_aon_wdt_stop();
+#else
     volatile uint32_t *wren = uboot_wdt_api_wren_reg();
     volatile uint32_t *ctrl = uboot_wdt_api_ctrl_reg();
 
@@ -84,10 +111,14 @@ int uboot_wdt_disable(void)
     *wren = UBOOT_WDT_UNLOCK_KEY;
     *ctrl &= ~UBOOT_WDT_CTRL_EN_Msk;
     return 0;
+#endif
 }
 
 int uboot_wdt_feed(void)
 {
+#ifdef UBOOT_WDT_API_VENUSA
+    return boot_venusa_aon_wdt_feed();
+#else
     volatile uint32_t *wren = uboot_wdt_api_wren_reg();
     volatile uint32_t *restart = uboot_wdt_api_restart_reg();
 
@@ -98,10 +129,15 @@ int uboot_wdt_feed(void)
     *wren = UBOOT_WDT_UNLOCK_KEY;
     *restart = UBOOT_WDT_RESTART_KEY;
     return 0;
+#endif
 }
 
 int uboot_wdt_set_timeout(uint8_t int_time, uint8_t rst_time)
 {
+#ifdef UBOOT_WDT_API_VENUSA
+    (void)rst_time;
+    return boot_venusa_aon_wdt_set_load(boot_venusa_aon_wdt_load_from_index(int_time));
+#else
     volatile uint32_t *wren = uboot_wdt_api_wren_reg();
     volatile uint32_t *ctrl = uboot_wdt_api_ctrl_reg();
 
@@ -119,4 +155,5 @@ int uboot_wdt_set_timeout(uint8_t int_time, uint8_t rst_time)
     *wren = UBOOT_WDT_UNLOCK_KEY;
     *ctrl = cfg;
     return 0;
+#endif
 }

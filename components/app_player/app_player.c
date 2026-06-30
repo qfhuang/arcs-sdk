@@ -1118,6 +1118,43 @@ int app_player_reset(app_player_t *player)
     return APP_PLAYER_OK;
 }
 
+int app_player_set_decode_prepared_count(app_player_t *player, uint32_t count)
+{
+    if (!player || count == 0) {
+        LISA_LOGE(TAG, "Set prepared count failed: invalid param");
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    PlayerErr ret = lisa_player_set_decode_prepared_count(player->hld, count);
+    if (ret != PLAYER_OK) {
+        LISA_LOGE(TAG, "Set prepared count failed: %d", ret);
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    LISA_LOGI(TAG, "Set prepared count: %s, count=%u", player->name, count);
+    return APP_PLAYER_OK;
+}
+
+int app_player_set_readstream_buf_size(app_player_t *player, uint32_t size)
+{
+    if (!player) {
+        LISA_LOGE(TAG, "Set readstream buf size failed: invalid param");
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    PlayerErr ret = lisa_player_set_readstream_buf_size(player->hld, size);
+    if (ret != PLAYER_OK) {
+        LISA_LOGE(TAG, "Set readstream buf size failed: %d", ret);
+        if (ret == PLAYER_INVALID_STATE) {
+            return APP_PLAYER_ERR_INVALID_STATE;
+        }
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    LISA_LOGI(TAG, "Set readstream buf size: %s, size=%u", player->name, size);
+    return APP_PLAYER_OK;
+}
+
 /**
  * @brief   跳转到指定位置
  * @param   player 播放器实例

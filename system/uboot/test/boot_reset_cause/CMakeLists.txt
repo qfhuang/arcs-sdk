@@ -38,5 +38,26 @@ target_compile_definitions(tests PRIVATE
 
 target_link_libraries(tests PRIVATE ${UNITY_LIB})
 
+
+add_executable(venusa_tests
+    ${PRJ_ROOT}/src/boot_reset_cause.c
+    test_boot_reset_cause_venusa.c
+)
+
+target_include_directories(venusa_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../boot_watchdog/fakes
+    ${PRJ_ROOT}/src
+)
+
+target_compile_definitions(venusa_tests PRIVATE
+    CONFIG_BOOT_FLASH_SIZE=0x14000
+    CONFIG_APPLICATION_ADDRESS=0
+    CONFIG_APPLICATION_DYNAMIC_ADDRESS=0
+    CONFIG_SOC_VENUSA=1
+)
+
+target_link_libraries(venusa_tests PRIVATE ${UNITY_LIB})
+
 enable_testing()
 add_test(NAME boot_reset_cause_tests COMMAND tests)
+add_test(NAME boot_reset_cause_venusa_tests COMMAND venusa_tests)

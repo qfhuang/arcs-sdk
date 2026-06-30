@@ -10,6 +10,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "timers.h"
+#include "semphr.h"
 
 #include "PowerManager.h"
 #include "boot_config.h"
@@ -17,8 +18,11 @@
 #include "boot_flash.h"
 #include "boot_info_store.h"
 #include "boot_md5.h"
+#ifdef CONFIG_BOOT_SHA256
 #include "sha256.h"
+#endif
 #include "sysheap.h"
+#include "boot_version.h"
 #include "adb/adb_sync_ext_disk.h"
 
 #define ROOT_CMD (1 << 0)
@@ -177,6 +181,12 @@ BOOT_RECOVERY_SHELL_TESTABLE int boot_recovery_shell_info_command(int argc, char
         return 0;
     }
 
+    if (argc == 2 && boot_recovery_shell_arg_match(argv[1], "version")) {
+        shellPrint(sh, "version: %d.%d.%d\r\n", VERSION_MAJOR, VERSION_MINOR, VERSION_BUILD);
+        shellPrint(sh, "commit: %s\r\n", VERSION_COMMIT);
+        return 0;
+    }
+
     if (argc == 2 && boot_recovery_shell_arg_match(argv[1], "rawflash")) {
         adb_sync_raw_flash_stats_get(&raw_flash_stats);
         shellPrint(sh, "rawflash bytes=%llu total_ms=%u erase_ms=%u write_ms=%u\r\n",
@@ -195,6 +205,7 @@ BOOT_RECOVERY_SHELL_TESTABLE int boot_recovery_shell_info_command(int argc, char
 
     if (argc == 2 && boot_recovery_shell_arg_match(argv[1], "flash")) {
         uint32_t size;
+        uint32_t jedec_id;
         int r = boot_flash_size_get(&size);
         if (r) {
             shellPrint(sh, "flash size get failed\r\n");
@@ -204,6 +215,16 @@ BOOT_RECOVERY_SHELL_TESTABLE int boot_recovery_shell_info_command(int argc, char
         uint32_t size_val = size >= (1 * 1024 * 1024) ? size / (1 * 1024 * 1024)
                                                       : size / 1024;
         shellPrint(sh, "size: %u%s\r\n", size_val, unit);
+        r = boot_flash_jedec_id_get(0, &jedec_id);
+        if (r == 0) {
+            shellPrint(sh, "flash0: %s, jedec: 0x%06x\r\n", boot_flash_model_name_get(0), jedec_id);
+        }
+#if CONFIG_DUAL_FLASH
+        r = boot_flash_jedec_id_get(1, &jedec_id);
+        if (r == 0) {
+            shellPrint(sh, "flash1: %s, jedec: 0x%06x\r\n", boot_flash_model_name_get(1), jedec_id);
+        }
+#endif
 
         struct flash_status_register *fl_status = boot_flash_status_register_get(0);
         if (fl_status) {
@@ -242,7 +263,7 @@ BOOT_RECOVERY_SHELL_TESTABLE int boot_recovery_shell_info_command(int argc, char
         return 0;
     }
 
-    shellPrint(sh, "Usage: info [reason|rawflash|sn|flash]\r\n");
+    shellPrint(sh, "Usage: info [reason|version|rawflash|sn|flash]\r\n");
     return -1;
 }
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
@@ -328,6 +349,7 @@ SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
                      SHELL_CMD_DISABLE_RETURN,
                  md5sum, boot_recovery_shell_md5_command, md5sum);
 
+#ifdef CONFIG_BOOT_SHA256
 /*
  * sha256sum </RAW/NAND/addr/size>
  *
@@ -446,11 +468,17 @@ out:
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
                      SHELL_CMD_DISABLE_RETURN,
                  sha256sum, boot_recovery_shell_sha256sum_command, sha256sum);
+#endif
 
 static void boot_recovery_shell_reboot_software(void)
 {
     vTaskDelay(pdMS_TO_TICKS(200));
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+    /* venusa 等价整片软复位：写 0xCAFE000A 到 AON SW_RESET */
+    __HAL_PMU_AON_SOFTWARE_RESET_FULL_CHIP();
+#else
     __HAL_PMU_WholeChip_RST_ENABLE();
+#endif
 }
 
 static void boot_recovery_shell_reboot_hardware(void)
@@ -622,6 +650,7 @@ void boot_handshake_detect_init(void)
 #endif
 }
 
+#ifdef CONFIG_BOOT_SHA256
 /*
  * sha256_bench [size_kb]
  *
@@ -719,6 +748,288 @@ SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
                      SHELL_CMD_DISABLE_RETURN,
                  sha256_bench, boot_recovery_shell_sha256_bench_command,
                  sha256 hsu throughput benchmark);
+#endif
+
+/*
+ * flash 命令组：寄存器读写、自动解锁开关、同步/异步擦除及状态查询。
+ * 从原 shell_cmds.c 迁移而来，使 recovery ADB shell 可直接操作 flash。
+ */
+static int boot_recovery_shell_flash_regw(int argc, char *argv[])
+{
+    Shell *sh = shellGetCurrent();
+
+    if (argc != 5) {
+        shellPrint(sh, "Usage: regw <idx> <addr> <data> <mask>\r\n");
+        return -1;
+    }
+    uint8_t idx = strtoul(argv[1], NULL, 16);
+    uint32_t addr = strtoul(argv[2], NULL, 16);
+    uint32_t data_in = strtoul(argv[3], NULL, 16);
+    uint32_t data_mask = strtoul(argv[4], NULL, 16);
+    uint32_t data_out = 0;
+
+    int res = boot_flash_reg_set(idx, addr, data_in, data_mask, &data_out);
+    if (res) {
+        shellPrint(sh, "flash reg write failed, idx:%d, addr:0x%x, in:0x%x, mask:0x%x\r\n", idx, addr, data_in,
+                   data_mask);
+        return -1;
+    }
+
+    shellPrint(sh, "flash reg write successfully, idx:%d, addr:0x%x, in:0x%x, mask:0x%x, out:0x%x\r\n", idx, addr,
+               data_in, data_mask, data_out);
+
+    return 0;
+}
+
+static int boot_recovery_shell_flash_regr(int argc, char *argv[])
+{
+    Shell *sh = shellGetCurrent();
+
+    if (argc != 3) {
+        shellPrint(sh, "Usage: regr <idx> <addr>\r\n");
+        return -1;
+    }
+    uint8_t idx = strtoul(argv[1], NULL, 16);
+    uint32_t addr = strtoul(argv[2], NULL, 16);
+    uint32_t data_out = 0;
+
+    int res = boot_flash_reg_get(idx, addr, &data_out);
+    if (res) {
+        shellPrint(sh, "flash reg read failed, idx:%d, addr:0x%x\r\n", idx, addr);
+        return -1;
+    }
+
+    shellPrint(sh, "idx:%d, addr:0x%x=out:0x%x\r\n", idx, addr, data_out);
+
+    return 0;
+}
+
+static int boot_recovery_shell_flash_auto_unlock(int argc, char *argv[])
+{
+    Shell *sh = shellGetCurrent();
+
+    if (argc != 2) {
+        shellPrint(sh, "Usage: flash auto-unlock [on/off]\r\n");
+        return -1;
+    }
+
+    if (boot_recovery_shell_arg_match(argv[1], "on")) {
+        boot_flash_auto_unlock_mode_set(true);
+    } else if (boot_recovery_shell_arg_match(argv[1], "off")) {
+        boot_flash_auto_unlock_mode_set(false);
+    } else {
+        shellPrint(sh, "Usage: flash auto-unlock [on/off]\r\n");
+        return -1;
+    }
+
+    return 0;
+}
+
+static SemaphoreHandle_t boot_recovery_shell_flash_erase_lock = NULL;
+static uint32_t boot_recovery_shell_flash_erase_error = 0;
+static uint32_t boot_recovery_shell_flash_erase_elapsed = 0;
+
+static bool boot_recovery_shell_flash_erase_busy(void)
+{
+    if (boot_recovery_shell_flash_erase_lock == NULL) {
+        return false;
+    }
+    if (xSemaphoreTake(boot_recovery_shell_flash_erase_lock, 0) == pdTRUE) {
+        xSemaphoreGive(boot_recovery_shell_flash_erase_lock);
+        return false;
+    }
+
+    return true;
+}
+
+static int boot_recovery_shell_flash_erase_low(uint32_t addr, uint32_t size)
+{
+    uint32_t protect_area = boot_flash_boot_lock_size_get(boot_protect_area_size_get());
+
+    printf("flash erase start addr:0x%x, size:0x%x\r\n", addr, size);
+
+    if (addr < protect_area && !boot_upgrade_mode_get()) {
+        printf("flash erase not allowed, addr:0x%x, size:0x%x\r\n", addr, size);
+        printf("run \"upgrade enter\" first to unlock boot area\r\n");
+        return -1;
+    }
+
+    const int erase_size = 64 * 1024;
+    int n = size / erase_size;
+    int r = 0;
+    for (int i = 0; i < n; i++) {
+        r = boot_flash_erase((uint8_t *)(addr + 0x30000000 + i * erase_size), erase_size);
+        if (r) {
+            break;
+        }
+    }
+    if (r == 0) {
+        int remain = size % erase_size;
+        if (remain) {
+            r = boot_flash_erase((uint8_t *)(addr + 0x30000000 + n * erase_size), remain);
+        }
+    }
+
+    return r;
+}
+
+static int boot_recovery_shell_flash_erase(int argc, char *argv[])
+{
+    int r;
+    if (boot_recovery_shell_flash_erase_lock == NULL) {
+        boot_recovery_shell_flash_erase_lock = xSemaphoreCreateMutex();
+    }
+
+    Shell *sh = shellGetCurrent();
+    if (argc != 3) {
+        shellPrint(sh, "Usage: flash erase <addr> <size>/<addr> all/ group <addr:size;addr:size;>\r\n");
+        return -1;
+    }
+
+    shellPrint(sh, "flash erase, argv[1]: %s, argv[2]: %s\r\n", argv[1], argv[2]);
+
+    uint32_t size;
+    uint32_t addr;
+
+    if (xSemaphoreTake(boot_recovery_shell_flash_erase_lock, 0) != pdTRUE) {
+        printf("flash erase in progress\r\n");
+        shellPrint(sh, "flash erase in progress\r\n");
+        return -1;
+    }
+
+    boot_recovery_shell_flash_erase_error = 0;
+    boot_recovery_shell_flash_erase_elapsed = 0;
+    uint32_t start = xTaskGetTickCount();
+    if (strncmp(argv[2], "all", 3) == 0) {
+        boot_flash_size_get(&size);
+        addr = strtoul(argv[1], NULL, 16);
+        size -= addr;
+        r = boot_recovery_shell_flash_erase_low(addr, size);
+        if (r) {
+            printf("flash erase failed, addr:0x%x, size:0x%x\r\n", addr, size);
+            shellPrint(sh, "flash erase failed, addr:0x%x, size:0x%x\r\n", addr, size);
+            goto exit;
+        }
+    } else if (strncmp(argv[1], "group", 5) == 0) {
+        shellPrint(sh, "flash erase multiple request start, argv[2]: %s\r\n", argv[2]);
+        char *p = argv[2];
+        char *token;
+        char *saveptr;
+
+        token = strtok_r(p, ",", &saveptr);
+        while (token) {
+            char *saveptr2;
+            char *addr_p = strtok_r(token, ":", &saveptr2);
+            char *size_p = strtok_r(NULL, ":", &saveptr2);
+            if (addr_p && size_p) {
+                addr = strtoul(addr_p, NULL, 16);
+                size = strtoul(size_p, NULL, 16);
+                printf("flash erase start, addr:0x%x, size:0x%x\r\n", addr, size);
+                shellPrint(sh, "flash erase start, addr:0x%x, size:0x%x\r\n", addr, size);
+                r = boot_recovery_shell_flash_erase_low(addr, size);
+                if (r) {
+                    printf("flash erase failed, addr:0x%x, size:0x%x\r\n", addr, size);
+                    shellPrint(sh, "flash erase failed, addr:0x%x, size:0x%x\r\n", addr, size);
+                    goto exit;
+                }
+            }
+            token = strtok_r(NULL, ",", &saveptr);
+        }
+    } else {
+        addr = strtoul(argv[1], NULL, 16);
+        size = strtoul(argv[2], NULL, 16);
+        r = boot_recovery_shell_flash_erase_low(addr, size);
+        if (r) {
+            printf("flash erase failed, addr:0x%x, size:0x%x\r\n", addr, size);
+            shellPrint(sh, "flash erase failed, addr:0x%x, size:0x%x\r\n", addr, size);
+            goto exit;
+        }
+    }
+exit:
+    boot_recovery_shell_flash_erase_error = r;
+    boot_recovery_shell_flash_erase_elapsed = xTaskGetTickCount() - start;
+    printf("flash erase done, elapsed: %d ms, error: %d\r\n", boot_recovery_shell_flash_erase_elapsed,
+           boot_recovery_shell_flash_erase_error);
+    shellPrint(sh, "flash erase done, elapsed: %d ms, error: %d\r\n", boot_recovery_shell_flash_erase_elapsed,
+               boot_recovery_shell_flash_erase_error);
+
+    xSemaphoreGive(boot_recovery_shell_flash_erase_lock);
+
+    return 0;
+}
+
+static int boot_recovery_shell_flash_erase_status(int argc, char *argv[])
+{
+    Shell *sh = shellGetCurrent();
+
+    shellPrint(sh, "busy : %s\r\n", boot_recovery_shell_flash_erase_busy() ? "true" : "false");
+    shellPrint(sh, "error: %d\r\n", boot_recovery_shell_flash_erase_error);
+    shellPrint(sh, "cost : %d\r\n", boot_recovery_shell_flash_erase_elapsed);
+
+    return 0;
+}
+
+static int boot_recovery_shell_flash_command(int argc, char *argv[])
+{
+    Shell *sh = shellGetCurrent();
+
+    if (argc < 2) {
+        shellPrint(sh, "Usage: flash [regw/regr/auto-unlock/erase/erase-status]\r\n");
+        return -1;
+    }
+
+    if (boot_recovery_shell_arg_match(argv[1], "regw")) {
+        return boot_recovery_shell_flash_regw(argc - 1, argv + 1);
+    } else if (boot_recovery_shell_arg_match(argv[1], "regr")) {
+        return boot_recovery_shell_flash_regr(argc - 1, argv + 1);
+    } else if (boot_recovery_shell_arg_match(argv[1], "auto-unlock")) {
+        return boot_recovery_shell_flash_auto_unlock(argc - 1, argv + 1);
+    } else if (boot_recovery_shell_arg_match(argv[1], "erase")) {
+        return boot_recovery_shell_flash_erase(argc - 1, argv + 1);
+    } else if (boot_recovery_shell_arg_match(argv[1], "erase-status")) {
+        return boot_recovery_shell_flash_erase_status(argc - 1, argv + 1);
+    }
+
+    shellPrint(sh, "Usage: flash [regw/regr/auto-unlock/erase/erase-status]\r\n");
+
+    return -1;
+}
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) | SHELL_CMD_DISABLE_RETURN,
+                 flash, boot_recovery_shell_flash_command, flash);
+
+static void boot_recovery_shell_heaps(void)
+{
+    void heap_summary_info(void);
+    heap_summary_info();
+}
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) | SHELL_CMD_DISABLE_RETURN, heaps,
+                 boot_recovery_shell_heaps, heaps);
+
+static void boot_recovery_shell_tasks(void)
+{
+    Shell *sh = shellGetCurrent();
+    uint32_t tasks = uxTaskGetNumberOfTasks();
+    TaskStatus_t *const items = pvPortMalloc(tasks * sizeof(TaskStatus_t));
+    if (items) {
+        uint32_t total = 0;
+        tasks = uxTaskGetSystemState(items, tasks, &total);
+        if (total > 0) {
+            shellPrint(sh, "%20s %9s %9s %9s %18s %12s %9s\r\n"
+                , "[TASK]", "[STA.]", "[PRIO.]", "[STK/B]", "[TOTAL]", "[CALL.]", "[PCT.%]");
+            for (TaskStatus_t *stat = items; stat < &items[tasks]; stat++) {
+                shellPrint(sh, "%9s@%p %9s %9d %9d %9d@%9p %12d %8d%%\r\n", stat->pcTaskName, stat->xHandle
+                    , ((const char *[]){"RUN", "RDY", "BLK", "SUS", "DEL" })[stat->eCurrentState]
+                    , (int)stat->uxCurrentPriority, (int)stat->usStackHighWaterMark * sizeof(StackType_t)
+                    , (stat->pxEndOfStack - stat->pxStackBase)* sizeof(StackType_t), stat->pxStackBase
+                    , (int)stat->ulRunTimeCounter, (int)(100.0f * stat->ulRunTimeCounter / total));
+            }
+        }
+        vPortFree(items);
+    }
+}
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) | SHELL_CMD_DISABLE_RETURN, tasks,
+                 boot_recovery_shell_tasks, tasks);
 
 #ifdef BOOT_RECOVERY_SHELL_CMDS_UNIT_TEST
 void boot_recovery_shell_reset_state_for_test(void)

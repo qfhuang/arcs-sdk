@@ -113,14 +113,28 @@ def check_system_kconfig() -> None:
 
 def check_kconfig_public() -> None:
     content = read("system/uboot/Kconfig.public")
+    boot_second_stage = get_config_block(content, "BOOT_SECOND_STAGE")
+    boot_adb_shell = get_config_block(content, "BOOT_ADB_SHELL")
     boot_adb_sync = get_config_block(content, "BOOT_ADB_SYNC")
     boot_adb_sdmmc_fs_root = get_config_block(content, "BOOT_ADB_SDMMC_FS_ROOT")
+    boot_sha256 = get_config_block(content, "BOOT_SHA256")
+    boot_ota_hash_sram_buf = get_config_block(content, "BOOT_OTA_HASH_SRAM_BUF")
     assert_contains(content, "config BOOT_RECOVERY_API", "缺少 public 开关 BOOT_RECOVERY_API")
     assert_contains(content, "config BOOT_OTA_API", "缺少 public 开关 BOOT_OTA_API")
     assert_contains(content, "config BOOT_WDT_API", "缺少 public 开关 BOOT_WDT_API")
     assert_contains(content, "config BOOT_ADB_SDMMC_RAW", "缺少 BOOT_ADB_SDMMC_RAW 开关")
     assert_contains(content, "config BOOT_ADB_SDMMC_FS", "缺少 BOOT_ADB_SDMMC_FS 开关")
     assert_contains(content, "config BOOT_ADB_SDMMC_FS_ROOT", "缺少 BOOT_ADB_SDMMC_FS_ROOT 开关")
+    assert_contains(
+        boot_second_stage,
+        "select BOOT_EARLY_CLOCK_INIT",
+        "BOOT_SECOND_STAGE 必须强制 boot_f 早期初始化时钟",
+    )
+    assert_contains(
+        boot_second_stage,
+        "select BOOT_EARLY_PSRAM_INIT",
+        "BOOT_SECOND_STAGE 必须强制 boot_f 早期初始化 PSRAM",
+    )
     assert_contains(
         boot_adb_sdmmc_fs_root,
         'default "/SD:/adb/"',
@@ -157,6 +171,31 @@ def check_kconfig_public() -> None:
         "BOOT_OTA_API 不应隐式耦合 BOOT_OTA_PACKAGE",
     )
     assert_contains(content, "menuconfig BOOT_OTA_PACKAGE", "缺少 BOOT_OTA_PACKAGE 总开关")
+    assert_contains(
+        boot_sha256,
+        "depends on BOOT_SECOND_STAGE && !SOC_VENUSA",
+        "BOOT_SHA256 必须在 Venusa 上不可选",
+    )
+    assert_contains(
+        boot_sha256,
+        "default y",
+        "BOOT_SHA256 应在支持的平台默认开启",
+    )
+    assert_contains(
+        boot_sha256,
+        "select ARCS_HAL_CRYPTO",
+        "BOOT_SHA256 应负责选择 ARCS crypto 后端",
+    )
+    assert_not_contains(
+        boot_adb_shell,
+        "select ARCS_HAL_CRYPTO",
+        "BOOT_ADB_SHELL 不应在 Venusa 上间接拉起 ARCS crypto",
+    )
+    assert_contains(
+        boot_ota_hash_sram_buf,
+        "depends on BOOT_OTA_PACKAGE && BOOT_SHA256 && !BOOT_DISPLAY",
+        "BOOT_OTA_HASH_SRAM_BUF 必须依赖 BOOT_SHA256",
+    )
     assert_contains(
         content,
         "select LISA_FLASH",
@@ -202,37 +241,89 @@ def check_boot_cmake() -> None:
     )
 
 
-def check_boot_psram_runtime_startup() -> None:
-    content = read("system/uboot/src/start.S")
-    scatload_pos = content.find("call scatload")
-    scatload_psram_pos = content.find("call scatload_psram")
-    system_init_pos = content.find("call SystemInit")
-    runtime_fence_pos = content.find("fence.i", system_init_pos)
-    main_pos = content.find("call main")
-
-    if scatload_pos < 0:
-        raise AssertionError("boot_s 启动路径缺少常规 scatload()")
-    if scatload_psram_pos < 0:
-        raise AssertionError("boot_s 启动路径缺少 scatload_psram()")
-    if system_init_pos < 0:
-        raise AssertionError("boot_s 启动路径缺少 SystemInit() 调用")
-    if main_pos < 0:
-        raise AssertionError("boot_s 启动路径缺少 main() 调用")
-    if runtime_fence_pos < 0:
-        raise AssertionError("boot_s 在切入 PSRAM runtime 前缺少最终的 fence.i")
-
-    if not (scatload_pos < scatload_psram_pos < system_init_pos < runtime_fence_pos < main_pos):
-        raise AssertionError("boot_s 必须先执行 scatload() / scatload_psram() / SystemInit() / fence.i，再进入 main()")
-
+def check_uboot_src_cmake() -> None:
+    content = read("system/uboot/src/CMakeLists.txt")
     assert_contains(
         content,
-        ".section .boot_f.ramcode",
-        "boot_s 二阶段入口必须先落在 SRAM loader 段，不能继续从 flash .init 直接执行",
+        "if(CONFIG_BOOT_SHA256)",
+        "uboot/src/CMakeLists.txt 必须按 CONFIG_BOOT_SHA256 接入 sha256 库",
+    )
+    assert_not_contains(
+        content,
+        "if(CONFIG_BOOT_SECOND_STAGE)\n    add_subdirectory(sha256)",
+        "sha256 库不能只按 CONFIG_BOOT_SECOND_STAGE 无条件接入",
+    )
+
+
+def check_boot_psram_runtime_startup() -> None:
+    for rel_path in [
+        "system/uboot/src/soc/arcs/start.S",
+        "system/uboot/src/soc/venusa/start.S",
+    ]:
+        content = read(rel_path)
+        scatload_pos = content.find("call scatload")
+        system_init_pos = content.find("call SystemInit")
+        runtime_fence_pos = content.find("fence.i", system_init_pos)
+        main_pos = content.find("call main")
+
+        if scatload_pos < 0:
+            raise AssertionError(f"{rel_path}: boot_s 启动路径缺少常规 scatload()")
+        if system_init_pos < 0:
+            raise AssertionError(f"{rel_path}: boot_s 启动路径缺少 SystemInit() 调用")
+        if main_pos < 0:
+            raise AssertionError(f"{rel_path}: boot_s 启动路径缺少 main() 调用")
+        if runtime_fence_pos < 0:
+            raise AssertionError(f"{rel_path}: boot_s 在进入 main 前缺少最终的 fence.i")
+
+        if not (scatload_pos < system_init_pos < runtime_fence_pos < main_pos):
+            raise AssertionError(f"{rel_path}: boot_s 必须先执行 scatload() / SystemInit() / fence.i，再进入 main()")
+
+        assert_not_contains(
+            content,
+            "call scatload_psram",
+            f"{rel_path}: PSRAM runtime 必须由 boot_f 铺好，boot_s 不应二次 scatload_psram()",
+        )
+        assert_contains(
+            content,
+            ".section .boot_f.ramcode",
+            f"{rel_path}: boot_s 二阶段入口必须先落在 SRAM loader 段，不能继续从 flash .init 直接执行",
+        )
+        assert_contains(
+            content,
+            "boot_s_early_exc_entry",
+            f"{rel_path}: boot_s 早期 trap 入口必须留在 SRAM，避免二阶段回跳 flash XIP",
+        )
+
+
+def check_boot_stage2_bringup_ownership() -> None:
+    boot_c = read("system/uboot/src/boot.c")
+    system_c = read("system/uboot/src/system.c")
+    venusa_bringup = read("system/uboot/src/soc/venusa/bringup.c")
+
+    assert_contains(
+        boot_c,
+        "MFlushInvalDCache();\n    DisableDCache();",
+        "boot handoff 关闭 DCache 前必须先 flush+invalidate，避免丢失已铺好的 PSRAM runtime",
     )
     assert_contains(
-        content,
-        "boot_s_early_exc_entry",
-        "boot_s 早期 trap 入口必须留在 SRAM，避免二阶段回跳 flash XIP",
+        system_c,
+        "#ifndef CONFIG_BOOT_SECOND_STAGE\n    extern void BootClock_Init();\n    BootClock_Init();\n#endif",
+        "CONFIG_BOOT_SECOND_STAGE 下 SystemInit 不应再次初始化时钟",
+    )
+    assert_not_contains(
+        system_c,
+        "boot_soc_psram_ctrl_init",
+        "boot_s 的 SystemInit 不应再次初始化 PSRAM",
+    )
+    assert_not_contains(
+        system_c,
+        "boot_soc_psram_ldo_prep",
+        "boot_s 的 SystemInit 不应承担 Venusa PSRAM LDO prep",
+    )
+    assert_contains(
+        venusa_bringup,
+        "boot_soc_psram_ldo_prep();\n\n    uint32_t write_delay",
+        "Venusa LDO prep 应归属 boot_soc_psram_ctrl_init() 的 boot_f PSRAM bringup 路径",
     )
 
 
@@ -304,6 +395,8 @@ def check_boot_psram_runtime_relocation() -> None:
 
 def check_boot_impure_state_relocation() -> None:
     extensions = read("cmake/extensions.cmake")
+    venusa_hal_cmake = read("soc/venusa/hal.cmake")
+    venusa_psram_cmake = read("soc/venusa/hal/driver/psram_unified/CMakeLists.txt")
     boot_cmake = read("system/uboot/src/CMakeLists.txt")
     boot_ld = read("system/uboot/linker/boot-components.ld")
 
@@ -326,6 +419,46 @@ def check_boot_impure_state_relocation() -> None:
         boot_cmake,
         "listenai_code_relocate(LIBRARY c_nano LOCATION PSRAM EXCLUDE_OBJECTS libc_a-impure.o libc_a-rand.o)",
         "boot 二阶段把 libc_nano 搬到 PSRAM 时，也必须排除 rand() 早期依赖的 archive member",
+    )
+    assert_contains(
+        venusa_hal_cmake,
+        'list(FILTER VENUSA_HAL_DRIVER_SRCS EXCLUDE REGEX ".*/psram_unified/.*")',
+        "Venusa unified PSRAM 驱动必须从 hal 整库中拆出，避免 hal 整库搬 PSRAM 时带走早期状态",
+    )
+    assert_contains(
+        venusa_hal_cmake,
+        "${VENUSA_HAL_LIB_PATH}/driver/psram_unified",
+        "Venusa hal.cmake 必须单独引入 psram_unified target",
+    )
+    assert_contains(
+        venusa_psram_cmake,
+        "listenai_library_named(venusa_ps_ram_unified)",
+        "psram_unified 目录必须提供不含连续 psram 字样的独立 target，避免被 *psram*.a 通配搬进 PSRAM",
+    )
+    assert_contains(
+        venusa_hal_cmake,
+        "${CMAKE_BINARY_DIR}/soc/venusa/hal/driver/venusa_ps_ram_unified",
+        "psram_unified target 的 binary dir 也不能包含连续 psram，否则 linker 可能按完整 archive 路径匹配 *psram*.a",
+    )
+    assert_contains(
+        boot_cmake,
+        "target_link_libraries(boot_app PUBLIC venusa_ps_ram_unified)",
+        "uboot 必须显式链接 Venusa unified PSRAM 早期 bringup target",
+    )
+    assert_contains(
+        boot_ld,
+        "*libvenusa_ps_ram_unified.a:*(.text .text.* .stext .stext.*)",
+        "Venusa unified PSRAM bringup 代码必须进入 boot_f.ramcode",
+    )
+    assert_contains(
+        boot_ld,
+        "*libvenusa_ps_ram_unified.a:*(.rodata .rodata.* .srodata .srodata.* .data .data.* .sdata .sdata.*)",
+        "Venusa unified PSRAM bringup 的 rodata/data 必须进入 boot_f.data",
+    )
+    assert_contains(
+        boot_ld,
+        "*libvenusa_ps_ram_unified.a:*(.bss .bss.* .sbss .sbss.* COMMON)",
+        "Venusa unified PSRAM bringup 的 bss 必须进入 boot_f.bss",
     )
     assert_contains(
         boot_ld,
@@ -551,7 +684,6 @@ def check_app_only_trigger_sample() -> None:
 def check_boot_soft_reset_consolidation() -> None:
     for rel_path in [
         "system/uboot/src/main.c",
-        "system/uboot/src/shell_cmds.c",
         "system/uboot/src/boot_watchdog.c",
         "system/uboot/src/boot_recovery_shell_cmds.c",
     ]:
@@ -589,8 +721,10 @@ def main() -> None:
     check_kconfig_public()
     check_boot_adb_sync_source()
     check_boot_cmake()
+    check_uboot_src_cmake()
     check_api_cmake()
     check_boot_psram_runtime_startup()
+    check_boot_stage2_bringup_ownership()
     check_boot_psram_runtime_relocation()
     check_boot_impure_state_relocation()
     check_boot_main_version_logging()

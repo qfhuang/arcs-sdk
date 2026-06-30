@@ -21,6 +21,49 @@ pub const Orientation = enum(u32) {
     @"270" = 3,
 };
 
+pub const BusType = enum(u32) {
+    spi_3wire = 0,
+    spi_4wire = 1,
+    i8080 = 2,
+    qspi = 3,
+    rgb = 4,
+};
+
+pub const CmdBusType = enum(u32) {
+    none = 0,
+    sw_spi = 1,
+};
+
+pub const RgbInputFormat = enum(u32) {
+    rgb888 = 0,
+    xrgb8888 = 1,
+    rgb565 = 2,
+};
+
+pub const RgbPolarity = enum(u32) {
+    positive = 0,
+    negative = 1,
+};
+
+pub const RgbOutputFormat = enum(u32) {
+    rgb888 = 0,
+    rgb666 = 1,
+    rgb565 = 2,
+    bgr888 = 3,
+    bgr666 = 4,
+    bgr565 = 5,
+};
+
+pub const BacklightType = enum(u32) {
+    pwm = 0,
+    single_wire = 1,
+};
+
+pub const BacklightPolarity = enum(u32) {
+    low = 0,
+    high = 1,
+};
+
 // ════════════════════════════════════════════════════════════════════
 // Display 结构体
 // ════════════════════════════════════════════════════════════════════
@@ -30,7 +73,7 @@ pub const Capabilities = extern struct {
     height: u16,
     pixel_format: PixelFormat,
     orientation: Orientation,
-    supported_formats: u32,
+    supported_pixel_formats: u32,
 };
 
 pub const BufferDesc = extern struct {
@@ -47,6 +90,118 @@ pub const Rect = extern struct {
     height: u16,
 };
 
+pub const BusSpi4WireConfig = extern struct {
+    spi_dev: ?*device.Device,
+    dc_gpio: ?*device.Device,
+    cs_gpio: ?*device.Device,
+    cs_pin: u32,
+    dc_pin: u32,
+    spi_freq: u32,
+};
+
+pub const BusSpi3WireConfig = extern struct {
+    spi_dev: ?*device.Device,
+    spi_freq: u32,
+};
+
+pub const BusQspiConfig = extern struct {
+    qspi_dev: ?*device.Device,
+    qspi_freq: u32,
+    cs_gpio: ?*device.Device,
+    cs_pin: u32,
+};
+
+pub const RgbTimings = extern struct {
+    h_res: u16,
+    v_res: u16,
+    h_pulse_width: u8,
+    v_pulse_width: u8,
+    h_front_blanking: u8,
+    h_back_blanking: u8,
+    v_front_blanking: u8,
+    v_back_blanking: u8,
+};
+
+pub const BusRgbConfig = extern struct {
+    rgb_dev: ?*device.Device,
+    pclk_hz: u32,
+    input_format: RgbInputFormat,
+    output_format: RgbOutputFormat,
+    output_lsb_first: bool,
+    vsync_polarity: RgbPolarity,
+    hsync_polarity: RgbPolarity,
+    de_polarity: RgbPolarity,
+    pclk_polarity: RgbPolarity,
+    bounce_buffer_size: u32,
+    timings: RgbTimings,
+};
+
+pub const CmdSwSpiConfig = extern struct {
+    cs_gpio: ?*device.Device,
+    cs_pin: u32,
+    scl_gpio: ?*device.Device,
+    scl_pin: u32,
+    sda_gpio: ?*device.Device,
+    sda_pin: u32,
+    spi_freq: u32,
+    lsb_first: u8,
+    cs_high_active: u8,
+    spi_mode: u8,
+    use_dc_bit: u8,
+    dc_zero_on_data: u8,
+};
+
+pub const CmdBusConfig = extern union {
+    sw_spi: CmdSwSpiConfig,
+};
+
+pub const BacklightPwmConfig = extern struct {
+    dev: ?*device.Device,
+    channel: u8,
+    freq: u32,
+};
+
+pub const BacklightSingleWireConfig = extern struct {
+    dev: ?*device.Device,
+    pin: u8,
+    steps: u8,
+    current_level: u8,
+};
+
+pub const BacklightConfig = extern union {
+    pwm: BacklightPwmConfig,
+    sw: BacklightSingleWireConfig,
+};
+
+pub const Backlight = extern struct {
+    type: BacklightType,
+    config: BacklightConfig,
+    blacklight_polarity: BacklightPolarity,
+    priv_data: ?*anyopaque,
+};
+
+pub const BusConfig = extern union {
+    spi_3wire: BusSpi3WireConfig,
+    spi_4wire: BusSpi4WireConfig,
+    qspi: BusQspiConfig,
+    rgb: BusRgbConfig,
+};
+
+pub const Config = extern struct {
+    panel_name: ?[*]const u8,
+    bus_type: BusType,
+    bus_config: BusConfig,
+    cmd_bus_type: CmdBusType,
+    cmd_bus_config: CmdBusConfig,
+    rst_gpio: ?*device.Device,
+    rst_pin: u32,
+    te_gpio: ?*device.Device,
+    te_pin: u32,
+    backlight: Backlight,
+    panel_init_params: ?*const anyopaque,
+    panel_init_params_len: usize,
+};
+
 // ════════════════════════════════════════════════════════════════════
 // Display API 虚表
 // ════════════════════════════════════════════════════════════════════
@@ -58,7 +213,7 @@ pub const DisplayApi = extern struct {
     blanking_off: ?*const fn (*device.Device) callconv(.C) i32,
     set_brightness: ?*const fn (*device.Device, u8) callconv(.C) i32,
     set_orientation: ?*const fn (*device.Device, Orientation) callconv(.C) i32,
-    attach_bus: ?*const fn (*device.Device, ?*anyopaque) callconv(.C) i32,
+    attach_bus: ?*const fn (*const device.Device, *const Config) callconv(.C) i32,
 };
 
 // ════════════════════════════════════════════════════════════════════
@@ -99,6 +254,12 @@ pub fn setOrientation(dev: *device.Device, orientation: Orientation) i32 {
     const api = getApi(dev) orelse return -1;
     const func = api.set_orientation orelse return -6;
     return func(dev, orientation);
+}
+
+pub fn attachBus(dev: *device.Device, config: *const Config) i32 {
+    const api = getApi(dev) orelse return -1;
+    const func = api.attach_bus orelse return -6;
+    return func(dev, config);
 }
 
 // ── 颜色常量 (RGB565) ───────────────────────────────────────────

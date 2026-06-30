@@ -49,7 +49,7 @@ templates_path = ['_templates']
 
 DOXY_OUT.mkdir(parents = True, exist_ok = True)
 doxyrunner_doxygen = os.environ.get("DOXYGEN_EXECUTABLE", "doxygen")
-doxyrunner_doxyfile = SDK_BASE / "docs" / "doxygen" / "Doxyfile" 
+doxyrunner_doxyfile = SDK_BASE / "docs" / "doxygen" / "Doxyfile"
 doxyrunner_outdir = DOXY_OUT
 doxyrunner_fmt = True
 doxyrunner_fmt_vars = {"SDK_BASE": str(SDK_BASE)}
@@ -105,7 +105,7 @@ external_content_exclude = [
     "samples/drivers/devices/Devices_Samples_Spec.md",
     "samples/modules/sqlite3/README.md",
     "components/acomp/logger/**/README.md",
-    "demos/face_detect/src/button/FlexibleButton/README.md",
+    "demos/arcs/face_detect/src/button/FlexibleButton/README.md",
 ]
 
 # Keep template files from being deleted by external_content
@@ -140,7 +140,7 @@ def get_version_from_git():
         ci_tag = os.environ.get('CI_COMMIT_TAG')
         if ci_tag:
             return ci_tag
-        
+
         # 从 Git 命令获取
         result = subprocess.run(
             ['git', 'describe', '--tags', '--exact-match', 'HEAD'],
@@ -221,7 +221,7 @@ def setup(app):
     def add_version_switcher(app, pagename, templatename, context, doctree):
         """Add version switcher HTML to every page"""
         current_version = context.get('current_version', 'latest')
-        
+
         # 生成最小化的版本切换器 HTML（版本列表由 JS 从 OSS JSON 动态加载）
         version_html = f'''
 <div class="rst-versions" data-toggle="rst-versions" role="note">

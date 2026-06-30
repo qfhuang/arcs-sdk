@@ -1,0 +1,26 @@
+[package]
+name         = "arcs-embassy"
+version      = "0.1.0"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+description  = "Embassy async runtime integration for the ARCS SDK (FreeRTOS-cooperative executor + time driver)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# Pinned to the last edition-2021 releases that build on Rust 1.83.0.
+# (embassy-executor 0.10 / embassy-time 0.5 / time-driver 0.2.1+ are edition
+# 2024 and require Rust >= 1.85.)
+embassy-executor         = { version = "=0.9.1", default-features = false }
+# generic-queue-8: a standalone heapless timer queue (8 slots). The default
+# "integrated" queue hard-depends on embassy-executor 0.7.0 and only works with
+# that executor's task headers — incompatible with our 0.9.1 executor's wakers.
+embassy-time             = { version = "=0.4.0", default-features = false, features = ["tick-hz-1_000_000", "generic-queue-8"] }
+embassy-time-driver      = "=0.2.0"
+embassy-time-queue-utils = "=0.1.0"
+embassy-sync             = "0.6"
+embedded-hal-async       = "1.0"
+critical-section         = { version = "1.1", features = ["restore-state-u8"] }
+static_cell              = "2"

@@ -1,6 +1,7 @@
 #include "boot_adb_disk_policy.h"
 
 #include "adb_sync_ext_disk.h"
+#include "boot_config.h"
 #include "boot_flash.h"
 
 #include <stdbool.h>
@@ -21,7 +22,10 @@ extern bool boot_handshake_is_need(void);
 extern bool boot_handshake_is_ok(void);
 extern uint8_t boot_upgrade_mode_get(void);
 
-#define BOOT_ADB_PROTECT_AREA_SIZE (256U * 1024U)
+static uint32_t boot_adb_disk_policy_protect_area_size(void)
+{
+    return boot_flash_boot_lock_size_get(boot_protect_area_size_get());
+}
 
 static bool boot_adb_disk_policy_is_flash_device(const char *name)
 {
@@ -49,7 +53,7 @@ static bool boot_adb_disk_policy_can_access(const char *name, uint64_t addr, uin
         return true;
     }
 
-    if (addr < BOOT_ADB_PROTECT_AREA_SIZE && !boot_upgrade_mode_get()) {
+    if (addr < boot_adb_disk_policy_protect_area_size() && !boot_upgrade_mode_get()) {
         return false;
     }
 
@@ -66,7 +70,7 @@ static int boot_adb_disk_policy_write_start(const char *name, uint64_t addr, uin
 
     boot_flash_lock_clear();
 
-    if (addr >= BOOT_ADB_PROTECT_AREA_SIZE) {
+    if (addr >= boot_adb_disk_policy_protect_area_size()) {
         boot_flash_lock_boot();
     }
 

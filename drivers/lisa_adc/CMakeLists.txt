@@ -8,6 +8,7 @@ if(CONFIG_LISA_ADC)
 listenai_library_named(lisa_adc)
 
 listenai_library_sources_ifdef(CONFIG_SOC_ARCS  lisa_adc_arcs.c)
+listenai_library_sources_ifdef(CONFIG_SOC_VENUSA lisa_adc_venusa.c)
 
 listenai_include_directories(.)
 

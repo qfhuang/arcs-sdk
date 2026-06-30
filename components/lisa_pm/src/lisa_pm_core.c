@@ -5,11 +5,20 @@
 
 #include "lisa_pm_internal.h"
 #include "FreeRTOS.h"
+#include "queue.h"
 #include "semphr.h"
 #include "task.h"
 
 #if CONFIG_LISA_PM_STATS
 int32_t lisa_pm_stats_init(void);
+#endif
+
+#ifndef CONFIG_LISA_PM_AFTER_WAKE_TASK_STACK_SIZE
+#define CONFIG_LISA_PM_AFTER_WAKE_TASK_STACK_SIZE 1024
+#endif
+
+#ifndef CONFIG_LISA_PM_AFTER_WAKE_TASK_PRIORITY
+#define CONFIG_LISA_PM_AFTER_WAKE_TASK_PRIORITY 5
 #endif
 
 static volatile lisa_pm_wakeup_cause_t s_wakeup_cause = LISA_PM_WAKEUP_UNKNOWN;
@@ -19,10 +28,15 @@ static int32_t s_system_lock_count;
 static SemaphoreHandle_t s_state_lock;
 static lisa_pm_sleep_callback_t s_sleep_callback;
 static bool s_sleep_callback_registered;
+static QueueHandle_t s_after_wake_queue;
+static TaskHandle_t s_after_wake_task;
+static volatile bool s_after_wake_guard_acquired;
 
 static int32_t lisa_pm_init_state_lock(void);
 static int32_t lisa_pm_state_lock_acquire(void);
 static void lisa_pm_state_lock_release(void);
+static int32_t lisa_pm_init_after_wake_task(void);
+static void lisa_pm_after_wake_task(void *arg);
 
 void lisa_pm_internal_update_wakeup_cause(lisa_pm_wakeup_cause_t cause)
 {
@@ -102,14 +116,15 @@ int32_t lisa_pm_framework_device_on_enter(uint32_t sleep_time_us, void *arg)
 
 int32_t lisa_pm_framework_device_on_wake(uint32_t sleep_time_us, void *arg)
 {
+    lisa_pm_wakeup_cause_t cause;
     int32_t ret;
 
     (void)sleep_time_us;
-    lisa_pm_internal_update_wakeup_cause(
-        lisa_pm_porting_map_wakeup_cause((uint32_t)(uintptr_t)arg));
+    cause = lisa_pm_porting_map_wakeup_cause((uint32_t)(uintptr_t)arg);
+    lisa_pm_internal_update_wakeup_cause(cause);
 
     ret = lisa_pm_devices_resume_restore();
-    lisa_pm_dispatch_app_after_wake();
+    lisa_pm_dispatch_app_after_wake(cause);
 
     return ret;
 }
@@ -134,6 +149,12 @@ int32_t lisa_pm_init(void)
     }
 
     ret = lisa_pm_porting_apply_policy(s_system_policy);
+    if (ret != 0) {
+        lisa_pm_state_lock_release();
+        return ret;
+    }
+
+    ret = lisa_pm_init_after_wake_task();
     if (ret != 0) {
         lisa_pm_state_lock_release();
         return ret;
@@ -280,6 +301,59 @@ bool lisa_pm_is_sleep_blocked(void)
     return lisa_pm_lock_get_count() > 0;
 }
 
+static int32_t lisa_pm_init_after_wake_task(void)
+{
+    if (s_after_wake_queue != NULL && s_after_wake_task != NULL) {
+        return 0;
+    }
+
+    if (s_after_wake_queue == NULL) {
+        s_after_wake_queue = xQueueCreate(1, sizeof(lisa_pm_wakeup_cause_t));
+        if (s_after_wake_queue == NULL) {
+            return -1;
+        }
+    }
+
+    if (s_after_wake_task == NULL) {
+        BaseType_t ret = xTaskCreate(lisa_pm_after_wake_task,
+                                     "lisa_pm_wake",
+                                     CONFIG_LISA_PM_AFTER_WAKE_TASK_STACK_SIZE,
+                                     NULL,
+                                     CONFIG_LISA_PM_AFTER_WAKE_TASK_PRIORITY,
+                                     &s_after_wake_task);
+        if (ret != pdPASS) {
+            vQueueDelete(s_after_wake_queue);
+            s_after_wake_queue = NULL;
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static void lisa_pm_after_wake_guard_release(void)
+{
+    if (s_after_wake_guard_acquired) {
+        s_after_wake_guard_acquired = false;
+        (void)lisa_pm_porting_release_lock();
+    }
+}
+
+static void lisa_pm_after_wake_task(void *arg)
+{
+    lisa_pm_wakeup_cause_t cause;
+
+    (void)arg;
+
+    for (;;) {
+        if (xQueueReceive(s_after_wake_queue, &cause, portMAX_DELAY) == pdPASS) {
+            /* Drop the temporary HAL guard before user code may take lisa_pm locks. */
+            lisa_pm_after_wake_guard_release();
+            lisa_pm_dispatch_app_after_wake_in_task(cause);
+        }
+    }
+}
+
 int32_t lisa_pm_sleep_callback_register(const lisa_pm_sleep_callback_t *callback)
 {
     int32_t ret = 0;
@@ -347,7 +421,21 @@ void lisa_pm_dispatch_app_before_sleep(void)
     }
 }
 
-void lisa_pm_dispatch_app_after_wake(void)
+void lisa_pm_dispatch_app_after_wake(lisa_pm_wakeup_cause_t cause)
+{
+    if (s_after_wake_queue == NULL) {
+        return;
+    }
+
+    (void)lisa_pm_porting_acquire_lock();
+    s_after_wake_guard_acquired = true;
+
+    if (xQueueOverwrite(s_after_wake_queue, &cause) != pdPASS) {
+        lisa_pm_after_wake_guard_release();
+    }
+}
+
+void lisa_pm_dispatch_app_after_wake_in_task(lisa_pm_wakeup_cause_t cause)
 {
     lisa_pm_sleep_callback_t callback = {0};
     bool registered;
@@ -360,6 +448,6 @@ void lisa_pm_dispatch_app_after_wake(void)
     taskEXIT_CRITICAL();
 
     if (registered && callback.after_wake != NULL) {
-        callback.after_wake(callback.user_data);
+        callback.after_wake(callback.user_data, cause);
     }
 }

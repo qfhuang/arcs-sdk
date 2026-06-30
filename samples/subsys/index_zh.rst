@@ -10,6 +10,7 @@
     fs/index_zh
     lisa_pm/index_zh
     lisa_shell/README.md
+    lisa_kv/easyflash/README.md
     logger/README.md
     sys_heap/README.md
     uboot/index_zh

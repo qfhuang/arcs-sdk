@@ -51,6 +51,7 @@ listenai_include_directories(
     ${ARCS_SDK_BASE}/system/init
     ${ARCS_SDK_BASE}/system/log
     ${ARCS_SDK_BASE}/system/os/inc
+    ${ARCS_SDK_BASE}/system/sys/inc
     ${ARCS_SDK_BASE}/modules/letter-shell/src
 )
 
@@ -66,9 +67,42 @@ if(CONFIG_SDK_MODULE_LETTER_SHELL)
     )
 endif()
 
+# 按 SoC 选启动文件 (boot 跑 AP 核, 两份独立 .S 各自对接当前芯片 ROM
+# 退出后的硬件契约: vector table 长度 / image header 偏移 / CSR 初始化
+# 序列)。文件名均保留 start.S, 通过 soc/<chip>/ 子目录区分。
+if(CONFIG_SOC_VENUSA)
+    set(_BOOT_START_SRC
+        soc/venusa/amp.c
+        soc/venusa/start.S
+        soc/venusa/bringup.c
+    )
+    set_source_files_properties(soc/venusa/amp.c soc/venusa/bringup.c
+        PROPERTIES COMPILE_OPTIONS "-mno-save-restore"
+    )
+else()
+    set(_BOOT_START_SRC
+        soc/arcs/start.S
+        soc/arcs/bringup.c
+    )
+    set_source_files_properties(soc/arcs/bringup.c
+        PROPERTIES COMPILE_OPTIONS "-mno-save-restore"
+    )
+endif()
+
+# venusa 补齐 boot 依赖、但 venusa hal.cmake/arcs 模块未带入的源：
+#  - tinyprintf.c：venusa hal.cmake 显式排除 debug/tinyprintf.c（SDK app 用 printk
+#    替代），但 boot 的 stdio_shim.c 直接依赖 tfp_vsnprintf/tfp_vsprintf。
+#  - crc32_sw.c：boot_crc32.c 依赖的纯软件 CRC32，仅在 arcs 树下，可移植无依赖。
+if(CONFIG_SOC_VENUSA)
+    listenai_library_sources(
+        ${ARCS_SDK_BASE}/soc/venusa/hal/driver/debug/tinyprintf.c
+        ${ARCS_SDK_BASE}/soc/arcs/hal/modules/nvs/crc32_sw.c
+    )
+endif()
+
 if(CONFIG_BOOT_SECOND_STAGE)
     listenai_library_sources(
-        start.S
+        ${_BOOT_START_SRC}
         boot.c
         scatload.c
         syslog.c
@@ -76,12 +110,22 @@ if(CONFIG_BOOT_SECOND_STAGE)
     )
 else()
     listenai_library_sources(
-        start.S
+        ${_BOOT_START_SRC}
         boot.c
         scatload.c
-        cache.c
-        runtime_globals.c
     )
+    if(CONFIG_SOC_VENUSA)
+        # venusa: SDK soc/venusa/soc.c 提供 strong HAL_*DCache_by_Addr,
+        # cache.c 不要 link (multiple definition); runtime_globals.c 必须
+        # link 提供 SystemIRegionInfo (boot_f 内 boot_get_iregion_info 引用),
+        # SystemCoreClock 在那里已 weak 不会跟 soc.c 冲突。
+        listenai_library_sources(runtime_globals.c)
+    else()
+        listenai_library_sources(
+            cache.c
+            runtime_globals.c
+        )
+    endif()
 endif()
 
 set(BOOT_PRE_PSRAM_SOURCES
@@ -240,6 +284,16 @@ if(CONFIG_BOOT_SECOND_STAGE)
     listenai_code_relocate(FILES ${BOOT_RUNTIME_SRAM_SOURCES} LOCATION SRAM)
 
     listenai_code_relocate(FILES ${BOOT_RUNTIME_PSRAM_SOURCES} LOCATION PSRAM)
+
+    # venusa 补入的 tinyprintf/crc32_sw 被二阶段（flash 已擦写）调用，
+    # 必须随其它二阶段代码重定位到 PSRAM，否则 check_stage2_no_flash_xip 失败。
+    if(CONFIG_SOC_VENUSA)
+        listenai_code_relocate(FILES
+            ${ARCS_SDK_BASE}/soc/venusa/hal/driver/debug/tinyprintf.c
+            ${ARCS_SDK_BASE}/soc/arcs/hal/modules/nvs/crc32_sw.c
+            LOCATION PSRAM
+        )
+    endif()
 endif()
 
 listenai_library_sources_ifdef(CONFIG_BOOT_APP_CORE_AUTO
@@ -258,7 +312,6 @@ listenai_library_sources_ifdef(CONFIG_BOOT_SECOND_STAGE
     boot_ota_handoff.c
     boot_stage_gate.c
     boot_recovery_adb_gate.c
-    boot_watchdog.c
     backtrace.c
     cache_ap.c
     system.c
@@ -268,6 +321,12 @@ listenai_library_sources_ifdef(CONFIG_BOOT_SECOND_STAGE
     ${ARCS_SDK_BASE}/system/os/lisa_mem.c
     ${ARCS_SDK_BASE}/system/os/lisa_mutex.c
     ${ARCS_SDK_BASE}/system/os/lisa_time.c
+)
+
+# boot_watchdog.c 始终编译：CONFIG_BOOT_WATCHDOG 启用时为真实 WDT 实现，
+# 未启用时提供 boot_watchdog_feed/init 空桩（大量调用点无条件依赖）。
+listenai_library_sources(
+    boot_watchdog.c
 )
 
 listenai_library_sources_ifdef(CONFIG_BOOT_DISPLAY
@@ -334,7 +393,6 @@ listenai_library_sources_ifdef(CONFIG_BOOT_OTA_PACKAGE
     boot_ota_source.c
     boot_ota_lifecycle.c
     boot_ota_request.c
-    boot_remap.c
     boot_crc32.c
     boot_ota.c
     boot_ota_target.c
@@ -344,6 +402,12 @@ listenai_library_sources_ifdef(CONFIG_BOOT_OTA_PACKAGE
     xzdec/xz_dec_lzma2.c
     xzdec/xz_dec_bcj.c
 )
+
+# boot_remap 依赖 arcs 专属 Flash Region B (REG_CIPHER_CTRL2/3) 映射，
+# venusa 无此硬件：仅 arcs 编译 boot_remap.c，venusa 走 boot_partab.c 中的 no-op。
+if(CONFIG_BOOT_OTA_PACKAGE AND NOT CONFIG_SOC_VENUSA)
+    listenai_library_sources(boot_remap.c)
+endif()
 
 listenai_library_sources_ifdef(CONFIG_BOOT_OTA_TARGET_SDRAW
     boot_ota_target_sdraw.c
@@ -366,13 +430,14 @@ else()
     )
 endif()
 
-target_link_libraries(boot_app PUBLIC arcs-hal freertos heap)
+target_link_libraries(boot_app PUBLIC hal freertos heap)
+if(CONFIG_SOC_VENUSA)
+    target_link_libraries(boot_app PUBLIC venusa_ps_ram_unified)
+endif()
 
-# Hardware-accelerated SHA-256 (HSU) is only consumed in second-stage boot:
-# the OTA verify path and the recovery `sha256_bench` shell command. The
-# first-stage boot_f build has no FreeRTOS, so depending on it from there
-# would drag in unresolvable RTOS symbols at link time.
-if(CONFIG_BOOT_SECOND_STAGE)
+# Hardware-accelerated SHA-256 (HSU) is controlled by Kconfig because not every
+# SoC has the required crypto backend.
+if(CONFIG_BOOT_SHA256)
     add_subdirectory(sha256)
     target_link_libraries(boot_app PUBLIC sha256)
 endif()
@@ -404,7 +469,7 @@ if(DEFINED CONFIG_BOOT_OTA_PACKAGE)
 endif()
 
 if(CONFIG_BOOT_SECOND_STAGE)
-    listenai_code_relocate(LIBRARY arcs-hal LOCATION PSRAM)
+    listenai_code_relocate(LIBRARY hal LOCATION PSRAM)
     listenai_code_relocate(LIBRARY c LOCATION PSRAM EXCLUDE_OBJECTS libc_a-impure.o libc_a-rand.o)
     listenai_code_relocate(LIBRARY c_nano LOCATION PSRAM EXCLUDE_OBJECTS libc_a-impure.o libc_a-rand.o)
     listenai_code_relocate(LIBRARY gcc LOCATION SRAM)
@@ -413,9 +478,9 @@ if(CONFIG_BOOT_SECOND_STAGE)
     listenai_code_relocate(LIBRARY heap LOCATION SRAM)
     listenai_code_relocate(LIBRARY module_boards LOCATION PSRAM)
     listenai_code_relocate(LIBRARY lisa_device LOCATION PSRAM)
-    # SHA-256 only runs once flash is back online (OTA verify / shell bench),
-    # so PSRAM is fine. SRAM is the scarce resource here.
-    listenai_code_relocate(LIBRARY sha256 LOCATION PSRAM)
+    if(CONFIG_BOOT_SHA256)
+        listenai_code_relocate(LIBRARY sha256 LOCATION PSRAM)
+    endif()
 
     if(DEFINED CONFIG_BOOT_ADB)
         listenai_code_relocate(LIBRARY adb LOCATION PSRAM)

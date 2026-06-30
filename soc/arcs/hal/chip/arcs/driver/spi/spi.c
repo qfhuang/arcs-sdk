@@ -802,7 +802,7 @@ SPI_Send(void *spi_dev, const void *data, uint32_t num)
 
     // set transfer mode to write only and transfer count for write data
     //spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRONLY | WR_TRANCNT(num));
-    spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRONLY | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN));
+    spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRONLY | (spi->reg->TRANSCTRL & (SPI_TRANSMODE_CMD_EN | DQ_IO_MASK)));
     spi->reg->WR_LEN = WR_TRANCNT(num);
 
     uint32_t intren = 0, count = num;
@@ -1141,7 +1141,7 @@ SPI_Send_NEnd(void *spi_dev, const void *data, uint32_t num)
         spi->reg->CTRL &= ~TXDMAEN;
 
     // set transfer mode to write only and transfer count for write data
-    spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRONLY | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN));
+    spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRONLY | (spi->reg->TRANSCTRL & (SPI_TRANSMODE_CMD_EN | DQ_IO_MASK)));
     spi->reg->WR_LEN = WR_TRANCNT(num);
 
     if (is_slave) {
@@ -1242,7 +1242,7 @@ SPI_Send_PIO_Lite(void *spi_dev, const void *data, uint32_t num, uint32_t no_end
 
     // set transfer mode to write only and transfer count for write data
     // | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN)
-    spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRONLY);
+    spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRONLY | (spi->reg->TRANSCTRL & DQ_IO_MASK));
     spi->reg->WR_LEN = WR_TRANCNT(num);
 
     if (is_slave) {
@@ -1298,7 +1298,7 @@ SPI_Receive(void *spi_dev, void *data, uint32_t num)
 
     // set transfer mode to read only and transfer count for read data
     //spi->reg->TRANSCTRL = (SPI_TRANSMODE_RDONLY | RD_TRANCNT(num));
-    spi->reg->TRANSCTRL = (SPI_TRANSMODE_RDONLY | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN));
+    spi->reg->TRANSCTRL = (SPI_TRANSMODE_RDONLY | (spi->reg->TRANSCTRL & (SPI_TRANSMODE_CMD_EN | DQ_IO_MASK)));
     spi->reg->RD_LEN = RD_TRANCNT(num);
 
     uint32_t intren = 0, count = num;
@@ -1432,7 +1432,7 @@ SPI_Receive(void *spi_dev, void *data, uint32_t num)
 //NOTE: if SPI_FLAG_8BIT_MERGE is set,
 //      start address and size (NOT num!) of the buffer pointed by 'data' SHOULD be aligned with 4,
 //      and the parameter 'num' SHOULD be also aligned with 4 if (SPI slave + no CS connected)
-int32_t _FAST_FUNC_SRAM
+int32_t //_FAST_FUNC_RO
 SPI_Receive_NEnd(void *spi_dev, void *data, uint32_t num)
 {
     SPI_DEV *spi = safe_spi_dev(spi_dev);
@@ -1638,7 +1638,7 @@ SPI_Receive_NEnd(void *spi_dev, void *data, uint32_t num)
     spi->reg->INTREN = intren;
 
     // set transfer mode to read only and transfer count for read data
-    spi->reg->TRANSCTRL = (SPI_TRANSMODE_RDONLY | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN));
+    spi->reg->TRANSCTRL = (SPI_TRANSMODE_RDONLY | (spi->reg->TRANSCTRL & (SPI_TRANSMODE_CMD_EN | DQ_IO_MASK)));
     spi->reg->RD_LEN = RD_TRANCNT(num);
 
     // trigger transfer when SPI master mode
@@ -1744,7 +1744,7 @@ SPI_Receive_DMA_Lite(void *spi_dev, void *data, uint32_t num, uint32_t no_endint
 
     // set transfer mode to read only and transfer count for read data
     // | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN);
-    spi->reg->TRANSCTRL = (SPI_TRANSMODE_RDONLY);
+    spi->reg->TRANSCTRL = (SPI_TRANSMODE_RDONLY | (spi->reg->TRANSCTRL & DQ_IO_MASK));
     spi->reg->RD_LEN = RD_TRANCNT(num);
 
     // trigger transfer when SPI master mode
@@ -1835,7 +1835,7 @@ SPI_Receive_PIO_Lite(void *spi_dev, void *data, uint32_t num, uint32_t no_endint
 
     // set transfer mode to read only and transfer count for read data
     // | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN)
-    spi->reg->TRANSCTRL = (SPI_TRANSMODE_RDONLY | RD_TRANCNT(num));
+    spi->reg->TRANSCTRL = (SPI_TRANSMODE_RDONLY | RD_TRANCNT(num) | (spi->reg->TRANSCTRL & DQ_IO_MASK));
 
     // trigger transfer when SPI master mode
     if (is_slave) {
@@ -1885,10 +1885,12 @@ SPI_Set_Pin_Mode(void *spi_dev, SPI_PIN_MODE pin_mode)
         break;
 
     case SPI_PIN_DUAL:
+        spi->reg->TRANSCTRL &= ~DQ_IO_MASK;
         spi->reg->TRANSCTRL |= DQ_IO_DUAL;
         break;
 
     case SPI_PIN_QUAD:
+        spi->reg->TRANSCTRL &= ~DQ_IO_MASK;
         spi->reg->TRANSCTRL |= DQ_IO_QUAD;
         break;
 
@@ -1949,9 +1951,9 @@ SPI_TxRx_Polling(void *spi_dev, const void *data_out, uint32_t num_out,
     // set transfer mode: write-then-read, with optional dummy cycles
     if (interval_dummy_cnt > 0)
         spi->reg->TRANSCTRL = (SPI_TRANSMODE_WR_DMY_RD | DUMMY_CNT(interval_dummy_cnt) |
-                              (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN));
+                              (spi->reg->TRANSCTRL & (SPI_TRANSMODE_CMD_EN | DQ_IO_MASK)));
     else
-        spi->reg->TRANSCTRL = (SPI_TRANSMODE_WR_RD | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN));
+        spi->reg->TRANSCTRL = (SPI_TRANSMODE_WR_RD | (spi->reg->TRANSCTRL & (SPI_TRANSMODE_CMD_EN | DQ_IO_MASK)));
 
     spi->reg->WR_LEN = WR_TRANCNT(num_out);
     spi->reg->RD_LEN = RD_TRANCNT(num_in);
@@ -2036,7 +2038,7 @@ SPI_Transfer(void *spi_dev, const void *data_out, void *data_in, uint32_t num)
 
     // set transfer mode to write and read at the same time and transfer count for write/read data
     //spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRnRD | WR_TRANCNT(num) | RD_TRANCNT(num));
-    spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRnRD | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN));
+    spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRnRD | (spi->reg->TRANSCTRL & (SPI_TRANSMODE_CMD_EN | DQ_IO_MASK)));
     spi->reg->RD_LEN = RD_TRANCNT(num);
     spi->reg->WR_LEN = WR_TRANCNT(num);
 
@@ -2570,7 +2572,7 @@ SPI_Transfer_NEnd(void *spi_dev, const void *data_out, void *data_in, uint32_t n
 
     // set transfer mode to write and read at the same time and transfer count for write/read data
     //spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRnRD | WR_TRANCNT(num) | RD_TRANCNT(num));
-    spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRnRD | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN));
+    spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRnRD | (spi->reg->TRANSCTRL & (SPI_TRANSMODE_CMD_EN | DQ_IO_MASK)));
     spi->reg->RD_LEN = RD_TRANCNT(num);
     spi->reg->WR_LEN = WR_TRANCNT(num);
 
@@ -2670,7 +2672,7 @@ SPI_Transfer_PIO_Lite(void *spi_dev, const void *data_out, void *data_in, uint32
 
     // set transfer mode to write and read at the same time and transfer count for write/read data
     // | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN)
-    spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRnRD);
+    spi->reg->TRANSCTRL = (SPI_TRANSMODE_WRnRD | (spi->reg->TRANSCTRL & DQ_IO_MASK));
     spi->reg->RD_LEN = RD_TRANCNT(num);
     spi->reg->WR_LEN = WR_TRANCNT(num);
 
@@ -2698,7 +2700,7 @@ SPI_Transfer_PIO_Lite(void *spi_dev, const void *data_out, void *data_in, uint32
 
 
 // export SPI API function: SPI_GetDataCount
-_FAST_FUNC_SRAM uint32_t
+_FAST_FUNC_RO uint32_t
 SPI_GetDataCount(void *spi_dev)
 {
     SPI_DEV *spi = safe_spi_dev(spi_dev);
@@ -3354,7 +3356,7 @@ spi_dma_rx_event(uint32_t event_info, uint32_t xfer_bytes, uint32_t usr_param)
 }
 
 
-_FAST_FUNC_SRAM static void
+_FAST_FUNC_RO static void
 spi_irq_handler(SPI_DEV *spi)
 {
     uint32_t i, status;
@@ -3905,7 +3907,7 @@ int32_t SPI_Receive_PiPo_Start(void *spi_dev, void *data0, void *data1, uint32_t
         spi->reg->INTREN = intren;
 
         // set transfer mode to read only and transfer count for read data
-        spi->reg->TRANSCTRL = (SPI_TRANSMODE_RDONLY | (spi->reg->TRANSCTRL & SPI_TRANSMODE_CMD_EN));
+        spi->reg->TRANSCTRL = (SPI_TRANSMODE_RDONLY | (spi->reg->TRANSCTRL & (SPI_TRANSMODE_CMD_EN | DQ_IO_MASK)));
         //spi->reg->RD_LEN = RD_TRANCNT(num);
         spi->reg->RD_LEN = 0xFFFFFFFF;
 

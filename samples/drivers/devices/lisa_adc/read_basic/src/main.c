@@ -23,11 +23,22 @@
 #include "lisa_adc.h"
 #include "IOMuxManager.h"
 
+#ifdef CONFIG_BOARD_ARCS_EVB
+#include "arcs_ap.h"
+#elif defined(CONFIG_BOARD_VENUSA_RD_EVB)
+#include "venusa_ap.h"
+#endif
+
 #include "FreeRTOS.h"
 #include "task.h"
 
+#ifdef CONFIG_BOARD_VENUSA_RD_EVB
+#define ADC_CHANNEL    2
+#define ADC_PIN        3       // GPIOB_03 -> Venusa Channel 2
+#else
 #define ADC_CHANNEL    2
 #define ADC_PIN        4       // GPIOB_04 -> Channel 2
+#endif
 #define ADC_DEVICE     "adc0"
 
 /*
@@ -37,6 +48,13 @@
 void lisa_adc_pinmux()
 {
     AON_IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, ADC_PIN, CSK_AON_IOMUX_FUNC_ALTER3);
+    IP_AON_IOMUX->REG_PAD_AON_GPIOB_04.bit.PAD_AON_GPIOB_04_ANA_SEL = 0;
+}
+#elif defined(CONFIG_BOARD_VENUSA_RD_EVB)
+void lisa_adc_pinmux()
+{
+    AON_IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, ADC_PIN, CSK_AON_IOMUX_FUNC_ALTER4);
+    IP_AON_IOMUX->REG_PAD_AON_GPIOB_03.bit.PAD_AON_GPIOB_03_ANA_SEL = 0;
 }
 #endif
 

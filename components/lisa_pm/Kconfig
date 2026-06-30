@@ -7,12 +7,9 @@ menuconfig LISA_PM
 	# pm_impl light_sleep 路径硬依赖 vrtc（vrtc_get_time_us / vrtc_is_allow_sleep）；
 	# lisa_pm_init 内部会自动调用 vrtc_init()，因此 vrtc.c 必须随 lisa_pm 一起编进来。
 	select ARCS_HAL_VRTC
-	# Typical wakeup source for LISA_PM users (console / shell / command channel).
-	# Boards that genuinely don't want UART as wakeup can override after.
-	select ARCS_HAL_PM_UART_WAKEUP
 	# CP-core 应用：AP 由独立 remote 固件加载，睡眠时必须 tear-down AP 子系统。
-	# 非 CP-core 场景下保留 default n，避免误关 AP。
-	select ARCS_HAL_PM_CLOSE_AP if ARCS_CP_CORE
+	# PM 双核运行模式下 AP 是运行中的对端核心，不能关闭 AP 子系统。
+	select ARCS_HAL_PM_CLOSE_AP if ARCS_CP_CORE && !LISA_PM_DUAL_CORE
 	help
 		Enable the LISA power management framework.
 		Provides sleep statistics, system-policy control,
@@ -21,6 +18,15 @@ menuconfig LISA_PM
 		on top of the HAL PM implementation.
 
 if LISA_PM
+
+config LISA_PM_DUAL_CORE
+	bool "Enable LISA PM AP/CP runtime dual-core mode"
+	depends on ARCS_CP_CORE && ARCS_HAL_IPC
+	help
+		Enable this when the application runs with an active AP peer firmware.
+		In this mode lisa_pm must not select ARCS_HAL_PM_CLOSE_AP, because
+		the AP core participates in PM coordination instead of acting as a
+		single-core PM boot shim.
 
 config LISA_PM_STATS
 	bool "Enable sleep statistics collection"
@@ -41,6 +47,20 @@ config LISA_PM_SYSTEM_DEVICE_MAX
 		Maximum number of devices that can be discovered from lisa_device
 		and copied into the internal lisa_pm system PM registry.
 
+config LISA_PM_AFTER_WAKE_TASK_STACK_SIZE
+	int "LISA PM after-wake task stack size"
+	default 2048
+	help
+		Stack size of the internal task that dispatches application
+		after_wake callbacks after the PM exit path has completed.
+
+config LISA_PM_AFTER_WAKE_TASK_PRIORITY
+	int "LISA PM after-wake task priority"
+	default 5
+	help
+		FreeRTOS priority of the internal task that dispatches application
+		after_wake callbacks.
+
 config LISA_PM_WIFI
 	bool "Enable LISA PM WiFi extension layer"
 	default y
@@ -51,6 +71,23 @@ config LISA_PM_WIFI
 		Enable the new lisa_pm_wifi_* atomic APIs for WiFi power-save
 		control and locks. This option aligns with CONFIG_LISA_PM_WIFI used
 		in headers; prefer this switch when designing new code.
+
+config LISA_PM_REMOTE_LOCK_CLIENT
+	bool "Enable LISA PM remote lock client"
+	depends on SOC_ARCS && ARCS_HAL_IPC
+	select ARCS_HAL_IPC_MRPC_CLIENT_AP_PM_LOCK
+	help
+		Enable CP-side lisa_pm_remote_lock_acquire/release wrappers.
+		The transport uses the AP PM lock MRPC service, so the request can
+		wake an AP core that is waiting in the light-sleep MRPC wake path.
+
+config LISA_PM_REMOTE_LOCK_SERVER
+	bool "Enable LISA PM remote lock server"
+	depends on SOC_ARCS && ARCS_HAL_IPC
+	select ARCS_HAL_IPC_MRPC_SERVER_AP_PM_LOCK
+	help
+		Enable AP-side MRPC handlers that map remote requests to local
+		lisa_pm_lock_acquire/release calls.
 
 config LISA_PM_DEVICE_MAX
 	int "Maximum number of Runtime PM devices"

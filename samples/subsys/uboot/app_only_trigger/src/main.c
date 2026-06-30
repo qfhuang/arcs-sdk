@@ -25,6 +25,18 @@ static void flush_ota_log(void)
     vTaskDelay(pdMS_TO_TICKS(OTA_LOG_DRAIN_DELAY_MS));
 }
 
+#if defined(CONFIG_SAMPLE_BOOT_OTA_UPGRADED_FIRMWARE)
+int main(void)
+{
+    printf("APP-only OTA upgraded firmware running\n");
+    flush_ota_log();
+
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+#else
+
 #if defined(CONFIG_SAMPLE_BOOT_OTA_TRIGGER_FLASH)
 static int trigger_from_flash(void)
 {
@@ -70,3 +82,4 @@ int main(void)
     flush_ota_log();
     sys_reboot(SYS_REBOOT_SOFT);
 }
+#endif

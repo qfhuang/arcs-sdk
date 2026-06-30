@@ -11,7 +11,9 @@
 #include "boot_ota_target.h"
 #include "boot_nvs.h"
 #include "esp_heap_caps.h"
+#ifdef CONFIG_BOOT_SHA256
 #include "sha256.h"
+#endif
 #include "syslog.h"
 #include "sysheap.h"
 #include "xzdec/include/xz.h"
@@ -233,7 +235,7 @@ static bool boot_ota_path_is_manifest(const char *path)
  * TAR解析状态
  *
  * VALIDATE 阶段对每个 image 维护一个 hash 上下文，所走算法由 manifest 决定：
- *   - 若 file->has_sha256 为真，使用 HSU 加速的 SHA-256（current_sha256_ctx 非 NULL 表示活跃）
+ *   - 若 BOOT_SHA256 启用且 file->has_sha256 为真，使用 HSU 加速的 SHA-256
  *   - 否则使用软件 MD5（current_md5_active 为真表示活跃）
  * 同一 image 永远只走其中一条路径。
  */
@@ -244,7 +246,7 @@ typedef struct {
     boot_ota_process_mode_t mode;
     char        *manifest_buffer;
     boot_md5_context_t current_md5;
-    void       *current_sha256_ctx;     /* sha256_init() 返回的句柄；NULL 表示当前 image 走 MD5 路径 */
+    void       *current_sha256_ctx;
     bool        is_header;
     bool        archive_complete;
     bool        manifest_loaded;
@@ -323,6 +325,76 @@ static void boot_ota_sha256_to_hex(const uint8_t digest[32], char hex[65])
     boot_ota_digest_to_hex(digest, 32U, hex);
 }
 
+static bool boot_ota_hash_use_sha256(const ota_file_t *file)
+{
+#ifdef CONFIG_BOOT_SHA256
+    return file != NULL && file->has_sha256;
+#else
+    (void)file;
+    return false;
+#endif
+}
+
+static int boot_ota_sha256_begin(void **ctx_out)
+{
+#ifdef CONFIG_BOOT_SHA256
+    void *ctx;
+
+    if (ctx_out == NULL) {
+        return -1;
+    }
+
+    ctx = sha256_init(NULL, NULL);
+    if (ctx == NULL || sha256_start(ctx) != 0) {
+        if (ctx != NULL) {
+            sha256_free(ctx);
+        }
+        return -1;
+    }
+
+    *ctx_out = ctx;
+    return 0;
+#else
+    (void)ctx_out;
+    return -1;
+#endif
+}
+
+static int boot_ota_sha256_update(void *ctx, const uint8_t *data, uint32_t len)
+{
+#ifdef CONFIG_BOOT_SHA256
+    return sha256_update(ctx, data, len);
+#else
+    (void)ctx;
+    (void)data;
+    (void)len;
+    return -1;
+#endif
+}
+
+static int boot_ota_sha256_finish(void *ctx, uint8_t digest[32])
+{
+#ifdef CONFIG_BOOT_SHA256
+    return sha256_final(ctx, digest);
+#else
+    (void)ctx;
+    (void)digest;
+    return -1;
+#endif
+}
+
+static void boot_ota_sha256_release(void **ctx)
+{
+#ifdef CONFIG_BOOT_SHA256
+    if (ctx != NULL && *ctx != NULL) {
+        sha256_free(*ctx);
+        *ctx = NULL;
+    }
+#else
+    (void)ctx;
+#endif
+}
+
 #define BOOT_OTA_FLASH_HASH_CHUNK 256U
 
 /*
@@ -347,19 +419,17 @@ static __boot_ota_ramcode__ int boot_ota_target_matches_expected(const ota_file_
         return -1;
     }
 
-    use_sha256 = file->has_sha256;
+    use_sha256 = boot_ota_hash_use_sha256(file);
     remaining = file->file_size;
 
     if (use_sha256) {
-        sha256_ctx = sha256_init(NULL, NULL);
-        if (sha256_ctx == NULL || sha256_start(sha256_ctx) != 0) {
-            if (sha256_ctx != NULL) {
-                sha256_free(sha256_ctx);
-            }
+        if (boot_ota_sha256_begin(&sha256_ctx) != 0) {
             return -1;
         }
-    } else {
+    } else if (file->has_md5) {
         boot_md5_init(&md5_ctx);
+    } else {
+        return -1;
     }
 
     while (remaining > 0U) {
@@ -370,13 +440,13 @@ static __boot_ota_ramcode__ int boot_ota_target_matches_expected(const ota_file_
 
         if (boot_ota_target_read(file, offset, buf, chunk) != 0) {
             if (use_sha256) {
-                sha256_free(sha256_ctx);
+                boot_ota_sha256_release(&sha256_ctx);
             }
             return -1;
         }
         if (use_sha256) {
-            if (sha256_update(sha256_ctx, buf, chunk) != 0) {
-                sha256_free(sha256_ctx);
+            if (boot_ota_sha256_update(sha256_ctx, buf, chunk) != 0) {
+                boot_ota_sha256_release(&sha256_ctx);
                 return -1;
             }
         } else {
@@ -388,9 +458,9 @@ static __boot_ota_ramcode__ int boot_ota_target_matches_expected(const ota_file_
 
     if (use_sha256) {
         uint8_t digest[32];
-        int rc = sha256_final(sha256_ctx, digest);
+        int rc = boot_ota_sha256_finish(sha256_ctx, digest);
 
-        sha256_free(sha256_ctx);
+        boot_ota_sha256_release(&sha256_ctx);
         if (rc != 0) {
             return -1;
         }
@@ -445,7 +515,8 @@ static int boot_ota_verify_validation_complete(const ota_param_t *param)
             return -1;
         }
         if (!param->files[i].verified) {
-            const bool used_sha256 = param->files[i].has_sha256;
+            const bool used_sha256 = boot_ota_hash_use_sha256(&param->files[i]) ||
+                                     (!param->files[i].has_md5 && param->files[i].has_sha256);
 
             printk("ota: %s not verified %s\n",
                    used_sha256 ? "sha256" : "md5",
@@ -591,10 +662,7 @@ static void boot_ota_tar_state_release_hash(void)
 {
     memset(&g_tar_state.current_md5, 0, sizeof(g_tar_state.current_md5));
     g_tar_state.current_md5_active = false;
-    if (g_tar_state.current_sha256_ctx != NULL) {
-        sha256_free(g_tar_state.current_sha256_ctx);
-        g_tar_state.current_sha256_ctx = NULL;
-    }
+    boot_ota_sha256_release(&g_tar_state.current_sha256_ctx);
 }
 
 static __boot_ota_ramcode__ void boot_ota_tar_state_reset(ota_param_t *param,
@@ -729,21 +797,21 @@ static __boot_ota_ramcode__ int boot_ota_process_image_begin(tar_state_t *state,
     if (state->mode == BOOT_OTA_PROCESS_VALIDATE) {
         /* file->has_sha256 优先，否则 file->has_md5。manifest parser 已保证
          * 至少一个为真。同一 image 严格只走一条路径。 */
-        if (file->has_sha256) {
-            state->current_sha256_ctx = sha256_init(NULL, NULL);
-            if (state->current_sha256_ctx == NULL ||
-                sha256_start(state->current_sha256_ctx) != 0) {
-                if (state->current_sha256_ctx != NULL) {
-                    sha256_free(state->current_sha256_ctx);
-                    state->current_sha256_ctx = NULL;
-                }
+        if (boot_ota_hash_use_sha256(file)) {
+            if (boot_ota_sha256_begin(&state->current_sha256_ctx) != 0) {
                 boot_ota_failure_set(UBOOT_OTA_FAILURE_INTERNAL,
                                      UBOOT_OTA_FAILURE_DETAIL_UNKNOWN);
                 return -1;
             }
-        } else {
+        } else if (file->has_md5) {
             boot_md5_init(&state->current_md5);
             state->current_md5_active = true;
+        } else {
+            boot_ota_failure_set(UBOOT_OTA_FAILURE_IMAGE_VERIFY_FAILED,
+                                 file->has_sha256
+                                     ? UBOOT_OTA_FAILURE_DETAIL_IMAGE_SHA256_NOT_VERIFIED
+                                     : UBOOT_OTA_FAILURE_DETAIL_IMAGE_MD5_NOT_VERIFIED);
+            return -1;
         }
         return 0;
     }
@@ -789,7 +857,7 @@ static __boot_ota_ramcode__ int boot_ota_process_image_data(tar_state_t *state,
 
     if (state->mode == BOOT_OTA_PROCESS_VALIDATE) {
         if (state->current_sha256_ctx != NULL) {
-            if (sha256_update(state->current_sha256_ctx, data, (uint32_t)size) != 0) {
+            if (boot_ota_sha256_update(state->current_sha256_ctx, data, (uint32_t)size) != 0) {
                 boot_ota_failure_set(UBOOT_OTA_FAILURE_INTERNAL,
                                      UBOOT_OTA_FAILURE_DETAIL_UNKNOWN);
                 return -1;
@@ -856,7 +924,7 @@ static __boot_ota_ramcode__ int boot_ota_finish_current_entry(tar_state_t *state
     if (state->mode == BOOT_OTA_PROCESS_VALIDATE) {
         if (state->current_sha256_ctx != NULL) {
             uint8_t digest[32];
-            int rc = sha256_final(state->current_sha256_ctx, digest);
+            int rc = boot_ota_sha256_finish(state->current_sha256_ctx, digest);
 
             boot_ota_tar_state_release_hash();
             if (rc != 0) {

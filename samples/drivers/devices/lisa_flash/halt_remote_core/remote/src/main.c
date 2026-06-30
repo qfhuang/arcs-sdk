@@ -17,7 +17,7 @@
  * 3. Flash 操作完成后，AP 核自动恢复运行
  * 4. 通过串口输出可以观察到 AP 核的停止和恢复过程
  *
- * @note 配置 CONFIG_ARCS_HAL_IPC_HALT_PEER_CORE=y 允许被远端核心停止
+ * @note 配置 CONFIG_LISA_FLASH_ARCS_HALT_BY_REMOTE_CORE=y 允许被远端核心停止
  */
 
 #include <stdio.h>

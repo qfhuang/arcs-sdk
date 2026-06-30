@@ -94,7 +94,16 @@ static int32_t log_compute_div(int dbg, uint32_t baudrate, uint32_t *pm, uint32_
 
 static void __log_io_config(int dbg)
 {
-    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CONFIG_SYSLOG_UART_TX_PIN, CONFIG_SYSLOG_UART_TX_PIN_FUNC_SEL);
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, 5, 2);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, 4, 2);
+#else
+    if (dbg == 0) {
+        IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CONFIG_BOOT_UART_TX_PIN, CONFIG_BOOT_UART_PIN_FUNC_SEL);
+    } else {
+        IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 21, 3);
+    }
+#endif
 }
 
 void syslog_fallback_writer_set(syslog_fallback_writer_t writer)

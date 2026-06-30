@@ -17,7 +17,7 @@
 // #include "task.h"
 // #include "timers.h"
 // #include "stdio.h"
-#include "arcs_ap.h"
+// #include "arcs_ap.h"
 
 // #include "adb.h"
 // #include "adb_device.h"
@@ -48,6 +48,9 @@
 #include "boot_ota_lifecycle.h"
 #include "boot_ota_request.h"
 #include "boot_ota_source.h"
+#endif
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+#include "venusa_ap.h"
 #endif
 
 extern int boot_watchdog_feed(void);
@@ -265,6 +268,12 @@ static void boot_ota_try_handle_update(void)
 
 void main_task(void *p)
 {
+#ifdef CONFIG_BOOT_ADB
+    uint8_t adb_started = 0u;
+    uint8_t adb_start_marker_replay_count = 0u;
+    uint32_t adb_boot_info_raw = 0u;
+#endif
+
 #ifdef CONFIG_BOOT_ADB_SHELL
     extern void boot_handshake_detect_init(void);
     boot_handshake_detect_init();
@@ -297,7 +306,9 @@ void main_task(void *p)
     uint32_t boot_info_raw = boot_info_store_get_raw();
 
     if (boot_recovery_adb_should_start(boot_info_raw)) {
-        (void)boot_adb_runtime_start(boot_info_raw);
+        boot_adb_runtime_result_t adb_result = boot_adb_runtime_start(boot_info_raw);
+        adb_started = (adb_result == BOOT_ADB_RUNTIME_RESULT_STARTED) ? 1u : 0u;
+        adb_boot_info_raw = boot_info_raw;
     } else {
         boot_adb_runtime_log_skip(boot_info_raw);
     }
@@ -314,6 +325,13 @@ void main_task(void *p)
         extern int boot_watchdog_feed(void);
         boot_watchdog_feed();
         vTaskDelay(500);
+#ifdef CONFIG_BOOT_ADB
+        if (adb_started != 0u && adb_start_marker_replay_count < 3u) {
+            printk("boot adb: start reason=%s raw=0x%08x state=ready\n",
+                   boot_adb_runtime_reason_string(adb_boot_info_raw), adb_boot_info_raw);
+            adb_start_marker_replay_count++;
+        }
+#endif
 #ifdef SHOW_HEAP_INFO
         uint32_t curr_time = pdTICKS_TO_MS(xTaskGetTickCount());
         if ((curr_time - last_time) >= 3000) {
@@ -327,13 +345,66 @@ void main_task(void *p)
 }
 
 static char id_str[16 + 1] = {0};
+
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+static uint32_t venusa_mix32(uint32_t value)
+{
+    value ^= value >> 16;
+    value *= 0x7feb352dU;
+    value ^= value >> 15;
+    value *= 0x846ca68bU;
+    value ^= value >> 16;
+    return value != 0u ? value : 0x5a5aa5a5U;
+}
+
+static uint32_t venusa_chip_cfg_get(void)
+{
+    uint32_t chip_ver = IP_AON_CTRL->REG_AON_CHIP_VER.all;
+    return chip_ver != 0u ? chip_ver : 0x765a0001U;
+}
+
+static const char *venusa_device_id_str_get(void)
+{
+    uint32_t id0 = IP_EFUSE_CTRL->REG_AUTO_LOAD_02.all;
+    uint32_t id1 = IP_EFUSE_CTRL->REG_AUTO_LOAD_03.all;
+
+    if (id0 == 0u) {
+        uint32_t chip_ver = venusa_chip_cfg_get();
+        id0 = venusa_mix32(chip_ver ^ 0x76656e75U);
+        id1 = venusa_mix32(id0 ^ 0x73613132U);
+    } else if (id1 == 0u) {
+        id1 = venusa_mix32(id0 ^ venusa_chip_cfg_get() ^ 0xa5a55a5aU);
+    }
+
+    snprintf(id_str, sizeof(id_str), "%02x%02x%02x%02x%02x%02x%02x%02x",
+             (unsigned)(uint8_t)id0, (unsigned)(uint8_t)(id0 >> 8),
+             (unsigned)(uint8_t)(id0 >> 16), (unsigned)(uint8_t)(id0 >> 24),
+             (unsigned)(uint8_t)id1, (unsigned)(uint8_t)(id1 >> 8),
+             (unsigned)(uint8_t)(id1 >> 16), (unsigned)(uint8_t)(id1 >> 24));
+    id_str[16] = '\0';
+    return id_str;
+}
+#endif
+
+static uint32_t chip_cfg_get(void)
+{
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+    return venusa_chip_cfg_get();
+#else
+    return *((volatile uint32_t *)0x48600204) >> 15;
+#endif
+}
+
 const char *device_id_str_get(void)
 {
-    uint8_t fake_id[6] = {0};
-
     if (strlen(id_str) != 0) {
         return id_str;
     }
+
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+    return venusa_device_id_str_get();
+#endif
+
     uint8_t *id_1 = (uint8_t *)0x48600208;
     uint8_t *id_2 = (uint8_t *)0x4860020c;
     int i;
@@ -342,13 +413,9 @@ const char *device_id_str_get(void)
     uint32_t *id2 = (uint32_t *)id_2;
 
     if (*id1 == 0 && *id2 == 0) {
-        uint32_t olen = 0;
-        trng_get(fake_id, 6, &olen);
-        sprintf(id_str, "fake");
-        char *s = id_str + 4;
-        for (i = 0; i < 6; i++) {
-            sprintf(s + i * 2, "%02x", fake_id[i]);
-        }
+        snprintf(id_str, sizeof(id_str), "fake%08x%04x",
+                 (unsigned)(chip_cfg_get() ^ 0xa5a55a5aU),
+                 (unsigned)(chip_cfg_get() & 0xffffU));
     } else {
         for (i = 0; i < 8; i++) {
             sprintf(id_str + i * 2, "%02x", id_1[i]);
@@ -440,7 +507,7 @@ void main(void)
     printk("boot running...\n");
     printk("boot version: %d.%d.%d\n", VERSION_MAJOR, VERSION_MINOR, VERSION_BUILD);
     printk("boot commit: %s\n", VERSION_COMMIT);
-    printk("chip cfg: 0x%04x\n", (*((uint32_t *)0x48600204) >> 15));
+    printk("chip cfg: 0x%04x\n", chip_cfg_get());
     printk("serial num: %s\n", device_id_str_get());
     boot_mode_reason_print();
 #endif

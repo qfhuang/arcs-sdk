@@ -9,13 +9,22 @@ if(NOT ARCS_SDK_BASE)
 endif()
 
 if(NOT DEFINED CHIP)
-    set(CHIP arcs)
+    # BOARD -> CHIP 分发：venusa_* 走 venusa-chip.cmake，其他默认 arcs。
+    if(DEFINED BOARD AND BOARD MATCHES "^venusa")
+        set(CHIP venusa)
+    else()
+        set(CHIP arcs)
+    endif()
+endif()
+
+if(NOT DEFINED ARCH)
+    set(ARCH riscv)
 endif()
 
 # Load the cross toolchain before the first project() call. Otherwise CMake can
 # initialize this standalone boot build as a host project (Darwin/arm64 on macOS)
 # and later pass host-only flags such as -arch to the RISC-V compiler.
-include(${ARCS_SDK_BASE}/cmake/${CHIP}-toolchain.cmake)
+include(${ARCS_SDK_BASE}/cmake/${ARCH}-toolchain.cmake)
 
 project(boot NONE)
 

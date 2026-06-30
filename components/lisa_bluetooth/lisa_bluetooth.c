@@ -1,5 +1,6 @@
 #include "lisa_bluetooth.h"
 
+#include <errno.h>
 #include <bt_os_task.h>
 #include <ble_drv.h>
 #include <aud_os_task.h>
@@ -9,10 +10,16 @@
 
 #include "bt_api.h"
 #include "btos_al.h"
+#include "storage/bt_paired_storage.h"
 #include "lisa_log.h"
+#include "sysutils.h"
 
 #define PLATFORM_MEM_NOCACHE_MALLOC
 #define TAG "LISA_BT"
+
+#ifndef CONFIG_LISA_BLUETOOTH_CLASSIC
+#define CONFIG_LISA_BLUETOOTH_CLASSIC 0
+#endif
 
 // BLE stack enable complete callback (set via lisa_bluetooth_init)
 static lisa_bluetooth_enable_cmp_cb_t g_enable_cmp_cb = NULL;
@@ -27,11 +34,14 @@ static lisa_ble_bond_cb_t g_ble_bond_cb = NULL;
 static lisa_ble_key_req_cb_t g_ble_key_req_cb = NULL;
 
 // Discovered device list
-static lisa_bt_discovery_info_t g_discovered_devices[MAX_DISCOVERED_DEVICES];
+__psram_data__ static lisa_bt_discovery_info_t g_discovered_devices[MAX_DISCOVERED_DEVICES];
 static uint8_t g_discovered_count = 0;
 
 extern uint8_t lm_get_link_id(struct bd_addr *p_bd_addr);
 extern int hci_disconnect_cmd_lc_handler(void *param, uint16_t dest_id, uint16_t opcode);
+#if CONFIG_LISA_BLUETOOTH_CLASSIC
+extern void bt_gap_delete_bond(gap_bdaddr_t *bdaddr);
+#endif
 
 static const lisa_bt_discovery_info_t *lisa_bluetooth_find_device_by_name(const char *name)
 {
@@ -45,6 +55,69 @@ static const lisa_bt_discovery_info_t *lisa_bluetooth_find_device_by_name(const 
     }
 
     return NULL;
+}
+
+static const lisa_bt_discovery_info_t *lisa_bluetooth_find_device_by_addr(const gap_bdaddr_t *addr)
+{
+    if (!addr) {
+        return NULL;
+    }
+
+    for (int i = 0; i < g_discovered_count; i++) {
+        if (g_discovered_devices[i].addr.addr_type == addr->addr_type &&
+            memcmp(g_discovered_devices[i].addr.addr, addr->addr, sizeof(addr->addr)) == 0) {
+            return &g_discovered_devices[i];
+        }
+    }
+
+    return NULL;
+}
+
+int bt_paired_list_get(bt_paired_info_t *list, uint8_t max_count, uint8_t *out_count)
+{
+    return bt_paired_storage_load_list(list, max_count, out_count);
+}
+
+int bt_paired_name_get(const gap_bdaddr_t *addr, char *name, size_t name_len)
+{
+    return bt_paired_storage_find_name(addr, name, name_len);
+}
+
+int bt_paired_remove(const gap_bdaddr_t *addr)
+{
+    int ret;
+
+    ble_gap_delete_bond((gap_bdaddr_t *)addr);
+#if CONFIG_LISA_BLUETOOTH_CLASSIC
+    bt_gap_delete_bond((gap_bdaddr_t *)addr);
+#endif
+
+    ret = addr == NULL ? bt_paired_storage_clear() : bt_paired_storage_remove(addr);
+    return ret;
+}
+
+void bt_paired_record_update(const gap_bdaddr_t *addr, uint8_t transport)
+{
+    const lisa_bt_discovery_info_t *discovered;
+    bt_paired_info_t item = {0};
+
+    if (!addr) {
+        return;
+    }
+
+    item.addr = *addr;
+    item.transport = transport;
+
+    discovered = lisa_bluetooth_find_device_by_addr(addr);
+    if (discovered && discovered->name_len > 0) {
+        item.name_len = discovered->name_len;
+        if (item.name_len > sizeof(item.name)) {
+            item.name_len = sizeof(item.name);
+        }
+        memcpy(item.name, discovered->name, item.name_len);
+    }
+
+    (void)bt_paired_storage_upsert(&item);
 }
 
 static void lsip_eif_empty_complete(ble_eif_callback callback, void *dummy)
@@ -201,6 +274,8 @@ int lisa_bluetooth_connect_by_index(uint8_t index)
 
 int lisa_bluetooth_connect_by_addr(const gap_bdaddr_t *addr)
 {
+    uint8_t ret;
+
     if (!addr) {
         LISA_LOGE(TAG, "Invalid parameter: addr is NULL");
         return -2;
@@ -210,7 +285,8 @@ int lisa_bluetooth_connect_by_addr(const gap_bdaddr_t *addr)
               addr->addr[0], addr->addr[1], addr->addr[2],
               addr->addr[3], addr->addr[4], addr->addr[5]);
 
-    return app_bt_conn(*addr, 2, 0, 1);
+    ret = app_bt_conn(*addr, 2, 0, 1);
+    return ret ? 0 : -1;
 }
 
 int lisa_bluetooth_disconnect_by_addr(const gap_bdaddr_t *addr)

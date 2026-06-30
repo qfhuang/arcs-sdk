@@ -259,6 +259,8 @@ extern int8_t nv_reset_rf_config(void);
 extern int8_t nv_selfcali_erase_otp(void);
 extern int8_t nv_selfcali_get_otp_flag(uint32_t *flag);
 
-uint32_t nv_fixzone_get_wf_conf_base_addr(void);
+uint32_t nv_get_wf_mfg_conf_base_addr(void);
+/* To set wifi factory partition address for wifi rf parameter configuration */
+void nv_set_wf_mfg_conf_base_addr(uint32_t addr);
 
 #endif//_NV_CONFIG_H_

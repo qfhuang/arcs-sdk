@@ -1,4 +1,4 @@
-#include "arcs_ap.h"
+#include "chip.h"
 
 
 #include <stdio.h>
@@ -8,6 +8,11 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
+
+/* venusa 的 calendar/RTC IP 命名为 IP_CALENDAR_TOP，寄存器字段布局与 arcs 一致 */
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+#define IP_CALENDAR IP_CALENDAR_TOP
+#endif
 
 int printk(const char *format, ...);
 #if configUSE_IDLE_HOOK

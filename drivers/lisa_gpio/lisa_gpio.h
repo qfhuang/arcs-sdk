@@ -362,6 +362,8 @@ typedef enum {
  * @return <0 其他错误
  *
  * @note 同 pin 重复调用：相同 trigger 直接返回 0；不同 trigger 覆盖之前的缓存值
+ * @note 多个 pin 可配置不同触发电平；若具体平台不支持混合电平，将在 enable 时返回
+ *       LISA_DEVICE_ERR_NOT_SUPPORT
  * @note 进 sleep 前 pin 必须处于与目标 trigger 电平相反的电平，否则 PMU 进 sleep
  *       瞬间即满足触发条件，立即"唤醒"——表现为系统看似无法睡眠
  */

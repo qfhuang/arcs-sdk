@@ -148,8 +148,8 @@ _EXT_RAM int flash_read(FLASH_DEV *dev, off_t offset, void *data, size_t len)
 
 #ifdef CONFIG_DUAL_FLASH
         flash_dualflash_enable_both();
-#endif
-
+#endif        
+        
         if(RUN_WITHOUT_INT == dev->run_mod) {
             FLASH_DRIVER_UNPROTECT();
         }

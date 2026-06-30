@@ -6,6 +6,51 @@ config BOOT_AP_ENTRY
     hex "AP entry"
     default 0
 
+# 留在 Kconfig.public 让 super build (SDK app) 可见, app prj.conf 才
+# 能写 `CONFIG_BOOT_APP_CORE_AP=y` 通过 boot.cmake 转发给 boot 子项目。
+choice BOOT_APP_CORE
+    prompt "Application target core"
+    default BOOT_APP_CORE_CP
+    help
+      Select which core the application runs on.
+
+config BOOT_APP_CORE_AUTO
+    bool "Auto-detect from image header"
+    help
+      Read target core from the target_core field written by mkhdr -f.
+      When the flag is absent (legacy image), falls back to the
+      BOOT_APP_CORE_AUTO_FALLBACK choice below.
+
+config BOOT_APP_CORE_CP
+    bool "CP core (force)"
+    help
+      Always start the application on the CP core via software reset.
+      Ignores image header flags.
+
+config BOOT_APP_CORE_AP
+    bool "AP core (force, direct call)"
+    help
+      Always call the application entry point directly on the AP core.
+      Ignores image header flags.
+
+endchoice
+
+choice BOOT_APP_CORE_AUTO_FALLBACK
+    prompt "Auto-detect fallback core (legacy image)"
+    default BOOT_APP_CORE_AUTO_FALLBACK_CP
+    depends on BOOT_APP_CORE_AUTO
+    help
+      When auto-detect is enabled but the app image does not contain
+      a valid target core flag, fall back to this core selection.
+
+config BOOT_APP_CORE_AUTO_FALLBACK_CP
+    bool "CP core"
+
+config BOOT_APP_CORE_AUTO_FALLBACK_AP
+    bool "AP core"
+
+endchoice
+
 config BOOT_SECOND_STAGE
     bool "Enable boot second stage (boot_s)"
     default n
@@ -14,16 +59,18 @@ config BOOT_SECOND_STAGE
         ADB, display, and other advanced features.
         When disabled, boot_f jumps directly to the application.
 
-# Standalone boot 不 source 板级 Kconfig（避免引入 SoC 默认值冲掉 boot
-# link script 期望的内存布局），但仍然需要识别当前 BOARD 来选 SPI bus /
-# 选 boot_display.c 里的板级常量。cmake/boot_standalone.cmake 会根据
-# CMake BOARD 变量把对应的 CONFIG_BOARD_<X>=y 注进 _BOOT_STANDALONE
-# _REQUIRED_CONFIGS，这里给 prompt 让 fragment 赋值生效。
-config BOARD_ARCS_EVB
-    bool "Target board is arcs_evb (set by boot_standalone.cmake)"
+config BOOT_SHA256
+    bool "Bootloader hardware SHA-256 support"
+    default y
+    depends on BOOT_SECOND_STAGE && !SOC_VENUSA
+    select ARCS_HAL_CRYPTO
+    help
+      Enable the bootloader HSU SHA-256 implementation used by OTA verify
+      and recovery shell checksum commands. Venusa does not support this
+      implementation.
 
-config BOARD_ARCS_MINI
-    bool "Target board is arcs_mini (set by boot_standalone.cmake)"
+# BOARD_* shim 在 Kconfig.boot — 仅 standalone build 可见, 避免 super
+# build 与 boards/<name>/Kconfig 正本双定义。
 
 config BOOT_DISPLAY
     bool "Bootloader LCD recovery indicator"
@@ -96,7 +143,6 @@ config BOOT_ADB_SHELL
     default n
     depends on BOOT_ADB
     select SDK_MODULE_LETTER_SHELL
-    select ARCS_HAL_CRYPTO
     help
         Enable the bootloader ADB shell for explicit recovery sessions.
         Applications should request this with BOOT_* knobs rather than
@@ -193,8 +239,27 @@ config BOOT_DUAL_FLASH
     help
       Enable dual flash memory support in the bootloader.
 
+config BOOT_DUAL_FLASH_CS_PAD
+    int "Bootloader dual flash CS pin pad (0=PAD_A, 1=PAD_B)"
+    default 0
+    range 0 1
+    depends on BOOT_DUAL_FLASH
+
+config BOOT_DUAL_FLASH_CS_PIN
+    int "Bootloader dual flash CS pin number"
+    default 11
+    range 0 31
+    depends on BOOT_DUAL_FLASH
+
+config BOOT_DUAL_FLASH_CS_FUNC
+    int "Bootloader dual flash CS pin function select"
+    default 1
+    range 0 31
+    depends on BOOT_DUAL_FLASH
+
 config BOOT_FLASH_SIZE
     hex "Flash size"
+    default 0x40000 if SOC_VENUSA
     default 0x40000 if BOOT_ADB_SYNC
     default 0x28000 if BOOT_OTA_SOURCE_TF
     default 0x1C000 if BOOT_SECOND_STAGE && BOOT_OTA_PACKAGE
@@ -472,21 +537,25 @@ config BOOT_FEATURES_API
 
 config BOOT_EARLY_CLOCK_INIT
     bool "Early clock initialization in boot_f (Flash XIP stage)"
+    default n if SOC_VENUSA
     default y
     help
       在 boot_f 入口主动调用 BootClock_Init 把时钟拉到目标频率。
+      BOOT_SECOND_STAGE 会强制启用本选项，因为 boot_s runtime 运行在
+      PSRAM，跳转前必须完成时钟初始化。
       默认 y 以保证 app startup 跑在 240MHz 而非 ROMCODE 默认低频。
-      显式关闭后走 lazy bringup：boot_s 入口或 flash backend
-      ensure_flash_driver_ready() 在真用到时才初始化。
+      非二阶段场景可显式关闭，按需 lazy 初始化。
 
 config BOOT_EARLY_PSRAM_INIT
     bool "Early PSRAM initialization in boot_f (Flash XIP stage)"
+    default n if SOC_VENUSA
     default y
     help
       在 boot_f 入口主动调用 PSRAM_Initialize 完成 PSRAM 校准。
+      BOOT_SECOND_STAGE 会强制启用本选项，并在 boot_f 中完成
+      scatload_psram；boot_s 不再二次初始化或搬运 PSRAM runtime。
       默认 y 以保证 app 启动时 PSRAM 立即可用。显式关闭后走 lazy
-      bringup：跳 boot_s 前的 boot_ensure_psram_ready 或 flash
-      backend 的 ensure_flash_driver_ready() 在真用到时才初始化。
+      bringup，在真用到时才初始化。
 
 menuconfig BOOT_OTA_PACKAGE
     bool "OTA package support"
@@ -536,7 +605,7 @@ config BOOT_OTA_TARGET_SDRAW
 config BOOT_OTA_HASH_SRAM_BUF
     bool "Stage OTA verify buffer in SRAM (faster HSU SHA-256)"
     default y
-    depends on BOOT_OTA_PACKAGE && !BOOT_DISPLAY
+    depends on BOOT_OTA_PACKAGE && BOOT_SHA256 && !BOOT_DISPLAY
     help
       Allocate the 32 KB TXZ output buffer (where xz decompresses image
       bytes before tar parsing and hashing) from in-RAM heap so the HSU

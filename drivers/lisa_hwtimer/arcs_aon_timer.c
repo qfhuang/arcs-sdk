@@ -153,6 +153,12 @@ static int arcs_aon_timer_start(lisa_device_t *dev, uint8_t channel, uint32_t co
         control |= HAL_AON_TIMER_MODE_Repeat;
     }
 
+    /* 检查count是否满足24bit有效范围 */
+    if (count < 1 || count > 0xFFFFFF) {
+        LISA_LOGE(LOG_TAG, "Count for channel %d is out of range, cannot start timer", channel);
+        DEVICE_UNLOCK(data);
+        return LISA_DEVICE_ERR_RANGE;
+    }
     /* 根据 Kconfig 配置选择时钟源 */
 #ifdef CONFIG_LISA_HWTIMER_ARCS_AON_TIMER_CLK_XO32K
     control |= HAL_AON_TIMER_CLK_SEL_Xo32k;
@@ -160,13 +166,22 @@ static int arcs_aon_timer_start(lisa_device_t *dev, uint8_t channel, uint32_t co
     control |= HAL_AON_TIMER_CLK_SEL_Rc32k;
 #endif
 
-    AON_TIMER_Control(data->aon_timer_handler, control);
+    if (AON_TIMER_Control(data->aon_timer_handler, control) != CSK_DRIVER_OK) {
+        DEVICE_UNLOCK(data);
+        return LISA_DEVICE_ERR_IO;
+    }
 
     /* 设置计数周期 */
-    AON_TIMER_SetTimerPeriodByCount(data->aon_timer_handler, count);
+    if (AON_TIMER_SetTimerPeriodByCount(data->aon_timer_handler, count) != CSK_DRIVER_OK) {
+        DEVICE_UNLOCK(data);
+        return LISA_DEVICE_ERR_IO;
+    }
 
     /* 启动定时器 */
-    AON_TIMER_StartTimer(data->aon_timer_handler);
+    if (AON_TIMER_StartTimer(data->aon_timer_handler) != CSK_DRIVER_OK) {
+        DEVICE_UNLOCK(data);
+        return LISA_DEVICE_ERR_IO;
+    }
 
     data->is_running = true;
 

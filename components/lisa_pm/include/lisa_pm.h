@@ -22,6 +22,11 @@ extern "C" {
  *
  * 用于区分“系统始终保持活跃”和“允许系统在满足条件时自动进入轻睡眠”
  * 两类核心行为。
+ *
+ * @note 在 ARCS SoC 当前实现中，`LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP`
+ *       对应用暴露自动轻睡眠语义，但底层通过深度睡眠流程模拟；
+ *       睡眠期间除 AON 域外其它模块会掉电。AON 域包括 GPIOB、
+ *       SRAM 前 320K、PSRAM、RTC 和 WiFi。
  */
 typedef enum {
     /** 活跃策略：不允许自动进入轻睡眠 */
@@ -95,6 +100,48 @@ int32_t lisa_pm_lock_release(void);
  */
 bool lisa_pm_is_sleep_blocked(void);
 
+#if CONFIG_LISA_PM_REMOTE_LOCK_CLIENT
+/**
+ * @brief 远端 AP 电源锁状态快照
+ */
+typedef struct {
+    /** AP 当前是否由 remote lock 持有系统睡眠锁 */
+    uint32_t locked;
+} lisa_pm_remote_lock_state_t;
+
+/**
+ * @brief CP 侧请求 AP 持有系统睡眠锁
+ *
+ * 该接口通过平台 remote lock transport 访问 AP 侧 lisa_pm remote lock
+ * 服务。ARCS 当前实现使用 MRPC，AP 处于 pm_light_sleep/WFI_DEEP_SLEEP
+ * 时可通过 MRPC 唤醒路径先唤醒 AP 再投递请求。
+ *
+ * @retval 0 成功
+ * @retval <0 发送失败或 AP 侧处理失败
+ */
+int32_t lisa_pm_remote_lock_acquire(void);
+
+/**
+ * @brief CP 侧请求 AP 释放由 remote lock 持有的系统睡眠锁
+ *
+ * @retval 0 成功
+ * @retval <0 发送失败或 AP 侧处理失败
+ */
+int32_t lisa_pm_remote_lock_release(void);
+
+/**
+ * @brief CP 侧读取 AP remote lock 状态
+ *
+ * 主要用于示例和调试验证。
+ *
+ * @param state 输出状态快照
+ *
+ * @retval 0 成功
+ * @retval <0 发送失败、参数错误或 AP 侧处理失败
+ */
+int32_t lisa_pm_remote_lock_get_state(lisa_pm_remote_lock_state_t *state);
+#endif
+
 /**
  * @brief 归一化后的唤醒原因
  */
@@ -140,18 +187,19 @@ typedef struct lisa_pm_device {
 /**
  * @brief 应用级自动睡眠回调集合
  *
- * 该回调用于应用在自动轻睡眠真正发生前后执行少量板级操作，例如关闭
- * / 打开显示屏电源或外设使能脚。
+ * 该回调用于应用在自动轻睡眠真正发生前后执行板级或业务操作。
  *
- * @note 当前实现复用 system PM 受管设备 hook，回调处于 PM 关键路径；
- *       应保持短小、确定、不可阻塞，不应等待 mutex / event / 任务调度，
- *       不应调用文件系统、网络或大块动态内存分配等可能阻塞的 API。
+ * @note `before_sleep` 处于 PM enter 关键路径，应保持短小、确定、
+ *       不可阻塞，不应等待 mutex / event / 任务调度，不应调用文件系统、
+ *       网络或大块动态内存分配等可能阻塞的 API。
+ *       `after_wake` 会被延后到 lisa_pm 内部任务中执行，已经离开 PM
+ *       exit 关键路径，可调用普通任务上下文允许的业务 API。
  */
 typedef struct {
     /** 睡眠前回调，可为 NULL */
     void (*before_sleep)(void *user_data);
-    /** 唤醒后回调，可为 NULL */
-    void (*after_wake)(void *user_data);
+    /** 唤醒后回调，可为 NULL；在 lisa_pm 内部任务上下文执行 */
+    void (*after_wake)(void *user_data, lisa_pm_wakeup_cause_t cause);
     /** 透传给回调的用户上下文 */
     void *user_data;
 } lisa_pm_sleep_callback_t;

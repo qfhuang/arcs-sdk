@@ -4,9 +4,6 @@
 
 #include "boot_config.h"
 
-#define BOOT_DEFAULT_APP_HEADER_OFFSET       0x140U
-#define BOOT_DEFAULT_APP_LOAD_ADDR_OFFSET    8U
-
 bool boot_default_app_image_is_valid(const uint8_t *image_base, uint32_t expected_base)
 {
     const uint8_t *header;
@@ -16,12 +13,12 @@ bool boot_default_app_image_is_valid(const uint8_t *image_base, uint32_t expecte
         return false;
     }
 
-    header = image_base + BOOT_DEFAULT_APP_HEADER_OFFSET;
+    header = image_base + BOOT_IMAGE_HEADER_OFFSET;
     if (header[0] != 'H' || header[1] != 'r') {
         return false;
     }
 
-    memcpy(&load_addr, header + BOOT_DEFAULT_APP_LOAD_ADDR_OFFSET, sizeof(load_addr));
+    memcpy(&load_addr, header + BOOT_IMAGE_LOAD_ADDR_OFFSET, sizeof(load_addr));
     return load_addr == expected_base;
 }
 

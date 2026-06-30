@@ -126,6 +126,9 @@ enum bt_os_msg_id
 
     BT_OS_BT_DISCONNECT_EVT                                 = OS_MSG_ID(BT, 0x76),
 
+    BT_OS_IPC_HCI_H2C_SEND_EVT                              = OS_MSG_ID(BT, 0x77),
+
+    BT_OS_IPC_HCI_C2H_SEND_EVT                              = OS_MSG_ID(BT, 0x78),
 
     /// A2DP
     BT_OS_A2DP_SEND_MEDIA_EVT                               = OS_MSG_ID(BT, 0x80),

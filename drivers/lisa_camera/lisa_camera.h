@@ -22,7 +22,7 @@ extern "C" {
 /* ========================================================================
  * Camera 类型定义
  * ======================================================================== */
- 
+
 /**
  * @brief Camera 像素格式
  */
@@ -127,8 +127,12 @@ typedef struct {
 typedef struct {
     uint8_t mclk_pad;
     uint8_t mclk_pin;
-    lisa_device_t *pwdn_gpio_dev;    /* PWDN GPIO 设备指针 */
+    lisa_device_t *pwdn_gpio_dev;    /* PWDN GPIO 设备指针, 为 NULL 时跳过硬件复位 */
     uint8_t pwdn_pin;                /* PWDN 引脚号 */
+    lisa_device_t *reset_gpio_dev;   /* RESET GPIO 设备指针，为 NULL 时跳过硬件复位 */
+    uint8_t reset_pin;               /* RESET 引脚号 */
+    uint8_t reset_active_level;      /* RESET 有效电平 (0: 低有效, 1: 高有效) */
+    uint32_t reset_delay_us;         /* RESET 有效/释放后的延时 (微秒) */
     uint32_t pwdn_delay_us;          /* PWDN 延时 (微秒) */
     uint32_t xclk_delay_us;          /* 时钟输出后延时 (微秒) */
     lisa_device_t *i2c_dev;          /* I2C 设备 */

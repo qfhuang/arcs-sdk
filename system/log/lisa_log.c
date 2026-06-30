@@ -32,7 +32,11 @@ static SemaphoreHandle_t lisa_log_backend_list_mutex = NULL;
 
 static volatile bool g_panic_mode = false;
 
-#define LISA_LOG_CAN_LOCK()   (!(xPortIsInsideInterrupt() || xPortIsInsideCritical()))
+/* Skip mutex use while logger is uninitialized or scheduler is not running, such as shutdown paths. */
+#define LISA_LOG_CAN_LOCK()                                                                                           \
+    (lisa_log_backend_list_mutex != NULL &&                                                                            \
+     !(xPortIsInsideInterrupt() || xPortIsInsideCritical()) &&                                                         \
+     xTaskGetSchedulerState() == taskSCHEDULER_RUNNING)
 #define LISA_LOG_PANIC_MODE() (g_panic_mode)
 
 static void lisa_log_output(const uint8_t *log, uint32_t len)
@@ -88,8 +92,15 @@ int lisa_log_init(void)
     lisa_log_backend_list_mutex = xSemaphoreCreateRecursiveMutex();
     assert(lisa_log_backend_list_mutex != NULL);
 
+#if CONFIG_LOG_BACKEND_CONSOLE
     extern int lisa_log_backend_sys_init(void);
     lisa_log_backend_sys_init();
+#endif
+
+#if CONFIG_LOG_BACKEND_IPC_WRITER
+    extern int lisa_log_backend_ipc_init(void);
+    lisa_log_backend_ipc_init();
+#endif
 
 #if CONFIG_SDK_MODULE_EASYLOGGER
     extern const struct lisa_log_frontend lisa_log_frontend_easylog;

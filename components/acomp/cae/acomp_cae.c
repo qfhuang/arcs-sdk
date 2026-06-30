@@ -129,6 +129,7 @@ int acomp_cae_init(void)
 {
     int ret = 0;
     int callback_added = 0;
+    int remote_created = 0;
     LISA_LOGI(TAG, "acomp cae init enter");
 
     if (cae_handle != NULL) {
@@ -166,6 +167,7 @@ int acomp_cae_init(void)
         LISA_LOGE(TAG, "acomp cae init failed!");
         goto fail;
     }
+    remote_created = 1;
 
     cae_handle->stream = acomp_stream_create(cae_handle->dev_index);
     if (cae_handle->stream == NULL) {
@@ -179,6 +181,11 @@ int acomp_cae_init(void)
 
 fail:
     if (cae_handle != NULL) {
+        if (remote_created) {
+            (void)acomp_ipc_build_frame_send_sync(cae_handle->dev_index,
+                                                  ACOMP_CONTEXT_IPC_GLB_FREE | IPC_HEADER_REQ_REPALY,
+                                                  0, 0, NULL, 0);
+        }
         if (callback_added) {
             acomp_ipc_remove_callback(cae_handle->dev_index, (ipc_event_cb_t)cae_event_callback);
         }
@@ -206,6 +213,13 @@ int acomp_cae_deinit(void)
         if (cae_handle->stream != NULL && cae_handle->stream->ch[chn] != NULL) {
             (void)acomp_cae_stream_ch_disable(chn);
         }
+    }
+
+    ret = acomp_ipc_build_frame_send_sync(cae_handle->dev_index,
+                                          ACOMP_CONTEXT_IPC_GLB_FREE | IPC_HEADER_REQ_REPALY,
+                                          0, 0, NULL, 0);
+    if (ret != ACOMP_ERR_OK) {
+        LISA_LOGW(TAG, "acomp cae remote free failed:%d", ret);
     }
 
     acomp_ipc_remove_callback(cae_handle->dev_index, (ipc_event_cb_t)cae_event_callback);

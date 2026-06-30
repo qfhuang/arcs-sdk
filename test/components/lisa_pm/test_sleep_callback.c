@@ -16,7 +16,8 @@
 /* Internal entry points are intentionally not public API; tests use forward
  * declarations to verify the PM hook wiring without exposing extra headers. */
 void lisa_pm_dispatch_app_before_sleep(void);
-void lisa_pm_dispatch_app_after_wake(void);
+void lisa_pm_dispatch_app_after_wake(lisa_pm_wakeup_cause_t cause);
+void lisa_pm_dispatch_app_after_wake_in_task(lisa_pm_wakeup_cause_t cause);
 int32_t lisa_pm_framework_device_on_enter(uint32_t sleep_time_us, void *arg);
 int32_t lisa_pm_framework_device_on_wake(uint32_t sleep_time_us, void *arg);
 int32_t lisa_pm_device_register(lisa_pm_device_t *dev);
@@ -81,8 +82,9 @@ static void sleep_before_cb(void *user_data)
     sleep_callback_record_event(TEST_SLEEP_EVENT_BEFORE);
 }
 
-static void sleep_after_cb(void *user_data)
+static void sleep_after_cb(void *user_data, lisa_pm_wakeup_cause_t cause)
 {
+    (void)cause;
     g_after_count++;
     g_after_user_data = user_data;
     sleep_callback_record_event(TEST_SLEEP_EVENT_AFTER);
@@ -95,8 +97,9 @@ static void sleep_alt_before_cb(void *user_data)
     sleep_callback_record_event(TEST_SLEEP_EVENT_BEFORE);
 }
 
-static void sleep_alt_after_cb(void *user_data)
+static void sleep_alt_after_cb(void *user_data, lisa_pm_wakeup_cause_t cause)
 {
+    (void)cause;
     g_alt_after_count++;
     g_alt_after_user_data = user_data;
     sleep_callback_record_event(TEST_SLEEP_EVENT_AFTER);
@@ -161,7 +164,7 @@ static void test_sleep_callback_single_instance_and_unregister(void)
     TEST_ASSERT_EQUAL_INT32(-2, lisa_pm_sleep_callback_register(&second));
 
     lisa_pm_dispatch_app_before_sleep();
-    lisa_pm_dispatch_app_after_wake();
+    lisa_pm_dispatch_app_after_wake_in_task(LISA_PM_WAKEUP_UNKNOWN);
 
     TEST_ASSERT_EQUAL_UINT32(1U, g_before_count);
     TEST_ASSERT_EQUAL_UINT32(1U, g_after_count);
@@ -193,7 +196,7 @@ static void test_sleep_callback_register_copies_descriptor(void)
     callback.user_data = &marker_b;
 
     lisa_pm_dispatch_app_before_sleep();
-    lisa_pm_dispatch_app_after_wake();
+    lisa_pm_dispatch_app_after_wake_in_task(LISA_PM_WAKEUP_UNKNOWN);
 
     TEST_ASSERT_EQUAL_UINT32(1U, g_before_count);
     TEST_ASSERT_EQUAL_UINT32(0U, g_after_count);
@@ -222,7 +225,7 @@ static void test_sleep_callback_accepts_one_sided_callbacks(void)
 
     TEST_ASSERT_EQUAL_INT32(0, lisa_pm_sleep_callback_register(&before_only));
     lisa_pm_dispatch_app_before_sleep();
-    lisa_pm_dispatch_app_after_wake();
+    lisa_pm_dispatch_app_after_wake_in_task(LISA_PM_WAKEUP_UNKNOWN);
     TEST_ASSERT_EQUAL_UINT32(1U, g_before_count);
     TEST_ASSERT_EQUAL_UINT32(0U, g_after_count);
     TEST_ASSERT_EQUAL_PTR(&marker_before, g_before_user_data);
@@ -232,7 +235,7 @@ static void test_sleep_callback_accepts_one_sided_callbacks(void)
 
     TEST_ASSERT_EQUAL_INT32(0, lisa_pm_sleep_callback_register(&after_only));
     lisa_pm_dispatch_app_before_sleep();
-    lisa_pm_dispatch_app_after_wake();
+    lisa_pm_dispatch_app_after_wake_in_task(LISA_PM_WAKEUP_UNKNOWN);
     TEST_ASSERT_EQUAL_UINT32(0U, g_before_count);
     TEST_ASSERT_EQUAL_UINT32(1U, g_after_count);
     TEST_ASSERT_EQUAL_PTR(&marker_after, g_after_user_data);
@@ -263,6 +266,7 @@ static void test_sleep_callback_framework_hook_order(void)
     if (register_ret == 0 && device_register_ret == 0) {
         enter_ret = lisa_pm_framework_device_on_enter(0, NULL);
         wake_ret = lisa_pm_framework_device_on_wake(0, NULL);
+        lisa_pm_dispatch_app_after_wake_in_task(LISA_PM_WAKEUP_UNKNOWN);
     }
 
     (void)lisa_pm_device_unregister(&g_sleep_test_device);

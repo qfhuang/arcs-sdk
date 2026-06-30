@@ -33,14 +33,20 @@
 #define PWM_PIN_FUNC        12
 #define PWM_OUTPUT_PIN_NAME "PA20"
 #define PWM_PINMUX_OVERRIDDEN 1
+#elif defined(CONFIG_BOARD_VENUSA_RD_EVB)
+#define PWM_PAD             CSK_IOMUX_PAD_A
+#define PWM_PIN             14
+#define PWM_PIN_FUNC        CSK_IOMUX_FUNC_ALTER11
+#define PWM_OUTPUT_PIN_NAME "PA14"
+#define PWM_PINMUX_OVERRIDDEN 1
 #else
 #define PWM_OUTPUT_PIN_NAME "board default PWM0 channel 0 pin"
 #define PWM_PINMUX_OVERRIDDEN 0
 #endif
 
 /*
- * 为满足示例观测场景，重定向 pwm0 channel 0 到 PA20。
- * 可使用示波器或逻辑分析仪观察 PA20 上的输出模式变化。
+ * 为满足示例观测场景，重定向 pwm0 channel 0 到板级可观测引脚。
+ * 可使用示波器或逻辑分析仪观察输出模式变化。
  */
 #if defined(PWM_PIN)
 void lisa_pwm_pinmux(void)
@@ -66,6 +72,7 @@ static const pwm_mode_case_t pwm_cases[] = {
         .mode = LISA_PWM_MODE_EDGE_ALIGNED,
         .polarity = LISA_PWM_POLARITY_INVERTED,
     },
+#if !defined(CONFIG_SOC_VENUSA)
     {
         .name = "center aligned normal",
         .mode = LISA_PWM_MODE_CENTER_ALIGNED,
@@ -76,6 +83,7 @@ static const pwm_mode_case_t pwm_cases[] = {
         .mode = LISA_PWM_MODE_CENTER_ALIGNED,
         .polarity = LISA_PWM_POLARITY_INVERTED,
     },
+#endif
 };
 
 static int apply_pwm_case(lisa_device_t *pwm_dev, const pwm_mode_case_t *test_case)
@@ -128,6 +136,9 @@ int main(int argc, char **argv)
         LISA_LOGI(LOG_TAG, "Observe PWM output on %s", PWM_OUTPUT_PIN_NAME);
     }
     LISA_LOGI(LOG_TAG, "PWM alignment modes example running");
+#if defined(CONFIG_SOC_VENUSA)
+    LISA_LOGW(LOG_TAG, "Venusa GPT PWM HAL has no center-aligned selector; run edge-aligned polarity cases only");
+#endif
 
     while (1) {
         for (uint32_t i = 0; i < sizeof(pwm_cases) / sizeof(pwm_cases[0]); i++) {

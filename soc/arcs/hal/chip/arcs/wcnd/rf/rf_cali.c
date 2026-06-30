@@ -909,7 +909,7 @@ __STATIC int8_t rf_cali_txdpd_one(uint8_t tbl_idx, int8_t pwr_idx, uint8_t iter_
             CLOGI("[RF][TXDC] @dc_q=%d\n", cur_comp_dc.im);
             memcpy(&pre_comp_dc, &cur_comp_dc, sizeof(complexint16));
         }
-#if !defined(MFG_RF_TEST)
+        #if !defined(MFG_RF_TEST)
         if (pwr_idx_iq == pwr_idx) {
         #if DPD_LUNA
             TxIqEstLuna(iFbSignalVecLunaRe, iFbSignalVecLunaIm, iIntDelay, &c21, &c22);
@@ -918,15 +918,15 @@ __STATIC int8_t rf_cali_txdpd_one(uint8_t tbl_idx, int8_t pwr_idx, uint8_t iter_
         #endif
             c21 = (int16_t)(((int32_t)c21 * (int32_t)uDcLamda[0]) >> 11) + (leg_c21>>1);
             c22 = (int16_t)(((int32_t)c22 * (int32_t)leg_c22) >> 11);
-        #if defined(CALI_CHECK_RESULT)
+#if defined(CALI_CHECK_RESULT)
             if (t == iter_times - 1) {
                 rf_cali_check_iq_result(&c21, &c22, TX_IQ_C21_THD, TX_IQ_C22_THD);
             }
-        #endif
+#endif
             cali->txiq_tx_result(c21, c22, RF_TXIQ_PWR_RANGE_ALL);
-        #if defined(RF_SELF_CALI_WRITE_TO_NV) || defined(RF_SELF_CALI_FROM_NV)
+#if defined(RF_SELF_CALI_WRITE_TO_NV) || defined(RF_SELF_CALI_FROM_NV)
             nv_update_selfcali_wf_tx_params(NULL, NULL, &c21, &c22);
-        #endif
+#endif
             leg_c21 = c21;
             leg_c22 = c22;
             CLOGI("[RF][TXIQ] @c21=%d\n", c21);
@@ -1314,6 +1314,7 @@ __STATIC int32_t rf_cali_bootup_proc_wf(void)
     {
         rf_cali_rxiq_wf();
     }
+
     rf_cali.ops->env_deinit();
 
     return 0;
@@ -1472,11 +1473,11 @@ __STATIC int32_t rf_cali_runtime_proc(uint32_t log_level)
 
     rf_cali.ops->env_init();
     if (!params->txdpd_disable) {
-#if !defined(MFG_RF_TEST)
+        #if !defined(MFG_RF_TEST)
         rf_cali_txiq_fb(11);
         rf_cali.ops->env_deinit();
         rf_cali.ops->env_init();
-#endif
+        #endif
         rf_cali_txdpd();
     }
     rf_cali.ops->env_deinit();

@@ -13,8 +13,8 @@
 
 #define TAG "APP_PLAYER_CORE"
 
-/* 信号量超时时间（毫秒），默认等待 5s */
-#define SEMAPHORE_WAIT_TIMEOUT_MS (5000)
+/* 信号量超时时间（毫秒），默认等待 10s */
+#define SEMAPHORE_WAIT_TIMEOUT_MS (10000)
 
 /**
  * @brief lisa_player 回调处理函数（Core 层）

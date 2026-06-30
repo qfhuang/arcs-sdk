@@ -12,6 +12,15 @@
 #include "../../lisa_pm_internal.h"
 #include "../../lisa_pm_porting.h"
 
+#if CONFIG_LISA_PM_REMOTE_LOCK_SERVER
+int32_t lisa_pm_porting_arcs_remote_lock_server_init(void);
+#endif
+#if CONFIG_LISA_PM_REMOTE_LOCK_CLIENT
+int32_t lisa_pm_porting_arcs_remote_lock_acquire(void);
+int32_t lisa_pm_porting_arcs_remote_lock_release(void);
+int32_t lisa_pm_porting_arcs_remote_lock_get_state(lisa_pm_remote_lock_state_t *state);
+#endif
+
 #if defined(CONFIG_LISA_PM_SNAPSHOT_DEFAULT_ILM_DLM) && (CONFIG_MEM_ILM_SIZE > 0)
 
 extern char _itcm_code_start[];
@@ -97,6 +106,8 @@ static int32_t lisa_pm_porting_arcs_apply_policy(lisa_pm_system_policy_t policy)
 
 static int32_t lisa_pm_porting_arcs_init(void)
 {
+    int32_t ret;
+
     /* vrtc 启动 AON timer 并初始化 vrtc_reg；pm_impl 在 light_sleep 进出时
      * 调用 vrtc_get_time_us() / vrtc_is_allow_sleep()，没有 vrtc_init 会
      * NULL 解引用崩溃。lisa_pm_init 是 idempotent 入口，因此这里只在第一
@@ -111,13 +122,20 @@ static int32_t lisa_pm_porting_arcs_init(void)
         s_vrtc_initialized = true;
     }
 
-    int32_t ret = pm_init();
+    ret = pm_init();
     if (ret != 0) {
         return ret;
     }
 
 #if defined(CONFIG_LISA_PM_SNAPSHOT_DEFAULT_ILM_DLM) && (CONFIG_MEM_ILM_SIZE > 0)
     lisa_pm_porting_arcs_register_default_snapshots();
+#endif
+
+#if CONFIG_LISA_PM_REMOTE_LOCK_SERVER
+    ret = lisa_pm_porting_arcs_remote_lock_server_init();
+    if (ret != 0) {
+        return ret;
+    }
 #endif
 
     return ret;
@@ -150,8 +168,8 @@ static int32_t lisa_pm_porting_arcs_register_managed_device(void)
     pm_handler_ops_t ops = {
         .check_idle = lisa_pm_framework_device_check_idle,
         .on_enter = lisa_pm_framework_device_on_enter,
-        .on_exit = NULL,
-        .on_wake = lisa_pm_framework_device_on_wake,
+        .on_exit = lisa_pm_framework_device_on_wake,
+        .on_wake = NULL,
     };
 
     return pm_device_register(PM_DEV_ID_UART, &ops);
@@ -178,4 +196,9 @@ const lisa_pm_porting_ops_t g_lisa_pm_porting_ops = {
     .unregister_managed_device = lisa_pm_porting_arcs_unregister_managed_device,
     .get_wakeup_cause = lisa_pm_porting_arcs_get_wakeup_cause,
     .map_wakeup_cause = lisa_pm_porting_arcs_map_wakeup_cause,
+#if CONFIG_LISA_PM_REMOTE_LOCK_CLIENT
+    .remote_lock_acquire = lisa_pm_porting_arcs_remote_lock_acquire,
+    .remote_lock_release = lisa_pm_porting_arcs_remote_lock_release,
+    .remote_lock_get_state = lisa_pm_porting_arcs_remote_lock_get_state,
+#endif
 };

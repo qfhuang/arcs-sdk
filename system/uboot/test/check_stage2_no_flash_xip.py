@@ -21,7 +21,11 @@ REQUIRED_STAGE2_RAM_SYMBOLS = (
     "elog_output",
 )
 REQUIRED_STAGE2_SRAM_SYMBOLS = ("SystemInit",)
-REQUIRED_STAGE2_EARLY_EXEC_SYMBOLS = ("rand",)
+REQUIRED_STAGE2_EARLY_EXEC_SYMBOLS = (
+    "rand",
+    "PSRAMUnified_Initialize",
+    "__psram_unified_dll_lock",
+)
 REQUIRED_STAGE2_SRAM_STATE_SYMBOLS = (
     "HARTID",
     "SystemCoreClock",
@@ -29,6 +33,11 @@ REQUIRED_STAGE2_SRAM_STATE_SYMBOLS = (
     "SystemExceptionHandlers",
     "_impure_ptr",
     "_impure_data",
+)
+PSRAM_UNIFIED_MARKER_SYMBOL = "PSRAMUnified_Initialize"
+REQUIRED_PSRAM_UNIFIED_SRAM_STATE_SYMBOLS = (
+    "__psram_die_type",
+    "__psram_die_density",
 )
 EARLY_STAGE2_SYMBOLS = (
     "boot_f",
@@ -262,8 +271,12 @@ def check_required_sram_symbols(symbols: Dict[str, Symbol]) -> List[str]:
 
 def check_required_sram_state_symbols(symbols: Dict[str, Symbol]) -> List[str]:
     failures = []  # type: List[str]
+    required_symbols = list(REQUIRED_STAGE2_SRAM_STATE_SYMBOLS)
 
-    for name in REQUIRED_STAGE2_SRAM_STATE_SYMBOLS:
+    if PSRAM_UNIFIED_MARKER_SYMBOL in symbols:
+        required_symbols.extend(REQUIRED_PSRAM_UNIFIED_SRAM_STATE_SYMBOLS)
+
+    for name in required_symbols:
         symbol = symbols.get(name)
         if symbol is None:
             failures.append(f"缺少关键二阶段早期状态符号: {name}")

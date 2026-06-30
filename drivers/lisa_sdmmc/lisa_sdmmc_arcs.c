@@ -41,7 +41,7 @@
 #define SD_PORT SD_0
 
 #ifndef CONFIG_LISA_SDMMC_ACCESS_BUFFER_ALIGN_SIZE
-#define CONFIG_LISA_SDMMC_ACCESS_BUFFER_ALIGN_SIZE 64
+#define CONFIG_LISA_SDMMC_ACCESS_BUFFER_ALIGN_SIZE 32
 #endif
 
 #ifndef CONFIG_LISA_SDMMC_ACCESS_WRAP_BUFFER_SIZE
@@ -219,10 +219,6 @@ static int arcs_sdmmc_read(lisa_device_t *dev, uint8_t *buff, uint32_t sector, u
             DEVICE_UNLOCK(priv);
             return LISA_DEVICE_ERR_IO;
         }
-        /* DMA 读取后 invalidate cache，确保 CPU 读取到最新数据 */
-#if CONFIG_DCACHE_ENABLE
-        dcache_invalidate_range((uint32_t)buff, (uint32_t)buff + count * DISK_SECTOR_SIZE);
-#endif
     }
 
     priv->xfer_in_flight = false;
@@ -277,11 +273,6 @@ static int arcs_sdmmc_write(lisa_device_t *dev, const uint8_t *buff, uint32_t se
             remaining -= sectors_to_write;
         }
     } else {
-        /* 对齐缓冲区，直接写入 */
-        /* DMA 写入前 flush cache，确保内存数据是最新的 */
-#if CONFIG_DCACHE_ENABLE
-        dcache_flush_range((uint32_t)buff, (uint32_t)buff + count * DISK_SECTOR_SIZE);
-#endif
         ret = gm_sdc_api_sdcard_sector_write(SD_PORT, sector, count, (void *)buff);
         if (ret != 0) {
             LISA_LOGE(LOG_TAG, "Disk write failed at sector %u, count %u: %d", sector, count, ret);

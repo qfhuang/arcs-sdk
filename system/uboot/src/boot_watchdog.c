@@ -1,8 +1,31 @@
 #include "stdint.h"
+
+#if defined(CONFIG_BOOT_WDT) && (CONFIG_BOOT_WDT == 1)
+
 #include "chip.h"
 #include "Driver_WDT.h"
 #include "PowerManager.h"
 #include "stdio.h"
+
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+#include "boot_venusa_aon_wdt.h"
+
+int boot_watchdog_init(void)
+{
+    return boot_venusa_aon_wdt_start(BOOT_VENUSA_AON_WDT_DEFAULT_LOAD);
+}
+
+__attribute__((section(".boot_f.ramcode"))) int boot_watchdog_feed(void)
+{
+    return boot_venusa_aon_wdt_feed();
+}
+
+int uboot_wdt_feed(void)
+{
+    return boot_watchdog_feed();
+}
+
+#else
 
 /* WDT ISR 只关 IRQ + 兜底软复位。复位原因由硬件 SYSRST_STATUS latch，
  * boot_reset_cause_apply 之后再读出来写 boot_info，所以这里不在 IRQ
@@ -52,3 +75,24 @@ int uboot_wdt_feed(void)
 {
     return boot_watchdog_feed();
 }
+
+#endif /* CONFIG_SOC_VENUSA */
+
+#else /* CONFIG_BOOT_WDT 未启用：提供空桩，满足众多 boot_watchdog_feed 调用点 */
+
+int boot_watchdog_init(void)
+{
+    return 0;
+}
+
+__attribute__((section(".boot_f.ramcode"))) int boot_watchdog_feed(void)
+{
+    return 0;
+}
+
+int uboot_wdt_feed(void)
+{
+    return 0;
+}
+
+#endif /* CONFIG_BOOT_WDT */

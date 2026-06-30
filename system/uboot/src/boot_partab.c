@@ -5,6 +5,7 @@
  */
 
 #include "boot_partab.h"
+#include "boot_config.h"
 #include "boot_nvs.h"
 #include "boot_crc32.h"
 #include "boot_remap.h"
@@ -126,8 +127,7 @@ bool boot_app_verify(partition_t *part)
         return false;
     }
     
-    /* 检查APP header (位于base+0x140) */
-    uint8_t *app_hd = (uint8_t *)(part->base + 0x140);
+    uint8_t *app_hd = (uint8_t *)(part->base + BOOT_IMAGE_HEADER_OFFSET);
     
     /* 检查magic "Hr" 和地址匹配 */
     if ((app_hd[0] == 'H') && (app_hd[1] == 'r') && 
@@ -213,6 +213,12 @@ boot_scheme_t boot_config_get_scheme(boot_config_t *cfg)
  */
 int boot_remap_all_partitions(boot_config_t *cfg, boot_slot_t slot)
 {
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+    /* venusa 无 Flash Region B 重映射硬件，APP 直接从物理地址运行，无需映射 */
+    (void)cfg;
+    (void)slot;
+    return 0;
+#else
     char slot_suffix = (slot == BOOT_SLOT_A) ? 'A' : 'B';
     char app_name[16];
     
@@ -252,4 +258,5 @@ int boot_remap_all_partitions(boot_config_t *cfg, boot_slot_t slot)
            slot_suffix, app_part->base, REMAP_REGION_B_BASE);
     
     return 0;
+#endif
 }

@@ -1,7 +1,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <stdio.h>
-#include "arcs_ap.h"
+#include "chip.h"
 #include "system_RISCVN300.h"
 #include "nmsis_core.h"
 #include "log_print.h"

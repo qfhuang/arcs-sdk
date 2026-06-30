@@ -20,7 +20,6 @@
 #define PM_GPIO_RETENTION_MAX        4
 #define PM_RAM_REGIN_RETENTION_MAX   4
 #define PM_SNAPSHOT_MAX_REGION       4
-#define PM_UART_IDLE_TIME            1000000
 
 typedef enum {
     PM_MODE_ACTIVE = 0,
@@ -105,8 +104,8 @@ typedef struct {
 typedef struct {
     uint32_t wakeup_src_mask;
     uint32_t time_us;
-    uint64_t gpio_mask;
-    pm_gpio_wakeup_mode_t gpio_mode;
+    uint32_t gpio_mask;
+    uint32_t gpio_level;
     uint32_t retention_bits;
 } pm_sleep_config_t;
 
@@ -177,9 +176,9 @@ int32_t pm_hook_register(pm_hook_id_t hook_id, pm_handler_func_t enter, pm_handl
 
 int32_t pm_hook_unregister(pm_hook_id_t hook_id);
 
-int32_t pm_enable_gpio_wakeup(uint64_t mask, pm_gpio_wakeup_mode_t mode);
+int32_t pm_enable_gpio_wakeup(uint32_t mask, uint32_t level);
 
-int32_t pm_disable_gpio_wakeup(uint64_t mask);
+int32_t pm_disable_gpio_wakeup(uint32_t mask);
 
 int32_t pm_register_gpio_retention(uint32_t pad, uint32_t gpio);
 

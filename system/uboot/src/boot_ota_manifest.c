@@ -200,6 +200,7 @@ static int boot_ota_manifest_add_file(ota_param_t *param, const cJSON *image_ite
         }
         file->has_md5 = true;
     }
+#ifdef CONFIG_BOOT_SHA256
     if (sha256_item != NULL) {
         if (boot_ota_manifest_parse_hex_digest(sha256_item, file->expected_sha256,
                                                OTA_SHA256_DIGEST_LEN) != 0) {
@@ -208,6 +209,12 @@ static int boot_ota_manifest_add_file(ota_param_t *param, const cJSON *image_ite
         }
         file->has_sha256 = true;
     }
+#else
+    if (sha256_item != NULL && md5_item == NULL) {
+        printk("ota: sha256 unsupported for %s\n", file_item->valuestring);
+        return -1;
+    }
+#endif
     if (!file->has_md5 && !file->has_sha256) {
         printk("ota: missing both md5 and sha256 for %s\n", file_item->valuestring);
         return -1;

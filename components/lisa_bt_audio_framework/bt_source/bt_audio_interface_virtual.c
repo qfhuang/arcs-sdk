@@ -25,6 +25,7 @@
 
 #include "bt_audio_interface_virtual.h"
 #include "bt_audio_adapter.h"
+#include "bt_stack_cfg.h"
 #include "bt_audio_session.h"
 #include "bt_audio_stream_lifecycle.h"
 #include "lisa_log.h"
@@ -63,6 +64,7 @@
 #define MSBC_FRAME_SIZE          57   /* 纯mSBC帧大小 */
 #define MSBC_HFP_SYNC_WORD       0x01 /* Sync header第一字节 */
 #define MSBC_HFP_PADDING         0x00 /* Padding字节 */
+#define CVSD_SILENCE_BYTE        (0x55 * (1 - BT_USE_ASIC_CVSD))
 
 /* 虚拟接口状态 */
 typedef enum {
@@ -778,6 +780,12 @@ static void vintf_on_bt_rcv_data(const uint8_t *data, size_t size)
             send_data = buffer;
             send_size = read_size;
         }
+        send_frame = true;
+    } else if (err == BT_AUDIO_OK && read_size == 0 &&
+               uplink.playback_is_passthrough) {
+        memset(buffer, CVSD_SILENCE_BYTE, size);
+        send_data = buffer;
+        send_size = size;
         send_frame = true;
     } else {
         LISA_LOGW(TAG, "HFP read failed: err=%d, read_size=%zu", err, read_size);

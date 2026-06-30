@@ -311,8 +311,9 @@ static int arcs_spi_transfer(lisa_device_t *dev, const lisa_spi_transfer_t *xfer
     priv->rx_size = xfer->len;
 
     ret = LISA_DEVICE_OK;
-    TRANSFER_UNLOCK(priv);
+
 exit:
+    TRANSFER_UNLOCK(priv);
     return ret;
 }
 

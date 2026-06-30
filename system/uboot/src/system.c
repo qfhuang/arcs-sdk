@@ -24,7 +24,7 @@
  ******************************************************************************/
 #include <stdint.h>
 #include <stdio.h>
-#include "arcs_ap.h"
+#include "chip.h"
 #include "cache.h"
 #include "log_print.h"
 #include "ClockManager.h"
@@ -116,7 +116,16 @@ void SystemCoreClockUpdate(void) /* Get Core Clock Frequency */
      * Note: This function can be used to retrieve the system core clock frequeny
      *    after user changed register settings.
      */
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+    /* venusa 无 CRM_IpSrcCoreClk 枚举；与 venusa BSP SystemCoreClockUpdate 一致，
+     * 直接采用固定 SYSTEM_CLOCK（实际核心频率由 CRM 初始化设定） */
+#ifndef SYSTEM_CLOCK
+#define SYSTEM_CLOCK (24000000UL)
+#endif
+    SystemCoreClock = SYSTEM_CLOCK;
+#else
     SystemCoreClock = CRM_GetSrcFreq(CRM_IpSrcCoreClk); // SYSTEM_CLOCK;
+#endif
 }
 
 /**
@@ -177,7 +186,12 @@ static void system_default_exception_handler(unsigned long mcause, unsigned long
     printf("HARTID : %u\r\n", (__RV_CSR_READ(CSR_MHARTID) & 0xFF));
     printf("SP     : %x\r\n", sp);
     printf("\n");
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+    (void)mstratch;
+    Exception_DumpFrame(sp, PRV_M);
+#else
     Exception_DumpFrame(sp, PRV_M, mstatus, mstratch);
+#endif
 
 #if defined(SIMULATION_MODE)
     // directly exit if in SIMULATION
@@ -248,8 +262,15 @@ __attribute__((weak)) void exception_app_handle(void)
 {
 }
 
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+void Exception_DumpFrame(unsigned long sp, uint8_t mode)
+{
+    unsigned long mstatus = __RV_CSR_READ(CSR_MSTATUS);
+    unsigned long mstratch = __RV_CSR_READ(CSR_MSCRATCH);
+#else
 void Exception_DumpFrame(unsigned long sp, uint8_t mode, unsigned long mstatus, unsigned long mstratch)
 {
+#endif
     struct exec_frame *exc_frame = (struct exec_frame *)sp;
     printf("**************general purpose registers**************\n");
     dump_reg((uint32_t *)sp, 32);
@@ -444,7 +465,7 @@ static void PMP_Init(void)
         {.base_addr = 0x200B0000, .order = 16, .protection = PMP_L},                              // -SRAM:64KB
         {.base_addr = 0x200C0000, .order = 18, .protection = PMP_L},                              // -SRAM:256KB
         {.base_addr = 0x20000000, .order = 20, .protection = PMP_L | PMP_R | PMP_W | PMP_X},      // +SRAM:1MB
-        {.base_addr = 0x28000000, .order = 24, .protection = PMP_L | PMP_R | PMP_W | PMP_X},      // +PSRAM:16MB
+        {.base_addr = CONFIG_MEM_PSRAM_BASE, .order = 24, .protection = PMP_L | PMP_R | PMP_W | PMP_X}, // +PSRAM:16MB
         {.base_addr = 0x30000000, .order = 24, .protection = PMP_L | PMP_R | PMP_X},              // +FLASH:16MB
         {.base_addr = 0x00000000, .order = 30, .protection = PMP_L},                              // -MEM:1GB
     };
@@ -483,10 +504,10 @@ void SystemInit(void)
     extern void irq_vectors_init(void);
     irq_vectors_init();
 
-    /* Clock Initialize */
+#ifndef CONFIG_BOOT_SECOND_STAGE
     extern void BootClock_Init();
-
     BootClock_Init();
+#endif
     __FENCE_I();
     SystemCoreClockUpdate();
     __HAL_CRM_MTIME_CLK_ENABLE();

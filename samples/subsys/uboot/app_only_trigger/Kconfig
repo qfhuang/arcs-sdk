@@ -2,9 +2,16 @@
 
 osource "$ARCS_BASE/Kconfig"
 
+config SAMPLE_BOOT_OTA_UPGRADED_FIRMWARE
+	bool "Build the post-OTA upgraded firmware image"
+	help
+	  Build a passive firmware image used as the OTA payload. It only prints
+	  the upgraded-firmware marker instead of requesting another OTA.
+
 choice SAMPLE_BOOT_OTA_TRIGGER_SOURCE
 	prompt "APP-only OTA trigger source"
 	default SAMPLE_BOOT_OTA_TRIGGER_FLASH
+	depends on !SAMPLE_BOOT_OTA_UPGRADED_FIRMWARE
 
 config SAMPLE_BOOT_OTA_TRIGGER_FLASH
 	bool "Trigger OTA from flash payload"

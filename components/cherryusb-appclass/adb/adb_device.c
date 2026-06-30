@@ -18,7 +18,7 @@
 #include "semphr.h"
 
 #if defined(CONFIG_BOOT_ADB) && defined(CONFIG_BOOT_ADB_BACKEND_CHERRYUSB)
-#include "arcs_ap.h"
+#include "soc/chip.h"
 #endif
 
 #include <string.h>

@@ -6,7 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "arcs_ap.h"
+#include "chip.h"
 
 void sys_arch_chip_id_get(uint8_t bytes[8])
 {

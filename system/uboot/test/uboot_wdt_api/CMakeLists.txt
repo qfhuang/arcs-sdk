@@ -37,5 +37,25 @@ target_compile_definitions(tests PRIVATE
 
 target_link_libraries(tests PRIVATE ${UNITY_LIB})
 
+
+add_executable(venusa_tests
+    ${PRJ_ROOT}/api/uboot_wdt_api.c
+    test_uboot_wdt_api_venusa.c
+)
+
+target_include_directories(venusa_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../boot_watchdog/fakes
+    ${PRJ_ROOT}/include
+)
+
+target_compile_definitions(venusa_tests PRIVATE
+    UBOOT_WDT_API_HOST_TEST=1
+    CONFIG_SOC_VENUSA=1
+)
+
+target_link_libraries(venusa_tests PRIVATE ${UNITY_LIB})
+
 enable_testing()
 add_test(NAME uboot_wdt_api_tests COMMAND tests)
+add_test(NAME uboot_wdt_api_venusa_tests COMMAND venusa_tests)

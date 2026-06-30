@@ -3214,7 +3214,7 @@ __STATIC void bt_cali_env_init(void)
     ls_rf_probe();
     save_reg_config();
 
-#if defined(WCN_TYPE_WF)
+#if defined(WCN_TYPE_WF) || RFCALI_WF_EN == 1
     RFIF->REG_CTRL0.bit.WF_END = 1;
 #endif
 
@@ -3259,7 +3259,7 @@ __STATIC void bt_cali_env_deinit(void)
     RFIF->REG_SX_LOGIC1.bit.RF_SX_DIG_START_FORCE = 0;
     RFIF->REG_CTRL0.bit.REG_BT_WF = 0;
     RFIF->REG_CTRL0.bit.BT_WF_FORCE = 0;
-#if defined(WCN_TYPE_WF)
+#if defined(WCN_TYPE_WF) || RFCALI_WF_EN == 1
     RFIF->REG_CTRL0.bit.WF_START = 1;
 #endif
     restore_reg_config();

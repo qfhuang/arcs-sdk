@@ -7,7 +7,8 @@ if(CONFIG_LISA_PWM)
 
 listenai_library_named(lisa_pwm)
 
-listenai_library_sources_ifdef(CONFIG_SOC_ARCS  lisa_pwm_arcs.c)
+listenai_library_sources_ifdef(CONFIG_SOC_ARCS    lisa_pwm_arcs.c)
+listenai_library_sources_ifdef(CONFIG_SOC_VENUSA  lisa_pwm_venusa.c)
 
 listenai_include_directories(.)
 

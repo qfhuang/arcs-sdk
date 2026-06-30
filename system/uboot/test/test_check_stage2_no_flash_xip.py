@@ -150,6 +150,53 @@ class CheckStage2NoFlashXipTest(unittest.TestCase):
 
         self.assertEqual([], failures)
 
+    def test_requires_psram_unified_state_when_initializer_present(self):
+        symbols = {
+            "HARTID": self.module.Symbol(name="HARTID", addr=0x20062080, size=4, section=".fast.data"),
+            "_impure_ptr": self.module.Symbol(
+                name="_impure_ptr",
+                addr=0x20062088,
+                size=4,
+                section=".boot_f.data",
+            ),
+            "_impure_data": self.module.Symbol(
+                name="_impure_data",
+                addr=0x20062090,
+                size=0x120,
+                section=".boot_f.data",
+            ),
+            "SystemCoreClock": self.module.Symbol(
+                name="SystemCoreClock",
+                addr=0x20062084,
+                size=4,
+                section=".fast.data",
+            ),
+            "SystemIRegionInfo": self.module.Symbol(
+                name="SystemIRegionInfo",
+                addr=0x2006269C,
+                size=0x14,
+                section=".fast.bss",
+            ),
+            "SystemExceptionHandlers": self.module.Symbol(
+                name="SystemExceptionHandlers",
+                addr=0x200626B0,
+                size=0x44,
+                section=".fast.bss",
+            ),
+            "PSRAMUnified_Initialize": self.module.Symbol(
+                name="PSRAMUnified_Initialize",
+                addr=0x20054000,
+                size=0x40,
+                section=".boot_f.ramcode",
+            ),
+        }
+
+        failures = self.module.check_required_sram_state_symbols(symbols)
+
+        self.assertEqual(2, len(failures))
+        self.assertTrue(any("__psram_die_type" in failure for failure in failures))
+        self.assertTrue(any("__psram_die_density" in failure for failure in failures))
+
     def test_reports_early_exec_symbol_in_psram(self):
         symbols = {
             "rand": self.module.Symbol(name="rand", addr=0x28012AA8, size=0x4C, section=".psram.text"),

@@ -126,6 +126,9 @@ bool ml307_endpoint_init(ml307_endpoint_ctx_t *ctx);
 void ml307_endpoint_shutdown(ml307_endpoint_ctx_t *ctx);
 void ml307_endpoint_destroy(ml307_endpoint_ctx_t *ctx);
 bool ml307_endpoint_dns_resolve(ml307_endpoint_ctx_t *ctx, const char *domain, char *ip_addr, size_t size);
+bool ml307_endpoint_get_imei(ml307_endpoint_ctx_t *ctx, char *imei, size_t size);
+bool ml307_endpoint_get_iccid(ml307_endpoint_ctx_t *ctx, char *iccid, size_t size);
+bool ml307_endpoint_get_signal_quality(ml307_endpoint_ctx_t *ctx, int *rssi, int *ber);
 
 int ml307_endpoint_open(ml307_endpoint_ctx_t *ctx, int domain, int protocol);
 bool ml307_endpoint_connect(ml307_endpoint_ctx_t *ctx, int endpoint_id, const char *host, uint16_t port);

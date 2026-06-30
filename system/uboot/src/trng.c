@@ -2,8 +2,10 @@
 #include <string.h>
 
 #include "chip.h"
-#include "Driver_TRNG.h"
 #include "trng.h"
+
+#if defined(CONFIG_SOC_ARCS) && (CONFIG_SOC_ARCS == 1)
+#include "Driver_TRNG.h"
 
 #define TRNG_REG_PROTECK_KEY 0xF5000000
 
@@ -55,3 +57,17 @@ int trng_get(uint8_t *output, uint32_t len, uint32_t *olen)
     *olen = request_len;
     return 0;
 }
+
+#else  /* 非 arcs SoC：venusa 等无此 TRNG 硬件，提供桩实现 */
+
+int trng_get(uint8_t *output, uint32_t len, uint32_t *olen)
+{
+    (void)output;
+    (void)len;
+    if (olen != NULL) {
+        *olen = 0;
+    }
+    return -1;
+}
+
+#endif

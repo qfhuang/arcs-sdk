@@ -19,6 +19,7 @@ if(CONFIG_ARCS_HAL_PM)
     listenai_add_linker_section(FILE ${_SOC_LD_DIR}/pm-snapshot.ld     SLOT POST_DATA    SORT_KEY "10-soc")
     listenai_add_linker_section(FILE ${_SOC_LD_DIR}/pm-rom.ld          SLOT ROM          SORT_KEY "10-soc")
     listenai_add_linker_section(FILE ${_SOC_LD_DIR}/pm-startup-bss.ld  SLOT POST_DATA    SORT_KEY "10-soc")
+    listenai_add_linker_scatter(SCATZERO .pm_startup_bss)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -41,6 +42,10 @@ if(CONFIG_ARCS_HAL_PM)
         ._wf_critical
         .text.pm
         .text.mem_copy
+        .text.entry
+        .pm.ilm
+        .text.ap_ilm
+        .text.ap_ilm.*
     LOCATION SRAM_TEXT)
 else()
     listenai_code_relocate(SECTIONS .pm.ramcode LOCATION SRAM_TEXT)

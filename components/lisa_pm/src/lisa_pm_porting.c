@@ -1,3 +1,5 @@
+#include <stddef.h>
+
 #include "lisa_pm_porting.h"
 
 extern const lisa_pm_porting_ops_t g_lisa_pm_porting_ops;
@@ -58,5 +60,34 @@ lisa_pm_wakeup_cause_t lisa_pm_porting_map_wakeup_cause(uint32_t cause)
 {
     return CALL_PORTING_OP(map_wakeup_cause, cause);
 }
+
+#if CONFIG_LISA_PM_REMOTE_LOCK_CLIENT
+int32_t lisa_pm_porting_remote_lock_acquire(void)
+{
+    if (lisa_pm_porting_get_ops()->remote_lock_acquire == NULL) {
+        return -1;
+    }
+
+    return CALL_PORTING_OP(remote_lock_acquire);
+}
+
+int32_t lisa_pm_porting_remote_lock_release(void)
+{
+    if (lisa_pm_porting_get_ops()->remote_lock_release == NULL) {
+        return -1;
+    }
+
+    return CALL_PORTING_OP(remote_lock_release);
+}
+
+int32_t lisa_pm_porting_remote_lock_get_state(lisa_pm_remote_lock_state_t *state)
+{
+    if (lisa_pm_porting_get_ops()->remote_lock_get_state == NULL) {
+        return -1;
+    }
+
+    return CALL_PORTING_OP(remote_lock_get_state, state);
+}
+#endif
 
 #undef CALL_PORTING_OP

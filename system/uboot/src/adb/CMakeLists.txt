@@ -10,6 +10,7 @@ listenai_library_sources(
 )
 
 listenai_library_sources_ifdef(CONFIG_BOOT_ADB_SHELL
+    adb_shell_handshake.c
     adb_shell.c
 )
 

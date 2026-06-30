@@ -8,6 +8,8 @@ int boot_flash_reg_set(uint8_t idx, uint32_t addr, uint32_t data_in, uint32_t da
 int boot_flash_reg_get(uint8_t idx, uint32_t addr, uint32_t *data_out);
 int boot_flash_init(void);
 int boot_flash_id_get(uint32_t *id);
+int boot_flash_jedec_id_get(uint8_t idx, uint32_t *jedec_id);
+const char *boot_flash_model_name_get(uint8_t idx);
 int boot_flash_size_get(uint32_t *size);
 bool boot_flash_auto_unlock_mode_set(bool m);
 bool boot_flash_auto_unlock_mode_get(void);
@@ -21,6 +23,7 @@ void boot_flash_lock_clear(void);
 void boot_flash_lock_resume(void);
 void boot_flash_lock_boot(void);
 void boot_flash_unlock_boot(void);
+uint32_t boot_flash_boot_lock_size_get(uint32_t size);
 
 struct flash_status_register {
     uint32_t register_1;

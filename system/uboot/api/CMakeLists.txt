@@ -4,11 +4,10 @@ set(UBOOT_API_PUBLIC_HEADERS "")
 set(UBOOT_API_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../include)
 
 set(UBOOT_RECOVERY_API_PATH OFF)
-if(DEFINED CONFIG_BOOT_RECOVERY_API)
+if(CONFIG_BOOT_RECOVERY_API)
     set(UBOOT_RECOVERY_API_PATH ON)
     listenai_library_sources(
         uboot_recovery_api.c
-        ../src/boot_flash.c
         ../src/boot_config.c
     )
 endif()
@@ -23,7 +22,7 @@ list(APPEND UBOOT_API_PUBLIC_HEADERS
 # 实现选择跟随 choice BOOT_INFO_STORE（OTA / Recovery 启用时默认 FLASH，
 # 否则退到 AON）。详见 Kconfig.public 与 src/CMakeLists.txt 的对应分支。
 if(NOT BOOT_STANDALONE_BUILD)
-    if(DEFINED CONFIG_BOOT_INFO_STORE_FLASH)
+    if(CONFIG_BOOT_INFO_STORE_FLASH)
         listenai_library_sources(../src/boot_info_store_flash.c)
     else()
         listenai_library_sources(../src/boot_info_store_aon.c)
@@ -32,7 +31,7 @@ endif()
 list(APPEND UBOOT_API_PUBLIC_HEADERS ${UBOOT_API_INCLUDE_DIR}/boot_info_store.h)
 
 set(UBOOT_OTA_API_PATH OFF)
-if(DEFINED CONFIG_BOOT_OTA_API OR DEFINED CONFIG_BOOT_OTA_PACKAGE)
+if(CONFIG_BOOT_OTA_API OR CONFIG_BOOT_OTA_PACKAGE)
     set(UBOOT_OTA_API_PATH ON)
     listenai_library_sources(
         uboot_ota_api.c
@@ -47,7 +46,7 @@ list(APPEND UBOOT_API_PUBLIC_HEADERS ${UBOOT_API_INCLUDE_DIR}/uboot_ota_api.h)
 # wrapper（uboot_wdt_feed -> boot_watchdog_feed）提供，所以这里仅在外层
 # SDK build 中编入实现，避免 boot 自带 build 里出现两份同名符号。
 # Header 始终暴露，作为 uboot api 表面的一部分。
-if(NOT BOOT_STANDALONE_BUILD)
+if(NOT BOOT_STANDALONE_BUILD AND CONFIG_BOOT_WDT_API)
     listenai_library_sources(
         uboot_wdt_api.c
     )
@@ -55,7 +54,7 @@ endif()
 list(APPEND UBOOT_API_PUBLIC_HEADERS ${UBOOT_API_INCLUDE_DIR}/uboot_wdt_api.h)
 
 set(UBOOT_POWER_API_PATH OFF)
-if(DEFINED CONFIG_BOOT_POWER_API)
+if(CONFIG_BOOT_POWER_API)
     set(UBOOT_POWER_API_PATH ON)
     listenai_library_sources(
         uboot_power_api.c
@@ -64,7 +63,7 @@ endif()
 list(APPEND UBOOT_API_PUBLIC_HEADERS ${UBOOT_API_INCLUDE_DIR}/uboot_power_api.h)
 
 set(UBOOT_FEATURES_API_PATH OFF)
-if(DEFINED CONFIG_BOOT_FEATURES_API)
+if(CONFIG_BOOT_FEATURES_API)
     set(UBOOT_FEATURES_API_PATH ON)
     listenai_library_sources(
         uboot_features_api.c
@@ -75,9 +74,9 @@ list(APPEND UBOOT_API_PUBLIC_HEADERS
     ${UBOOT_API_INCLUDE_DIR}/uboot_features.h
 )
 
-if(DEFINED CONFIG_BOOT_OTA_API
-   OR DEFINED CONFIG_BOOT_OTA_PACKAGE
-   OR DEFINED CONFIG_BOOT_RECOVERY_API)
+if(CONFIG_BOOT_OTA_API
+   OR CONFIG_BOOT_OTA_PACKAGE
+   OR CONFIG_BOOT_RECOVERY_API)
     listenai_library_sources(
         boot_control_store_lisa_flash.c
     )

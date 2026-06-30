@@ -132,8 +132,17 @@ void lisa_pm_dispatch_app_before_sleep(void);
 
 /**
  * @brief 分发应用级唤醒后回调。
+ *
+ * @param cause 本次归一化唤醒原因
  */
-void lisa_pm_dispatch_app_after_wake(void);
+void lisa_pm_dispatch_app_after_wake(lisa_pm_wakeup_cause_t cause);
+
+/**
+ * @brief 在普通任务上下文中分发应用级唤醒后回调。
+ *
+ * @param cause 本次归一化唤醒原因
+ */
+void lisa_pm_dispatch_app_after_wake_in_task(lisa_pm_wakeup_cause_t cause);
 
 /**
  * @brief 更新 `lisa_pm` 当前记录的归一化唤醒原因。

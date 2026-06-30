@@ -6,10 +6,8 @@
 
 #include <string.h>
 #include <stdint.h>
+#include <errno.h>
 #include <stdlib.h>
-#include "arcs_ap_base.h"
-#include "spiflash.h"
-#include "nvs.h"
 #include "audio_sbc.h"
 #include "audio_pcm.h"
 
@@ -28,34 +26,6 @@
 #include "bt_audio_interface_virtual.h"
 #include "bt_avrcp.h"
 
-#if CFG_NVS
-#define NVDS_FLASH_ADDRESS_OFFSET   (0xFF8000)
-#define NVDS_FLASH_SIZE             (0x8000)
-
-static struct nvs_fs arcs_nvs_fs;
-static FLASH_DEV arcs_flash_dev = {
-    .base_addr = CMN_FLASHC_BASE,
-    .d_width   = 4,
-    .sclk_div  = 0xFF,
-    .run_mod   = RUN_WITHOUT_INT,
-    .timeout   = 0x180000,
-};
-
-static int arcs_nvs_init(void)
-{
-    struct flash_pages_info info;
-
-    flash_init(&arcs_flash_dev, 0, 0);
-
-    arcs_nvs_fs.offset       = NVDS_FLASH_ADDRESS_OFFSET;
-    arcs_nvs_fs.flash_device = &arcs_flash_dev;
-    flash_get_page_info_by_offs(&arcs_flash_dev, arcs_nvs_fs.offset, &info);
-    arcs_nvs_fs.sector_size  = info.size;
-    arcs_nvs_fs.sector_count = NVDS_FLASH_SIZE / info.size;
-
-    return nvds_init(&arcs_nvs_fs);
-}
-#endif
 
 /* 音频模式选择宏：
  * 0 = 透传模式（发送预编码的 SBC 数据）
@@ -142,6 +112,105 @@ static int parse_bt_addr(const char *str, gap_bdaddr_t *addr)
     }
 
     return 0;
+}
+
+
+static const char *bt_paired_transport_name(uint8_t transport)
+{
+    switch (transport) {
+    case BT_PAIRED_TRANSPORT_BLE:
+        return "BLE";
+    case BT_PAIRED_TRANSPORT_CLASSIC:
+        return "Classic";
+    default:
+        return "Unknown";
+    }
+}
+
+static void bt_print_addr(const gap_bdaddr_t *addr)
+{
+    LOGI("%02X:%02X:%02X:%02X:%02X:%02X type=%u",
+         addr->addr[0], addr->addr[1], addr->addr[2],
+         addr->addr[3], addr->addr[4], addr->addr[5],
+         addr->addr_type);
+}
+
+static int cmd_bt_paired_list(int argc, char *argv[])
+{
+    bt_paired_info_t list[BT_PAIRED_MAX_COUNT];
+    uint8_t count = 0;
+    int ret;
+
+    (void)argc;
+    (void)argv;
+
+    ret = bt_paired_list_get(list, BT_PAIRED_MAX_COUNT, &count);
+    if (ret != 0 && ret != -ENOSPC) {
+        LOGE("bt_paired_list_get failed: %d", ret);
+        return ret;
+    }
+
+    LOGI("Paired device count: %u", count);
+    for (uint8_t i = 0; i < count && i < BT_PAIRED_MAX_COUNT; i++) {
+        LOGI("paired[%u]: transport=%s name=%.*s", i,
+             bt_paired_transport_name(list[i].transport),
+             list[i].name_len, (const char *)list[i].name);
+        bt_print_addr(&list[i].addr);
+    }
+
+    if (ret == -ENOSPC) {
+        LOGW("Paired list truncated to %u entries", BT_PAIRED_MAX_COUNT);
+    }
+
+    return ret;
+}
+
+static int cmd_bt_paired_name(int argc, char *argv[])
+{
+    gap_bdaddr_t addr;
+    char name[BT_PAIRED_NAME_MAX_LEN + 1];
+    int ret;
+
+    if (argc < 2) {
+        LOGE("Usage: bt_paired_name <XX:XX:XX:XX:XX:XX>");
+        return -1;
+    }
+
+    if (parse_bt_addr(argv[1], &addr) != 0) {
+        LOGE("Invalid bluetooth address: %s", argv[1]);
+        return -1;
+    }
+
+    ret = bt_paired_name_get(&addr, name, sizeof(name));
+    if (ret != 0) {
+        LOGE("bt_paired_name_get failed: %d", ret);
+        return ret;
+    }
+
+    LOGI("Paired device name: %s", name);
+    return 0;
+}
+
+static int cmd_bt_paired_remove(int argc, char *argv[])
+{
+    gap_bdaddr_t addr;
+    int ret;
+
+    if (argc < 2 || strcmp(argv[1], "all") == 0) {
+        ret = bt_paired_remove(NULL);
+        LOGI("Remove all paired devices ret=%d", ret);
+        return ret;
+    }
+
+    if (parse_bt_addr(argv[1], &addr) != 0) {
+        LOGE("Invalid bluetooth address: %s", argv[1]);
+        LOGE("Usage: bt_paired_remove [all|XX:XX:XX:XX:XX:XX]");
+        return -1;
+    }
+
+    ret = bt_paired_remove(&addr);
+    LOGI("Remove paired device %s ret=%d", argv[1], ret);
+    return ret;
 }
 
 // 音频发送任务 - 使用 framework 架构
@@ -455,12 +524,6 @@ int main(int argc, char **argv)
     user_fs_init();
     lisa_kv_init();
 
-#if CFG_NVS
-    ret = arcs_nvs_init();
-    if (ret != 0) {
-        LOGE("Failed to initialize NVS (error: %d)", ret);
-    }
-#endif
 
     lisa_bluetooth_init(NULL);
 
@@ -525,4 +588,14 @@ static int at_passthrough_handler(char *data, unsigned short len)
 // Usage:
 //   Interactive mode: AT (then input AT+?, no space needed)
 //   Single-line mode: AT AT+? (execute at once)
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_paired_list, cmd_bt_paired_list, list paired bt devices);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_paired_name, cmd_bt_paired_name, get paired bt device name by address);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_paired_remove, cmd_bt_paired_remove, remove paired bt device by address or all);
+
 SHELL_EXPORT_PASSTROUGH(SHELL_CMD_PERMISSION(0), AT, AT>>, at_passthrough_handler, AT command passthrough mode);

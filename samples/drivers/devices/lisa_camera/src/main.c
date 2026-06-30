@@ -128,13 +128,20 @@ static void serial_send(const uint8_t *data, uint32_t len)
  * ======================================================================== */
 
 #ifdef CONFIG_BOARD_ARCS_EVB
-
-#define CAM_PWDN_PIN    7
+/*------------ AERCS_EVB ------------------*/
+#define CAM_PWDN_ENABLED       1    /* 使能PWDN引脚 */
+#define CAM_PWDN_DEV           lisa_device_get("gpiob")
+#define CAM_PWDN_PIN           7
+#define CAM_RESET_ENABLED      0     /* 禁用REST引脚 */
+#define CAM_RESET_DEV          NULL  /* 忽略复位流程 */
+#define CAM_RESET_PIN          0
+#define CAM_RESET_ACTIVE_LEVEL 0
 
 #define CAM_HSYNC_PIN   10
 #define CAM_VSYNC_PIN   11
 #define CAM_PCLK_PIN    12
 #define CAM_MCLK_PIN    26
+#define CAM_MCLK_PORT   CSK_IOMUX_PAD_A
 #define CAM_D0_PIN      13
 #define CAM_D1_PIN      14
 #define CAM_D2_PIN      15
@@ -146,7 +153,12 @@ static void serial_send(const uint8_t *data, uint32_t len)
 
 void lisa_gpiob_pinmux(void)
 {
+#if CAM_PWDN_ENABLED
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, CAM_PWDN_PIN, CSK_IOMUX_FUNC_DEFAULT);
+#endif
+#if CAM_RESET_ENABLED
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, CAM_RESET_PIN, CSK_IOMUX_FUNC_DEFAULT);
+#endif
 }
 
 void lisa_uart1_pinmux()
@@ -174,6 +186,67 @@ void lisa_dvp_pinmux(void)
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_D6_PIN, CSK_IOMUX_FUNC_ALTER16);
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_D7_PIN, CSK_IOMUX_FUNC_ALTER16);
 }
+
+#elif defined CONFIG_BOARD_VENUSA_RD_EVB
+/*------------ VENUSA_RD_EVB ------------------*/
+/* RESET和PWDN都没有连接到IO, 直接忽略RESET/PWDN逻辑 */
+#define CAM_PWDN_ENABLED       0
+#define CAM_PWDN_DEV           NULL
+#define CAM_PWDN_PIN           0
+#define CAM_RESET_ENABLED      0
+#define CAM_RESET_DEV          NULL
+#define CAM_RESET_PIN          0
+#define CAM_RESET_ACTIVE_LEVEL 0
+
+#define CAM_HSYNC_PIN 21
+#define CAM_VSYNC_PIN 22
+#define CAM_PCLK_PIN  23
+#define CAM_MCLK_PIN  3
+#define CAM_MCLK_PORT CSK_IOMUX_PAD_B
+#define CAM_D0_PIN    24
+#define CAM_D1_PIN    25
+#define CAM_D2_PIN    26
+#define CAM_D3_PIN    27
+#define CAM_D4_PIN    28
+#define CAM_D5_PIN    29
+#define CAM_D6_PIN    30
+#define CAM_D7_PIN    31
+
+void lisa_gpiob_pinmux(void)
+{
+#if CAM_PWDN_ENABLED
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, CAM_PWDN_PIN, CSK_IOMUX_FUNC_DEFAULT);
+#endif
+#if CAM_RESET_ENABLED
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, CAM_RESET_PIN, CSK_IOMUX_FUNC_DEFAULT);
+#endif
+}
+
+void lisa_uart1_pinmux()
+{
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 11, CSK_IOMUX_FUNC_ALTER3);
+}
+
+void lisa_i2c0_pinmux(void)
+{
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, 2, 8);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, 1, 8);
+}
+
+void lisa_dvp_pinmux(void)
+{
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_HSYNC_PIN, CSK_IOMUX_FUNC_ALTER13);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_VSYNC_PIN, CSK_IOMUX_FUNC_ALTER13);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_PCLK_PIN, CSK_IOMUX_FUNC_ALTER13);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_D0_PIN, CSK_IOMUX_FUNC_ALTER13);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_D1_PIN, CSK_IOMUX_FUNC_ALTER13);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_D2_PIN, CSK_IOMUX_FUNC_ALTER13);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_D3_PIN, CSK_IOMUX_FUNC_ALTER13);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_D4_PIN, CSK_IOMUX_FUNC_ALTER13);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_D5_PIN, CSK_IOMUX_FUNC_ALTER13);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_D6_PIN, CSK_IOMUX_FUNC_ALTER13);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, CAM_D7_PIN, CSK_IOMUX_FUNC_ALTER13);
+}
 #endif
 
 int main(int argc, char **argv)
@@ -198,22 +271,33 @@ int main(int argc, char **argv)
     LOGI("%s device ready", CAMERA_DEVICE);
 
 
-    lisa_device_t *gpioa = lisa_device_get("gpioa");
-    lisa_gpio_configure(gpioa, 23, LISA_GPIO_CONFIG_OUTPUT_HIGH);
 
+#ifdef CONFIG_BOARD_ARCS_EVB
     lisa_device_t *i2c_dev = lisa_device_get("i2c0");
     if (!lisa_device_ready(i2c_dev)) {
         LOGE("Error: %s device not ready", "i2c0");
         return -1;
     }
-
+#elif (defined CONFIG_BOARD_VENUSA_RD_EVB)
+    lisa_device_t *i2c_dev = lisa_device_get("i2c1");
+    if (!lisa_device_ready(i2c_dev)) {
+        LOGE("Error: %s device not ready", "i2c1");
+        return -1;
+    }
+#else
+    #error "Unsupported board !"
+#endif
     /* 配置摄像头参数 */
     lisa_camera_config_t config = {
         .hw_config = {
-            .mclk_pad = CSK_IOMUX_PAD_A,
+            .mclk_pad = CAM_MCLK_PORT,
             .mclk_pin = CAM_MCLK_PIN,
-            .pwdn_gpio_dev = lisa_device_get("gpiob"),
+            .pwdn_gpio_dev = CAM_PWDN_DEV,
             .pwdn_pin = CAM_PWDN_PIN,
+            .reset_gpio_dev = CAM_RESET_DEV,
+            .reset_pin = CAM_RESET_PIN,
+            .reset_active_level = CAM_RESET_ACTIVE_LEVEL,
+            .reset_delay_us = 0,
             .pwdn_delay_us = 0,
             .xclk_delay_us = 0,
             .i2c_dev = i2c_dev,
@@ -252,7 +336,7 @@ int main(int argc, char **argv)
             .line_offset    = 0,
             .pixel_offset   = 0,
             .pclk_polarity  = 0,
-            .vsync_polarity = 1,
+            .vsync_polarity = 0,
             .hsync_polarity = 1,
         }
     };

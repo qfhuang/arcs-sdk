@@ -17,6 +17,10 @@
 #include "ClockManager.h"
 #include "clock_config.h"
 #include "Driver_WDT.h"
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+#include "boot_venusa_aon_wdt.h"
+#endif
+#include "soc/boot_soc.h"
 
 #ifdef CONFIG_BOOT_FEATURES
 #include "uboot_features.h"
@@ -35,6 +39,13 @@ static const struct uboot_features_desc *const boot_features_desc_anchor = &boot
 
 extern volatile uint32_t SystemCoreClock;
 extern volatile IRegion_Info_Type SystemIRegionInfo;
+
+#ifndef CONFIG_BOOT_SECOND_STAGE
+void logDbg(const char *format, ...)
+{
+    (void)format;
+}
+#endif
 
 static uint32_t boot_rand_state = 0xACE1U;
 
@@ -73,21 +84,19 @@ __boot_ramcode__ static void bflog_flush(void)
 
 __boot_ramcode__ static void bflog_init(void)
 {
+    boot_soc_console_uart_pinmux();
     __HAL_CRM_UART0_CLK_ENABLE();
     HAL_CRM_SetUart0ClkDiv(96, 625);
 
     volatile UART_RegDef *u = BFLOG_UART;
     u->REG_IRQ_MASK.all = 0;
     u->REG_CTRL.all = 0;
+    u->REG_CTRL.bit.DIVISOR_MODE = 0;
     u->REG_CMD_SET.bit.TX_FIFO_RESET = 1;
     u->REG_CMD_SET.bit.RX_FIFO_RESET = 1;
     u->REG_CTRL.bit.DATA_BITS = 1;
     u->REG_CTRL.bit.ENABLE = 1;
     u->REG_STATUS.all = 1;
-
-    /* PA3 -> UART0 TX (func ALTER2 = 2) */
-    volatile uint32_t *pa3 = &(IP_CMN_IOMUX->REG_PAD_GPIOA_00.all) + 3;
-    *pa3 = (*pa3 & ~0x1fU) | 2U;
 }
 
 __boot_ramcode__ static void bflog_line(const char *tag)
@@ -120,11 +129,8 @@ __boot_ramcode__ static void bflog_event(const char *tag, uint32_t val)
 #define BFLOG_EV(tag, v)   ((void)0)
 #endif /* CONFIG_BOOT_EARLY_LOG */
 
-/* Lazy clock / PSRAM bringup —— 真正用到时才 init，hot path (boot_f → app)
- * 两个 helper 都不会被调到，省掉 Clock + PSRAM 成本。
- * 触发点：bflog 需 UART clock；boot_s 入口 scatload_psram 需 PSRAM；
- * flash backend 写 sector 也走同一 PSRAM helper。idempotent flag 在
- * .boot_f.bss，同一次 boot_f 内重复调只生效一次。 */
+/* Clock / PSRAM bringup is idempotent. boot_s requires PSRAM runtime to be
+ * ready before handoff; non-second-stage PSRAM bringup stays opt-in/lazy. */
 __attribute__((section(".boot_f.bss"))) static bool s_boot_clock_ready;
 __attribute__((section(".boot_f.bss"))) static bool s_boot_psram_ready;
 
@@ -133,14 +139,13 @@ __boot_ramcode__ void boot_ensure_clock_ready(void)
     if (s_boot_clock_ready) {
         return;
     }
-    BootClock_Init();
-    SystemCoreClock = CRM_GetSrcFreq(CRM_IpSrcCoreClk);
+    boot_soc_clock_init();
     __FENCE_I();
     s_boot_clock_ready = true;
 }
 
 /* "PSRAM ready" 的契约：返回后调用方既能直接读 .psram.data/.bss，
- * 也能跳进 .psram.text 取指。完整次序对齐 start.S 内 boot_s entry：
+ * 也能跳进 .psram.text 取指。完整次序：
  *   1) PSRAM_Initialize 把控制器拉起 + 校准时序
  *   2) InvalidateDCache(整个 PSRAM 区) + fence.i —— 丢掉上电前残留的脏行
  *   3) scatload_psram() 把 .psram.* 段 ROM→PSRAM 搬过去
@@ -152,7 +157,6 @@ __boot_ramcode__ void boot_ensure_clock_ready(void)
  */
 __boot_ramcode__ void boot_ensure_psram_ready(void)
 {
-    extern int32_t PSRAM_Initialize(uint32_t *read_delay, uint32_t *write_delay, uint8_t search);
     extern void scatload_psram(void);
     extern void HAL_InvalidateDCache_by_Addr(uint32_t *addr, uint32_t dsize);
     extern void HAL_FlushDCache_by_Addr(uint32_t *addr, uint32_t dsize);
@@ -161,9 +165,7 @@ __boot_ramcode__ void boot_ensure_psram_ready(void)
     if (s_boot_psram_ready) {
         return;
     }
-    uint32_t rdly = 18;
-    uint32_t wdly = 22;
-    if (PSRAM_Initialize(&rdly, &wdly, 1) != 0) {
+    if (boot_soc_psram_ctrl_init() != 0) {
         BFLOG_LINE("psr FAIL");
         __builtin_trap();
     }
@@ -337,9 +339,9 @@ __boot_ramcode__ static void boot_get_iregion_info(volatile IRegion_Info_Type *i
 
 __boot_ramcode__ static void boot_prepare_handoff(void)
 {
+    MFlushInvalDCache();
     DisableDCache();
     DisableICache();
-    MInvalDCache();
     __FENCE_I();
     __RWMB();
 }
@@ -349,9 +351,7 @@ __boot_ramcode__ static void boot_jump_to_cp(uint32_t addr)
     __asm__ volatile("la sp, __StackTop\n\t" : : : "memory");
     __RV_CSR_CLEAR(CSR_MSTATUS, MSTATUS_MIE);
     boot_prepare_handoff();
-    IP_CMN_SYS->REG_N300_CP_RST_ADDR.all = addr;
-    IP_SYSCTRL->REG_SW_RESET_CP1.bit.CMNSW2CP_RST_EN = 1;
-    IP_SYSCTRL->REG_SW_RESET_CP0.all = 0xCAFE000A;
+    boot_soc_start_cp(addr);
 
     while (1) {
         __asm__ volatile("wfi");
@@ -360,18 +360,15 @@ __boot_ramcode__ static void boot_jump_to_cp(uint32_t addr)
 
 __boot_ramcode__ static void boot_reset_route_init(void)
 {
-    IP_AP_CFG->REG_SW_RESET.bit.APWDT2APSOC_RST_EN = 1;
-    IP_AP_CFG->REG_SW_RESET.bit.APWDT2AP_RST_EN = 1;
-
-    IP_SYSCTRL->REG_SW_RESET_CP1.bit.AP2SOC_RST_CMN_EN = 1;
-    IP_SYSCTRL->REG_SW_RESET_CP1.bit.CMNWDT2CMN_RST_EN = 1;
-    IP_SYSCTRL->REG_SW_RESET_CP1.bit.CMNWDT2CP_RST_EN = 1;
-    IP_SYSCTRL->REG_SW_RESET_CP1.bit.CMNWDT2AP_RST_EN = 1;
+    boot_soc_reset_route_init();
 }
 
 #ifdef CONFIG_BOOT_WDT
 __boot_ramcode__ static void boot_ap_wdt_start(void)
 {
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+    (void)boot_venusa_aon_wdt_start(BOOT_VENUSA_AON_WDT_DEFAULT_LOAD);
+#else
     uint8_t clk_src = hal_driver_wdt_clk_src_32k;
     uint8_t int_time = hal_driver_wdt_int_time_17;
     uint8_t rst_time = hal_driver_wdt_rst_time_14;
@@ -387,14 +384,19 @@ __boot_ramcode__ static void boot_ap_wdt_start(void)
 
     wdt_hw->REG_WREN.all = 0x5AA5;
     wdt_hw->REG_CTRL.all = cfg;
+#endif
 }
 
 __boot_ramcode__ static void boot_ap_wdt_stop(void)
 {
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+    (void)boot_venusa_aon_wdt_stop();
+#else
     WDT_RegDef *wdt_hw = (WDT_RegDef *)IP_AP_WDT;
 
     wdt_hw->REG_WREN.all = 0x5AA5;
     wdt_hw->REG_CTRL.bit.EN = 0;
+#endif
 }
 #endif
 
@@ -409,17 +411,11 @@ __boot_text__ __noreturn__ void boot_f(void)
     __RV_CSR_CLEAR(CSR_MSTATUS, MSTATUS_MIE);
     scatload_boot_f();
 
-    IP_GPIOA->REG_INTREN.all = 0;
-    IP_GPIOB->REG_INTREN.all = 0;
-
     SystemCoreClock = 240000000;
     boot_get_iregion_info(&SystemIRegionInfo);
 
-    /* 清 ROMCODE 残留的 ECLIC 中断使能，避免 App soc_init 内
-     * __enable_irq 后触发无 handler 的残留 IRQ。对齐 solutions/boot。 */
-    for (int i = 0; i < SOC_INT_MAX; i++) {
-        ECLIC_DisableIRQ((IRQn_Type)i);
-    }
+    boot_ensure_clock_ready();
+    boot_soc_irq_residue_clear();
 
     /* opt-in 早 init：CONFIG_BOOT_EARLY_* 开了就在这里主动调 helper；
      * 否则走 lazy（bflog / boot_s / flash backend 真要用时再触发） */

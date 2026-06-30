@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 #include "adb_device.h"
-#include "arcs_ap.h"
+#include "chip.h"
 #include "syslog.h"
 #include "usbd_core.h"
 

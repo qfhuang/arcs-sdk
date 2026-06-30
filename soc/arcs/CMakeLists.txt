@@ -43,7 +43,7 @@ if(EXISTS ${_SOC_LD_DIR})
 
 endif()
 
-listenai_compile_definitions(CONFIG_PSRAM=1)
+listenai_compile_definitions(CONFIG_PM_PSRAM=1)
 
 add_subdirectory(hal)
 

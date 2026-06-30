@@ -13,7 +13,7 @@
 #include "adb_sync.h"
 #include "boot_adb_disk_policy.h"
 #endif
-#include "arcs_ap.h"
+#include "chip.h"
 #include "boot_recovery_adb_gate.h"
 #include "syslog.h"
 #endif
@@ -171,7 +171,11 @@ static bool boot_adb_runtime_started;
 
 static void boot_adb_runtime_enable_usb_clock(void)
 {
+#if defined(CONFIG_SOC_VENUSA) && (CONFIG_SOC_VENUSA == 1)
+    IP_SYSCTRL->REG_PERI_CLK_CFG7.bit.ENA_USB_CLK = 0x01;
+#else
     IP_SYSCTRL->REG_PERI_CLK_CFG6.bit.ENA_USB_CLK = 0x01;
+#endif
     IP_CMN_SYS->REG_USB_CTRL1.bit.USBPHY_OUTCLKSEL = 0x1;
     IP_CMN_SYS->REG_USB_CTRL1.bit.USBC_CFG_IDDIG = 0x1;
     IP_CMN_SYS->REG_USB_CTRL1.bit.UTMI_DATABUS16_8 = 0x1;

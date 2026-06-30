@@ -1,5 +1,6 @@
 #include "adb_services.h"
 #include "adb.h"
+#include "adb_shell_handshake.h"
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -126,7 +127,7 @@ static int adb_shell_open(struct adb_service *service, const uint8_t *args)
     if (boot_handshake_is_need() && !boot_handshake_is_ok() && args) {
         extern const char *device_id_str_get(void);
         const char *code = device_id_str_get();
-        if (strncmp(args, code, strlen(code)) == 0) {
+        if (boot_adb_shell_handshake_arg_match(args, code)) {
             boot_handshake(true);
             args = "\r";
         } else {

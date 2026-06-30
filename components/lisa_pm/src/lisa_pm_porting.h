@@ -31,6 +31,14 @@ typedef struct {
     lisa_pm_wakeup_cause_t (*get_wakeup_cause)(void);
     /** 将 SoC 原始唤醒原因转换为 `lisa_pm` 语义。 */
     lisa_pm_wakeup_cause_t (*map_wakeup_cause)(uint32_t cause);
+#if CONFIG_LISA_PM_REMOTE_LOCK_CLIENT
+    /** 请求远端 AP 持有系统级 PM 锁。 */
+    int32_t (*remote_lock_acquire)(void);
+    /** 请求远端 AP 释放系统级 PM 锁。 */
+    int32_t (*remote_lock_release)(void);
+    /** 读取远端 AP remote lock 状态。 */
+    int32_t (*remote_lock_get_state)(lisa_pm_remote_lock_state_t *state);
+#endif
 } lisa_pm_porting_ops_t;
 
 /**
@@ -114,3 +122,31 @@ lisa_pm_wakeup_cause_t lisa_pm_porting_get_wakeup_cause(void);
  * @return 归一化后的唤醒原因；无法识别时返回 `LISA_PM_WAKEUP_UNKNOWN`
  */
 lisa_pm_wakeup_cause_t lisa_pm_porting_map_wakeup_cause(uint32_t cause);
+
+#if CONFIG_LISA_PM_REMOTE_LOCK_CLIENT
+/**
+ * @brief 请求远端 AP 持有系统级 PM 锁。
+ *
+ * @retval 0 成功
+ * @retval <0 失败
+ */
+int32_t lisa_pm_porting_remote_lock_acquire(void);
+
+/**
+ * @brief 请求远端 AP 释放系统级 PM 锁。
+ *
+ * @retval 0 成功
+ * @retval <0 失败
+ */
+int32_t lisa_pm_porting_remote_lock_release(void);
+
+/**
+ * @brief 读取远端 AP remote lock 状态。
+ *
+ * @param state 输出状态快照
+ *
+ * @retval 0 成功
+ * @retval <0 失败
+ */
+int32_t lisa_pm_porting_remote_lock_get_state(lisa_pm_remote_lock_state_t *state);
+#endif

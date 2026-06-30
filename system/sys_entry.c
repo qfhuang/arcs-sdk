@@ -19,6 +19,8 @@
 
 #endif
 
+int soc_cpu_id_get(void);
+
 __attribute__((weak)) void soc_pre_init(void)
 {
 
@@ -28,9 +30,10 @@ __attribute__((weak)) void soc_init(void)
 {
 }
 
+/* Return the current CPU/hart id, or a negative value when unsupported. */
 __attribute__((weak)) int soc_cpu_id_get(void)
 {
-    return 0;
+    return -1;
 }
 
 #if CONFIG_MODULE_FREERTOS
@@ -55,9 +58,14 @@ void main_task(void *pvParameters)
 #if CONFIG_BANNER
 __attribute__((weak)) void boot_banner(void)
 {
-    extern int soc_cpu_id_get(void);
+    int cpu_id = soc_cpu_id_get();
+
     printf("\n********SDK %s @ %s********\n", SDK_VERSION_STRING, BUILD_VERSION);
-    printf("Running on cpu-id: %d\n", soc_cpu_id_get());
+    if (cpu_id >= 0) {
+        printf("Running on cpu-id: %d\n", cpu_id);
+    } else {
+        printf("Running on cpu-id: unsupported\n");
+    }
 }
 #endif
 

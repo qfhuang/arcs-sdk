@@ -39,10 +39,15 @@
         *libc_nano.a:libc_a-rand.o(.text .text.* .stext .stext.*)
         * (.ramcode)
 
-        /* Early init HAL sources compiled directly (not via libarcs-hal.a) */
+        /* Early init HAL sources that boot_f executes before PSRAM exists. */
         *clock_config.c*(.text .text.*)
         *ClockManager.c*(.text .text.*)
         *PSRAMManager.c*(.text .text.*)
+        *libvenusa_ps_ram_unified.a:*(.text .text.* .stext .stext.*)
+        /* HAL DCache 维护函数 boot_s 在 scatload_psram 前就要用
+         * (InvalidateDCache/FlushDCache_by_Addr)，必须钉 SRAM，否则
+         * 取指落到未装载的 PSRAM 总线挂死。 */
+        *cache_ap.c*(.text .text.* .stext .stext.*)
         . = ALIGN(4);
         PROVIDE(_boot_f_ramcode_end = .);
     } >SRAM AT>ROM
@@ -63,6 +68,7 @@
         *clock_config.c*(.rodata .rodata.* .srodata .srodata.*)
         *ClockManager.c*(.rodata .rodata.* .srodata .srodata.*)
         *PSRAMManager.c*(.rodata .rodata.* .srodata .srodata.*)
+        *libvenusa_ps_ram_unified.a:*(.rodata .rodata.* .srodata .srodata.* .data .data.* .sdata .sdata.*)
         . = ALIGN(4);
         PROVIDE(_boot_f_data_end = .);
     } >SRAM AT>ROM
@@ -81,6 +87,7 @@
         *libc_nano.a:libc_a-impure.o(.bss .bss.* .sbss .sbss.* COMMON)
         * (.bss)
         * (.sbss .sbss.*)
+        *libvenusa_ps_ram_unified.a:*(.bss .bss.* .sbss .sbss.* COMMON)
         . = ALIGN(4);
         PROVIDE(_boot_f_bss_end = .);
     } >SRAM AT>SRAM

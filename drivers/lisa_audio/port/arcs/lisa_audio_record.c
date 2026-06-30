@@ -263,13 +263,8 @@ int arcs_audio_record_config(lisa_audio_record_priv_t *priv, const lisa_audio_re
         vol_flag |= ADC_PDM_VOL_FLAG_A_LEFT | ADC_PDM_VOL_FLAG_D_LEFT;
     }
     if (config->format.channels & LISA_AUDIO_CH_RIGHT) {
-#ifdef CONFIG_AADC_GAIN_A_MIC1
-        gain_a |= ADC_PDM_GAIN_A_VAL(CONFIG_AADC_GAIN_A_MIC1) << 16;
-        gain_d |= ADC_PDM_GAIN_D_VAL(CONFIG_AADC_GAIN_D_MIC1) << 16;
-#else
         gain_a |= ADC_PDM_GAIN_A_VAL(config->gain.analog_gain) << 16;
         gain_d |= ADC_PDM_GAIN_D_VAL(config->gain.digital_gain) << 16;
-#endif
         vol_flag |= ADC_PDM_VOL_FLAG_A_RIGHT | ADC_PDM_VOL_FLAG_D_RIGHT;
     }
 

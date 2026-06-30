@@ -1,0 +1,5 @@
+tests:
+  test.boot_adb_shell_handshake:
+    runner: linux
+    builder: cmake
+    log_analyzer: "unity"
