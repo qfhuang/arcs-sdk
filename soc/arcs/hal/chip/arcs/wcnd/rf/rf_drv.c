@@ -1206,10 +1206,6 @@ RF_ENTRY rf_entry = {
 void ls_rf_probe(void)
 {
     if (!rf_entry.params.init_done) {
-        #if defined(WCN_TYPE_WF)
-        extern void wifi_rf_register_cb(RF_OPS *ops);
-        wifi_rf_register_cb(&rf_ops);
-        #endif
         rf_entry.ops->init();
         rf_entry.params.init_done = 1;
     }

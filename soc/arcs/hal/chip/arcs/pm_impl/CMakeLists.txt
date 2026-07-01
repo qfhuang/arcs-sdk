@@ -23,9 +23,4 @@ if(CONFIG_ARCS_HAL_PM)
         PRIVATE
         -w
     )
-else()
-    listenai_library_named(arcs_hal_pm_stub)
-    listenai_library_sources(pm_stub.c)
-    listenai_include_directories(${CMAKE_CURRENT_SOURCE_DIR})
-
 endif()

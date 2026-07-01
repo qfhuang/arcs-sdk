@@ -24,9 +24,9 @@
 #include "rtos_al.h"
 #include "ic_spinlock.h"
 #include "ipc.h"
+#include "log_print.h"
 #include "pm_impl.h"
 #include "amp_shared.h"
-#include "log_print.h"
 #include "vrtc.h"
 
 #if defined(CONFIG_PM) && defined(CONFIG_PM_PSRAM)
@@ -111,6 +111,7 @@ static _PM_STARTUP_BSS struct pm_snapshot_ctx_t pm_snapshot_ctx;
 #endif
 #if CONFIG_PM_DEBUG
 static uint32_t pm_irq_status[(IRQ_MAX + 31) / 32];
+static volatile uint32_t pm_in_wakeup;
 #endif
 
 static _PM_STARTUP_BSS uint32_t pm_ipc_irq_enable;
@@ -205,10 +206,7 @@ _PM_RAM_TEXT static uint32_t pm_snapshot_checksum(const void *buf, uint32_t coun
     if (count & 1)
         sum += *(const uint8_t *)p16;
 
-    while (sum >> 16)
-        sum = (sum & 0xFFFF) + (sum >> 16);
-
-    return (uint16_t)(~sum);
+    return (~sum);
 }
 
 static int32_t pm_snapshot_is_overlap(uint32_t addr0, uint32_t size0, uint32_t addr1, uint32_t size1)
@@ -311,7 +309,7 @@ static int32_t pm_snapshot_restore(void)
         pm_image_desc_t *desc = &pm_snapshot_ctx.image.region[i];
 
         if ((desc->flags & PM_SNAPSHOT_REGION_VALID) == 0)
-            return PM_SNAPSHOT_ERR_CHECK;
+            return PM_SNAPSHOT_ERR_INVALID;
 
         if (pm_snapshot_is_reserved_region(desc->dst_addr, desc->size))
             return PM_SNAPSHOT_ERR_RESERVED;
@@ -463,7 +461,7 @@ static int32_t pm_can_sleep(void)
     {
         #if CONFIG_PM_DEBUG
         if (pm_env.config->dbg_level >= PM_DBG_VRB)
-            pm_dbg("PM prevent: system\n");
+            pm_dbg("[PM] sleep blocked: locked or not in light-sleep mode\n");
         #endif
         return 0;
     }
@@ -473,7 +471,7 @@ static int32_t pm_can_sleep(void)
     {
         #if CONFIG_PM_DEBUG
         if (pm_env.config->dbg_level >= PM_DBG_VRB)
-            pm_dbg("PM prevent: vrtc\n");
+            pm_dbg("[PM] sleep blocked: vrtc not ready\n");
         #endif
         return 0;
     }
@@ -641,7 +639,11 @@ static void pm_psram_enter_sleep(void)
     psram_cfg_save_and_sleep();
 }
 
+#ifdef CONFIG_PM_HEAP_IN_PSRAM
+void pm_psram_exit_sleep(void)
+#else
 static void pm_psram_exit_sleep(void)
+#endif
 {
     psram_cfg_restore_and_wakeup();
 }
@@ -650,16 +652,42 @@ static void pm_psram_exit_sleep(void)
 void pm_early_dump(const char* err_string, int32_t code)
 {
     pm_restore_context(pm_reg_context);
-    pm_dbg("%s %d\n", err_string, code);
+    pm_dbg("[PM] early fault: %s (%d)\n", err_string, code);
     while(1);
 }
+
+#if CONFIG_PM_DEBUG && PM_CORE_PRIMARY
+/*
+ * Called from the common exception handler. During the wakeup-startup window
+ * a fault lands here before UART has been re-initialised, so revive the UART
+ * (and clocks) from the saved context first, then report the stage we died in.
+ * Outside that window UART is already alive and this is a no-op.
+ */
+void pm_exc_dump(void)
+{
+    uint32_t stage;
+
+    if (!pm_in_wakeup)
+        return;
+
+    pm_restore_context(pm_reg_context);
+
+    stage = PM_STAGE_REG;
+    pm_dbg("[PM] fault during wakeup: %s stage 0x%02x, wake cause 0x%x\n",
+           PM_STAGE_IS_WAKE(stage) ? "wake" : "sleep",
+           PM_STAGE_VALID(stage) ? PM_STAGE_OF(stage) : 0xFFu, pm_wakeup_cause);
+}
+#endif
 
 _PM_RAM_TEXT void pm_sleep_startup(void)
 {
     int32_t *dst = &_mem_copy_func_start, *src = &_mem_copy_func_lma, *end = &_mem_copy_func_end;
     int32_t *cpy_tb_entry, *cpy_tb_end;
 
-    PM_SET_GPIOB(PM_SLEEP_PIN, 1);
+#if CONFIG_PM_DEBUG
+    pm_in_wakeup = 1;
+#endif
+    PM_TRACE(PM_STG_WK_ENTRY);
 #if (CONFIG_CORE_NUM > 1) && (!PM_CORE_PRIMARY)
     pm_set_core_state(PM_CORE_STATE_STARTUP);
     pm_restore_ipc_irq();
@@ -670,13 +698,11 @@ _PM_RAM_TEXT void pm_sleep_startup(void)
 #if PM_CORE_PRIMARY
     IP_AON_CTRL->REG_RAM_PGEN_FRC_REG.bit.RAM_PGEN_FRC_REG = 0;
     IP_AON_CTRL->REG_RAM_PGEN_FRC.bit.RAM_PGEN_FRC = 0;
-#endif
 
-#if PM_CORE_PRIMARY
     BootClock_restore();
     vrtc_set_flag(VRTC_FLAGS_WAITING_RCCALI_DONE);
 #endif
-    PM_SET_GPIOB(PM_SLEEP_PIN, 0);
+    PM_TRACE(PM_STG_WK_CLOCK);
 
     EnableICache();
     EnableDCache();
@@ -686,6 +712,7 @@ _PM_RAM_TEXT void pm_sleep_startup(void)
     __RV_CSR_WRITE(CSR_MNOCB, WIFI_RAM_REGION | 0x1);
     __RWMB();
     __FENCE_I();
+    PM_TRACE(PM_STG_WK_CACHE);
 
     if (((uint32_t)dst >= RV_ILM_BASE) && ((uint32_t)dst < (RV_ILM_BASE + RV_ILM_LEN)))
     {
@@ -700,7 +727,7 @@ _PM_RAM_TEXT void pm_sleep_startup(void)
     pm_psram_exit_sleep();
 #endif
 
-    PM_SET_GPIOB(PM_SLEEP_PIN, 1);
+    PM_TRACE(PM_STG_WK_PSRAM);
 
 #ifdef CONFIG_PM_PSRAM
     int32_t ret;
@@ -709,11 +736,12 @@ _PM_RAM_TEXT void pm_sleep_startup(void)
     if (ret != PM_SNAPSHOT_OK)
         pm_early_dump("snapshort error:", ret);
 #endif
-    PM_SET_GPIOB(PM_SLEEP_PIN, 0);
+    PM_TRACE(PM_STG_WK_SNAPSHOT);
 
 #if PM_CORE_PRIMARY
     flash_init(&pm_arcs_flash_dev, 0, 0);
 #endif
+    PM_TRACE(PM_STG_WK_FLASH);
 
     cpy_tb_entry = &__copy_table_start__;
     cpy_tb_end   = &__copy_table_end__;
@@ -728,7 +756,7 @@ _PM_RAM_TEXT void pm_sleep_startup(void)
             mem_copy((void*)dst, (void*)src, len);
     }
 
-    PM_SET_GPIOB(PM_SLEEP_PIN, 1);
+    PM_TRACE(PM_STG_WK_COPYTABLE);
 //    ECLIC_Init();//mth
     ECLIC_SetCfgNlbits(__ECLIC_INTCTLBITS);
     pm_wakeup_cause = pm_get_wakeup_cause();
@@ -757,7 +785,7 @@ _PM_RAM_TEXT void pm_sleep_startup(void)
 
     irq_vectors_reinit();
     ECLIC_SetShvIRQ(SysTimerSW_IRQn, ECLIC_VECTOR_INTERRUPT);
-    PM_SET_GPIOB(PM_SLEEP_PIN, 0);
+    PM_TRACE(PM_STG_WK_IRQ);
     __light_sleep_restore();
 }
 
@@ -821,6 +849,11 @@ int32_t pm_internal_register(int32_t type, int32_t id, pm_handler_ops_t *ops)
 
     if (ops == NULL)
         return -1;
+    /* check if pm env was initialized */
+    if (!pm_env.config){
+        pm_err("ERR: pm was not initialized !!! \n");
+        return -1;
+    }
 
     new_node = rtos_malloc(sizeof(pm_handler_t));
     if (new_node == NULL)
@@ -914,7 +947,6 @@ static void pm_light_sleep_prepare(uint32_t sleep_time)
     HAL_PMU_ClearWakeUpCause();
     BootClock_save();
     pm_set_wakeup_source();
-    pm_set_wakeup_entry((uint32_t)__light_sleep_entry);
     pm_ram_retention(0xDFF);
 
     if (pm_env.config->auto_mode)
@@ -923,7 +955,6 @@ static void pm_light_sleep_prepare(uint32_t sleep_time)
     pm_mbx_default_priority = ECLIC_GetLevelIRQ(IRQ_MAILBOX_2_VECTOR);
     ECLIC_SetLevelIRQ(IRQ_MAILBOX_2_VECTOR, configMAX_SYSCALL_INTERRUPT_PRIORITY);
     amp_app_status_clear(AMP_APP_STATUS_VRTC_ALERT);
-    pm_set_wakeup_entry((uint32_t)__light_sleep_entry);
 #endif
 }
 
@@ -946,7 +977,8 @@ static int32_t pm_hw_execute_sleep(TickType_t xExpectedIdleTime)
     * it will cause a hardware state machine error. Therefore, the AON timer IRQ must be disabled
     */
     ECLIC_DisableIRQ(IRQ_AON_TIMER_VECTOR);
-    PM_SET_GPIOB(PM_SLEEP_PIN, 0);
+    pm_set_wakeup_entry((uint32_t)__light_sleep_entry);
+    PM_TRACE_G(PM_STG_SLEEP_HW);
     HAL_PMU_ConfigDeepSleepMode(PMU_SLEEPMODE_MODE2, PMU_HOLDENTRY_WFI);
 
 #ifdef CONFIG_PM_PSRAM
@@ -954,26 +986,37 @@ static int32_t pm_hw_execute_sleep(TickType_t xExpectedIdleTime)
     pm_psram_enter_sleep();
 #endif
 
+    PM_TRACE_G(PM_STG_SLEEP_WFI);
     __light_sleep_save();
-    PM_SET_GPIOB(PM_SLEEP_PIN, 1);
+
+    if (pm_wakeup_cause)
+    {
+        PM_TRACE(PM_STG_WK_RESTORE);
+    }
+    else
+    {
+        PM_TRACE_G(PM_STG_WK_RESTORE);
+    }
 #else
+    pm_set_wakeup_entry((uint32_t)__light_sleep_entry);
 #ifdef CONFIG_PM_PSRAM
     pm_snapshot_save();
     HAL_FlushDCache();
     __RWMB();
 #endif
-    PM_SET_GPIOB(PM_SLEEP_PIN, 0);
+    PM_TRACE_G(PM_STG_SLEEP_HW);
     pm_set_core_state(PM_CORE_STATE_IDLE);
     pm_allow_other_core_sleep();
     __set_wfi_sleepmode(WFI_DEEP_SLEEP);
     ipc_send_signal(IPC_SIG_ENTER_IDLE);
+    PM_TRACE_G(PM_STG_SLEEP_WFI);
     __light_sleep_save();
     pm_prevent_other_core_sleep();
     /*Restore registers to receive Inter-Core interrupts*/
     if (pm_wakeup_cause)
         pm_restore_context(pm_reg_context);
 
-    PM_SET_GPIOB(PM_SLEEP_PIN, 1);
+    PM_TRACE_G(PM_STG_WK_RESTORE);
 
     pm_set_core_state(PM_CORE_STATE_ACTIVE);
 #endif
@@ -992,11 +1035,15 @@ static void pm_light_sleep_restore(uint32_t sleep_time)
         ECLIC_EnableIRQ(IRQ_AON_TIMER_VECTOR);
     }
 
+    PM_TRACE(PM_STG_WK_WAKE_HOOK);
     pm_execute_wake_handler(sleep_time, pm_wakeup_cause);
 
-#if defined(CONFIG_PM_PSRAM)
+#if defined(CONFIG_PM_PSRAM) && !defined(CONFIG_PM_HEAP_IN_PSRAM)
     if (pm_wakeup_cause == 0)
         pm_psram_exit_sleep();
+#elif defined(CONFIG_PM_HEAP_IN_PSRAM)
+    /* warm 路径(pm_wakeup_cause==0)已在 __restore_from_wfi 中唤醒 PSRAM;
+     * 冷路径(cause!=0)在 pm_sleep_startup 中唤醒。此处无需再唤醒。 */
 #endif
 
 #if (CONFIG_CORE_NUM > 1)
@@ -1031,8 +1078,11 @@ static void pm_light_sleep(TickType_t xExpectedIdleTime)
         if (pm_env.core_ctx[PM_CORE_CUR].cross_core_lock)
             goto FAILED_TO_SLEEP;
 #endif
+        PM_TRACE(PM_STG_SLEEP_ENTER);
         SysTimer_ClearSWIRQ();
+        PM_TRACE(PM_STG_SLEEP_DEVOFF);
         pm_execute_enter_handler(xExpectedIdleTime, PM_MODE_LIGHT_SLEEP);
+        PM_TRACE(PM_STG_SLEEP_PREPARE);
         pm_light_sleep_prepare(xExpectedIdleTime);
         pm_wakeup_cause = 0;
         system_timer = SysTimer_GetLoadValue();
@@ -1052,7 +1102,6 @@ static void pm_light_sleep(TickType_t xExpectedIdleTime)
             #endif
             SysTimer_SetLoadValue(system_timer + sleep_time);
         }
-        PM_SET_GPIOB(PM_SLEEP_PIN, 0);
         SysTimer_Start();
         pm_light_sleep_restore(sleep_time);
 
@@ -1060,8 +1109,12 @@ static void pm_light_sleep(TickType_t xExpectedIdleTime)
         vTaskStepTick(complete_tick_periods);
         vPortSetupTimerInterrupt();
 
+        PM_TRACE(PM_STG_WK_EXIT_HOOK);
         pm_execute_exit_handler(sleep_time, pm_wakeup_cause);
-        PM_SET_GPIOB(PM_SLEEP_PIN, 1);
+        PM_TRACE(PM_STG_ACTIVE);
+#if CONFIG_PM_DEBUG
+        pm_in_wakeup = 0;
+#endif
 #if PM_GPIO_ACTIVE_DET
         pm_env.wakeup_time = rtos_get_sys_us();
 #endif
@@ -1069,16 +1122,16 @@ static void pm_light_sleep(TickType_t xExpectedIdleTime)
 #if CONFIG_PM_DEBUG
         if (pm_env.config->dbg_level && pm_env.config->dbg_level <= PM_DBG_MAX)
         {
-            pm_dbg("wk:%u cause:0x%x\n", sleep_time, pm_wakeup_cause);
+            pm_dbg("[PM] woke after %u us, cause 0x%x\n", sleep_time, pm_wakeup_cause);
             if (pm_env.config->dbg_level >= PM_DBG_INF)
             {
                 for (int32_t i = 0; i < sizeof(pm_irq_status) / sizeof(uint32_t); i++)
                 {
                     if (pm_irq_status[i])
-                        pm_dbg("irq[%d]=0x%x\n", i, pm_irq_status[i]);
+                        pm_dbg("[PM]   pending irq[%d] 0x%08x\n", i, pm_irq_status[i]);
                 }
                 if (pm_env.config->dbg_level >= PM_DBG_VRB)
-                    pm_dbg("sleep:%u wake:%u\n", sleep_start, sleep_end);
+                    pm_dbg("[PM]   slept %u -> %u us\n", (uint32_t)sleep_start, (uint32_t)sleep_end);
             }
         }
 #endif
@@ -1099,6 +1152,7 @@ FAILED_TO_SLEEP:
     SysTimer_Start();
     SysTick_Reload(SYSTICK_TICK_CONST);
     __WFI();
+    PM_TRACE(PM_STG_ACTIVE);
     #if !PM_CORE_PRIMARY
     vPortExitCritical();
     #endif
@@ -1130,7 +1184,7 @@ int32_t pm_impl_init(void)
     pm_env_ready = false;
     memset(&pm_env, 0, sizeof(struct pm_env_t));
 #if PM_CORE_PRIMARY
-#if PM_GPIO_DBG
+#if PM_TRACE_GPIO_ON || PM_TRACE_HB_ON
     int32_t i = 0, pin_num[] = {0<<2, 1<<2, 4<<2, 7<<2, 8<<2, 9<<2, -1};
     volatile union AON_IOMUX_REG_PAD_AON_GPIOB_00 *ptr;
 

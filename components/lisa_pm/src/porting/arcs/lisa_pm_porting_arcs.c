@@ -43,7 +43,7 @@ static void lisa_pm_porting_arcs_register_default_snapshots(void)
         if (size == 0) {
             continue;
         }
-        int32_t ret = pm_register_snapshort_region(
+        int32_t ret = pm_register_snapshot_region(
             (uint32_t)regs[i].start, (uint32_t)size,
             PM_SNAPSHOT_REGION_VALID | PM_SNAPSHOT_REGION_RESTORE_EN);
         /* ILM/DLM 是 SoC 基础区域，注册失败属于配置 bug：

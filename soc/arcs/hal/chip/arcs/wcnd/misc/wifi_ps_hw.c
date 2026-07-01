@@ -17,6 +17,11 @@
 #include "arcs_ap.h"
 #include "wifi_ps_hw.h"
 #include "rf_drv.h"
+#if defined(CONFIG_PM) && (CONFIG_PM)
+#include "pm.h"
+#endif
+
+extern void wifi_pm_dev_ops_register(void *pm_dev_register, void *pm_dev_get_startup_time);
 
 extern void wifi_ps_hw_register(struct wifi_ps_hw_ops *ops);
 
@@ -109,6 +114,12 @@ int32_t wifi_ps_hw_init(void)
 	};
 
     wifi_ps_hw_register(&ops);
+
+#if defined(CONFIG_PM) && (CONFIG_PM)
+    wifi_pm_dev_ops_register(pm_device_register, pm_get_startup_time);
+#else
+    wifi_pm_dev_ops_register(NULL, NULL);
+#endif
 
     /*wifi aon cfg*/
     IP_AON_CTRL->REG_AON_WF_CTRL1.bit.CFG_BEACONINT  = 100;

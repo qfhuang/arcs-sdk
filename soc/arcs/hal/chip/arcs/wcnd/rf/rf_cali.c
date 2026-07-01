@@ -670,7 +670,6 @@ fail:
 }
 #endif
 
-#if RFCALI_WF_EN == 1
 int8_t rf_cali_calc_delta_db(uint32_t uPower)
 {
     int8_t delta_db = -1;
@@ -721,9 +720,7 @@ int8_t rf_cali_self_adj_gain(int8_t pwr_idx)
     CLOGI("final pwr_idx=%d, power=%d, meas_time=%d\n", pwr_idx, uPower, meas_time);
     return 0;
 }
-#endif /* RFCALI_WF_EN: rf_cali_calc_delta_db, rf_cali_self_adj_gain */
 
-#if RFCALI_WF_EN == 1
 __STATIC void rf_cali_txdpd_print_para(uint8_t tbl_idx, int8_t pwr_idx, complexint16 *cParaEst)
 {
         char msg[200], *p_msg=&msg[0];
@@ -946,8 +943,12 @@ __STATIC int8_t rf_cali_txdpd_one(uint8_t tbl_idx, int8_t pwr_idx, uint8_t iter_
     #if defined(CALI_CHECK_RESULT)
         dpd_res = rf_cali_check_dpd_result(cParaEst);
         if (dpd_res) {
-            CLOGW("TXDPD abort since cParaEst out of range\n");
-            memcpy(cParaEst, cLegcyPara, MAX_PARALEN*sizeof(int32_t));
+            CLOGW("TXDPD abort since cParaEst out of range, use default para!\n");
+            for (int i = 0; i < MAX_PARALEN; i++) {
+                cParaEst[i].re = 0;
+                cParaEst[i].im = 0;
+            }
+            cParaEst[0].re = 512;
         }
         else {
             dpd_itr++;
@@ -958,6 +959,7 @@ __STATIC int8_t rf_cali_txdpd_one(uint8_t tbl_idx, int8_t pwr_idx, uint8_t iter_
         rf_cali_txdpd_print_para(tbl_idx, pwr_idx, cParaEst);
         CLOGI("dpd_itr=%d\n", dpd_itr);
     }
+
     if (dpd_para_est)
         memcpy(dpd_para_est, cParaEst, 15*sizeof(int32_t));
     return 0;
@@ -1094,13 +1096,16 @@ __STATIC int8_t rf_cali_txdpd_process_upper_table(complexint16* dpd_para_est_upd
     #if defined(CALI_CHECK_RESULT)
         dpd_res = rf_cali_check_dpd_result(dpd_para_est_update);
         if (dpd_res) {
-            CLOGW("TXDPD upper table abort since params out of range\n");
-        } else
-    #endif
-        {
-            cali->txdpd_result(upper_pred_lut_idx, dpd_para_est_update);
-            rf_cali_txdpd_print_para(upper_pred_lut_idx, upper_pwr_tssi, dpd_para_est_update);
+            CLOGW("TXDPD upper table abort since params out of range, use default para!\n");
+            for (int i = 0; i < MAX_PARALEN; i++) {
+                dpd_para_est_update[i].re = 0;
+                dpd_para_est_update[i].im = 0;
+            }
+            dpd_para_est_update[0].re = 512;
         }
+    #endif
+        cali->txdpd_result(upper_pred_lut_idx, dpd_para_est_update);
+        rf_cali_txdpd_print_para(upper_pred_lut_idx, upper_pwr_tssi, dpd_para_est_update);
     }
     return 0;
 }
@@ -1319,7 +1324,6 @@ __STATIC int32_t rf_cali_bootup_proc_wf(void)
 
     return 0;
 }
-#endif /* RFCALI_WF_EN: WiFi calibration functions (txdpd, ppacap, bootup_proc_wf) */
 
 #if defined(RFCALI_BT_EN)
 void rf_cali_rxdcoc_bt()
@@ -1427,7 +1431,6 @@ __STATIC int32_t rf_cali_bootup_proc_bt(void)
 }
 #endif
 
-#if RFCALI_WF_EN == 1
 __STATIC int8_t rf_cali_ppacap_proc(void)
 {
     CLOGI("rf_cali_ppacap_proc\n");
@@ -1502,7 +1505,6 @@ __STATIC int32_t rf_cali_runtime_proc(uint32_t log_level)
         cloglvl = saved_cloglvl;
     return 0;
 }
-#endif /* RFCALI_WF_EN: ppacap_proc, ppacap_update_nv, runtime_proc */
 
 int32_t ls_rf_cali_probe(rf_cali_runtime *do_rfcali, void *params)
 {
@@ -1654,27 +1656,17 @@ int32_t ls_rf_cali_proc(void)
 #endif
 
 #if (RFCALI_WF_EN == 1) || (RFCALI_BT_EN == 1)
-    /* Shared RF bypass clock -- required by both WiFi and BT calibration */
     wf_macbyp_clken_set(1);
     wf_crm_rcclkforce_setf(1);
-#if RFCALI_WF_EN == 1
-    /* WiFi DFE (NEW_DFE) init -- only needed for WiFi calibration path */
     newriu_init();
-#if defined(MFG_RF_TEST)
+    #if defined(MFG_RF_TEST)
     if (!p->txiq_disable) {
         rf_cali_txiq(TXIQ_LOW_PWR_CAL_DBM);
         rf_cali_txiq(TXIQ_MID_PWR_CAL_DBM);
         rf_cali_txiq(TXIQ_HIGH_PWR_CAL_DBM);
     }
-#endif
-#endif
-#if RFCALI_WF_EN == 1
+    #endif
 #if !defined(RF_SELF_CALI_FROM_NV)
-  #if !defined(WIFI_RAM_ATE) && !defined(RF_SELF_CALI_WRITE_TO_NV)
-    ls_rf_set_channel(2442);
-    rf_udelay(100);
-    rf_cali_runtime_proc(-1);
-  #endif
 #else
 #if RF_BOARD_VER == 2
     goto selfcali_bail;
@@ -1685,7 +1677,6 @@ int32_t ls_rf_cali_proc(void)
     res = rf_selfcali_one_time_proc(1);
 selfcali_bail:
 #endif
-#endif /* RFCALI_WF_EN: runtime calibration */
 #endif
 
 #if RFCALI_BT_EN == 1

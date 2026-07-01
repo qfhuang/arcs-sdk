@@ -71,7 +71,8 @@ enum {
     PM_SNAPSHOT_ERR_NOSPACE = -5,
     PM_SNAPSHOT_ERR_MAGIC = -6,
     PM_SNAPSHOT_ERR_CHECK = -7,
-    PM_SNAPSHOT_ERR_RESERVED = -8,
+    PM_SNAPSHOT_ERR_INVALID = -8,
+    PM_SNAPSHOT_ERR_RESERVED = -9,
 };
 
 enum {
@@ -190,10 +191,14 @@ int32_t pm_get_sleep_config(pm_sleep_config_t *sleep_config);
 
 int32_t pm_set_sleep_config(pm_sleep_config_t *sleep_config);
 
-int32_t pm_register_snapshort_region(uint32_t dst_addr, uint32_t size, uint32_t flags);
+int32_t pm_register_snapshot_region(uint32_t dst_addr, uint32_t size, uint32_t flags);
+
+uint64_t pm_get_startup_time(void);
 
 void pm_force_ap_off(void);
 
 void pm_force_ap_on(void);
+
+void pm_wakeup_other_core(void);
 
 #endif  /* _PM_IMPL_H_ */

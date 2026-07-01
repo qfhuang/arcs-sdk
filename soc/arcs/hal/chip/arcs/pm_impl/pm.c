@@ -82,7 +82,7 @@ int32_t pm_register_gpio_retention(uint32_t pad, uint32_t gpio)
     return ret;
 }
 
-int32_t pm_register_snapshort_region(uint32_t dst_addr, uint32_t size, uint32_t flags)
+int32_t pm_register_snapshot_region(uint32_t dst_addr, uint32_t size, uint32_t flags)
 {
     #ifdef CONFIG_PM_PSRAM
     return pm_snapshot_add_region(dst_addr, size, flags);
@@ -156,6 +156,11 @@ int32_t pm_lock_release(pm_lock_t lock)
     }
 
     return 0;
+}
+
+void pm_wakeup_other_core(void)
+{
+    ipc_send_signal(IPC_SIG_WAKEUP);
 }
 
 int32_t pm_set_config(pm_config_t *config)

@@ -320,6 +320,13 @@ endif
 ifeq ("$(strip $(CFG_AMP_IPC_MRPC_SERVER_LUNA))", "1")
 CFLAGS += -DCFG_AMP_IPC_MRPC_SERVER_LUNA=1
 endif
+ifeq ("$(strip $(CFG_AMP_IPC_BUS))", "1")
+CFLAGS += -DCFG_AMP_IPC_BUS=1
+endif
+ifeq ("$(strip $(CFG_AMP_IPC_BUS_DEMO))", "1")
+CFLAGS += -DCFG_AMP_IPC_BUS=1
+CFLAGS += -DCFG_AMP_IPC_BUS_DEMO=1
+endif
 endif
 
 ifeq ("$(CFG_FLASH_IF)", "1")
@@ -380,6 +387,18 @@ ifeq ("$(strip $(CONFIG_PM_DEBUG))", "1")
 CFLAGS += -DCONFIG_PM_DEBUG=1
 endif
 
+ifeq ("$(strip $(CONFIG_PM_PSRAM))", "1")
+CFLAGS += -DCONFIG_PM_PSRAM=1
+endif
+
+ifeq ("$(strip $(CONFIG_PM_HEAP_IN_PSRAM))", "1")
+CFLAGS += -DCONFIG_PM_HEAP_IN_PSRAM=1
+endif
+
+endif
+
+ifeq ("$(strip $(CFG_MQTT_TEST))", "1")
+CFLAGS += -DCFG_MQTT_TEST=1
 endif
 
 ifeq ("$(strip $(CONFIG_DEEP_SLEEP))", "1")
@@ -390,7 +409,10 @@ ifeq ("$(strip $(CONFIG_GPIO_ADC_TEST))", "1")
 CFLAGS += -DCONFIG_GPIO_ADC_TEST=1
 endif
 
-ifeq ($(CONFIG_PM_PSRAM), 1)
-CFLAGS += -DCONFIG_PM_PSRAM=1
-export CONFIG_PM_PSRAM
+ifeq ("$(strip $(CFG_IPC_TEST_CASE))", "1")
+CFLAGS += -DCFG_IPC_TEST_CASE=1
+endif
+
+ifeq ("$(strip $(CONFIG_AON_LDO_TUNE))", "1")
+CFLAGS += -DCONFIG_AON_LDO_TUNE=1
 endif
