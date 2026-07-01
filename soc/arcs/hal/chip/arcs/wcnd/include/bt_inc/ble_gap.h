@@ -1101,6 +1101,13 @@ typedef struct bt_gap_cb
      ****************************************************************************************
      */
     void (*cb_bt_discover_ind)(gap_bdaddr_t *peer_addr, uint16_t clk_off, int8_t rssi, uint8_t mode, uint32_t cod, struct gap_dev_name *name);
+    /**
+     ****************************************************************************************
+     * @brief Handles sniff mode change event from the GAP
+     ****************************************************************************************
+     */
+    void (*cb_bt_sniff_change_ind)(uint8_t conidx, uint8_t status, uint8_t cur_mode, uint16_t interv);
+
 }bt_gap_cb_t;
 
 /*

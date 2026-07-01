@@ -236,3 +236,37 @@ uint8_t *bt_stack_vbat_percent_get(void)
     static uint8_t vbat_percent = 80;
     return &vbat_percent;
 }
+
+uint8_t bt_stack_ble_adv_search_data(uint8_t length, uint8_t *p_data, uint8_t search_type, uint8_t *search_len, uint8_t **search_data)
+{
+    uint8_t status = 1;
+    uint8_t *p_cursor = p_data;
+    uint8_t *p_end_cursor = p_data + length;
+
+    ///begain search every adv data.
+    while ((p_cursor + 1) < p_end_cursor)
+    {
+        ///AD type
+        uint8_t ad_type = *(p_cursor + 1);
+
+        //CLOGD("dongle_adv_search_data,type:%d,%d,%d", ad_type, search_type, *p_cursor);
+        if (ad_type == search_type)
+        {
+            ///get adv data len
+            *search_len = *p_cursor;
+            *search_data = p_cursor + 1;
+            break;
+        }
+        /* Go to next advertising info */
+        p_cursor += (*p_cursor + 1);
+    }
+
+    /// not find adv type that we hope.
+    if (p_cursor == p_end_cursor)
+    {
+         status = 0;
+    }
+
+    return (status);
+}
+

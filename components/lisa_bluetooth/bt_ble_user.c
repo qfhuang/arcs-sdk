@@ -283,6 +283,24 @@ void bt_stack_ble_enable_cmp(uint16_t status)
     lisa_ble_notify_enable_cmp(status);
 }
 
+///actv         0:stop, 1:start
+///resquester   0:auto, 1:user
+void bt_stack_ble_actv_ind(uint8_t actv, uint8_t type, uint8_t actv_id, uint8_t resquester, int16_t status)
+{
+    switch(type)
+    {
+        case GAPM_ACTV_TYPE_ADV :
+        case GAPM_ACTV_TYPE_SCAN :
+        case GAPM_ACTV_TYPE_INIT :
+        case GAPM_ACTV_TYPE_PER_SYNC :
+        {
+            CLOGD("ble actv :act-type-id:%d-%d-%d,req:%d,sta:0x%x", actv, type, actv_id, resquester, status);
+        }
+        break;
+        default : break;
+    }
+}
+
 void bt_stack_ble_conn_ind(uint8_t conidx, uint16_t conhdl, gap_bdaddr_t *peer_addr)
 {
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();

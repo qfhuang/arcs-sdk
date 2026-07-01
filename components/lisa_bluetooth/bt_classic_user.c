@@ -367,6 +367,22 @@ void bt_stack_classic_enable_cmp(uint16_t status)
 #endif
 }
 
+///actv         0:stop, 1:start
+///resquester   0:auto, 1:user
+void bt_stack_bt_actv_ind(uint8_t actv, uint8_t type, uint8_t actv_id, uint8_t resquester, int16_t status)
+{
+    switch(type)
+    {
+        case GAPM_ACTV_TYPE_DISCOVERY :
+        case GAPM_ACTV_TYPE_CONNECT:
+        {
+            CLOGD("bt actv stop:act-type-id:%d-%d-%d,req:%d,sta:0x%x", actv, type, actv_id, resquester, status);
+        }
+        break;
+        default : break;
+    }
+}
+
 /**
  * @brief 蓝牙经典连接指示
  */
@@ -481,6 +497,19 @@ void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status)
 void bt_stack_classic_info_ind(uint8_t conidx, uint8_t type, ble_info_data_t *data)
 {
 
+}
+
+void bt_stack_sniff_change_ind(uint8_t conidx, uint8_t status, uint8_t mode, uint16_t interval)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+    CLOGD("bt_stack_sniff_change_ind,idx:%d,sta:0x%x,mode:%d,int:%d", conidx, status, mode, interval);
+    if(stack_env->bt_classic_connected && stack_env->bt_open == BT_STATE_OPENED)
+    {
+        if(status == 0)
+        {
+            stack_env->bt_classic_sniff_mode = mode;
+        }
+    }
 }
 
 /* ========================================================================

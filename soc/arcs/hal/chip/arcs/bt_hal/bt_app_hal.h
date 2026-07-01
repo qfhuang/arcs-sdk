@@ -36,6 +36,12 @@ typedef struct ble_hogpd_info
     uint8_t              value[__ARRAY_EMPTY];
 }ble_hogpd_info_t;
 
+typedef struct bt_open_info
+{
+    ///  app type.
+    uint8_t              type;
+}bt_open_info_t;
+
 typedef struct ble_adv_info
 {
     ///  app adv id.
