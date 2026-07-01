@@ -1,8 +1,8 @@
 # ARCS SDK Rust Adapter — CMake integration.
 #
 # The `arcs` crate is rlib-only. Per-sample staticlib builds (orchestrated
-# by rust_sample.cmake / listenai_maybe_enable_rust_target in Task A6)
-# bundle the arcs rlib code together with the sample's own code, so this
+# by rust_sample.cmake / listenai_maybe_enable_rust_target) bundle the arcs
+# rlib code together with the sample's own code, so this
 # directory does NOT produce a CMake-linkable artifact for arcs itself.
 #
 # Responsibilities:
@@ -15,10 +15,9 @@
 cmake_minimum_required(VERSION 3.20)
 
 # ── Once-guard for multi-sample builds ─────────────────────────────────
-if(DEFINED ARCS_RUST_CMAKE_INCLUDED)
+if(TARGET arcs-rust-glue)
     return()
 endif()
-set(ARCS_RUST_CMAKE_INCLUDED TRUE CACHE INTERNAL "modules/rust CMakeLists included")
 
 # ── Find cargo (with HINTS for keg-only rustup installs) ───────────────
 find_program(CARGO_BIN cargo
@@ -49,8 +48,9 @@ add_custom_target(arcs_rust_check
     COMMENT "Validating arcs Rust crate compiles (cargo check)")
 
 # ── C shim: forwards Rust log calls to easylogger ──────────────────────
-# Built as an OBJECT library; samples that pull in arcs-rust-glue
-# automatically get this shim linked in.
+# Built as an OBJECT library. rust_app.cmake reuses this target's source list
+# and compile usage requirements when SDK link paths cannot consume OBJECT
+# libraries directly.
 
 add_library(arcs-rust-glue OBJECT
     ${ARCS_RUST_DIR}/arcs/glue/arcs_rust_log.c
@@ -77,5 +77,5 @@ target_include_directories(arcs-rust-glue PRIVATE
     $ENV{ARCS_BASE}/modules/fs/port/include
     $ENV{ARCS_BASE}/modules/fs/disk/include)
 
-# Task A6 will add `listenai_maybe_enable_rust_target()` to rust_sample.cmake
-# which orchestrates per-sample cargo build + linking.
+# rust_app.cmake contains the shared staticlib build/link helper; thin wrappers
+# such as rust_sample.cmake provide SDK sample defaults.

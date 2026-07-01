@@ -17,7 +17,7 @@ crate-type = ["rlib"]
 [dependencies]
 log.workspace          = true
 heapless.workspace     = true
-arcs-macros            = { path = "../arcs-macros" }
+arcs-macros.workspace  = true
 embedded-hal           = { workspace = true, optional = true }
 embedded-io            = { workspace = true, optional = true }
 embedded-storage       = { workspace = true, optional = true }

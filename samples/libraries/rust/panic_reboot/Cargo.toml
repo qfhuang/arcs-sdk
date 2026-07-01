@@ -2,13 +2,15 @@
 name    = "rust_panic_reboot"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.83"
+license = "Apache-2.0"
+
+[workspace]
 
 [lib]
 crate-type = ["staticlib"]
 path       = "src/lib.rs"
 
 [dependencies]
-# Enable the opt-in panic-reboot behaviour: a Rust panic logs then resets
-# (recover) instead of hanging on the SDK fault handler.
-arcs = { path = "../../../../modules/rust/arcs", features = ["panic-reboot"] }
+arcs = { version = "0.1.0", features = ["panic-reboot"] }
 log  = { version = "0.4", default-features = false }

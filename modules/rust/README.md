@@ -133,17 +133,28 @@ glue/  ← C shims for things Rust FFI can't comfortably do
 ```
 
 The `arcs` crate is **rlib-only** (`crate-type = ["rlib"]`); it does not
-produce a standalone `libarcs.a` artifact. Each sample is its own Cargo
-crate of `crate-type = ["staticlib"]` and depends on `arcs` via a path
-dependency. The sample's staticlib (`lib<sample>.a`) bundles the arcs
-rlib code together with the sample's `arcs::entry!`-injected panic
-handler and global allocator.
+produce a standalone `libarcs.a` artifact. Each sample is its own standalone
+Cargo package of `crate-type = ["staticlib"]`; it is intentionally not a member
+of the SDK Rust workspace, so the manifest can be copied out of the SDK tree
+without preserving a fixed `../../../../modules/rust` path. Sample dependencies
+declare normal versions such as `arcs = "0.1.0"`. The CMake helper injects
+local SDK crate paths at build time. The sample's staticlib (`lib<sample>.a`)
+bundles the arcs rlib code together with the sample's `arcs::entry!`-injected
+panic handler and global allocator.
 
-The CMake helper `listenai_maybe_enable_rust_target()` builds the
-sample's staticlib via `cargo build`, then links the resulting `.a` (with
-`--whole-archive` so `#[no_mangle] extern "C"` entry points survive
-linker DCE) together with the `arcs-rust-glue` C OBJECT library into the
-SDK executable.
+The shared CMake helper `rust_app.cmake` contains the reusable Cargo
+staticlib build/link logic. `rust_sample.cmake` keeps the sample-facing
+`listenai_maybe_enable_rust_target()` wrapper, builds the selected manifest via
+`cargo build --manifest-path <sample>/Cargo.toml -p <package>`, and injects
+SDK-local crates such as `arcs` and `arcs-embassy` through a generated Cargo
+patch config file. It then links the resulting `.a` (with `--whole-archive` so
+`#[no_mangle] extern "C"` entry points survive linker DCE) and injects the
+`arcs-rust-glue` target's C shim sources plus compile usage requirements into
+the SDK executable. This avoids directly linking the OBJECT target on SDK link
+paths that would otherwise turn it into a `-l` flag. External SDK apps may
+reuse `rust_app.cmake`; set the CMake variable or environment variable
+`ARCS_RUST_DIR` when the helper cannot infer the SDK `modules/rust` directory
+from its own location or `ARCS_BASE`.
 
 Samples live under `samples/libraries/rust/`. Tests live under
 `test/rust/`. C remains the program entry; Rust is invoked as an
@@ -331,7 +342,7 @@ panic handler calls `arcs::reboot()` so the device **recovers** instead of
 hanging. Enable it per-sample:
 
 ```toml
-arcs = { path = "...", features = ["panic-reboot"] }
+arcs = { version = "0.1.0", features = ["panic-reboot"] }
 ```
 
 See `samples/libraries/rust/panic_reboot` (on-board verified on `arcs_evb`:
@@ -456,15 +467,28 @@ The `Cargo.toml` skeleton:
 name    = "my_sample"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.83"
+license = "Apache-2.0"
+
+[workspace]
 
 [lib]
 crate-type = ["staticlib"]
 path       = "src/lib.rs"
 
 [dependencies]
-arcs = { path = "../../../../modules/rust/arcs" }
+arcs = "0.1.0"
 log  = { version = "0.4", default-features = false }
 ```
+
+Regular Rust samples under `samples/libraries/rust/` are standalone packages.
+Adding a normal sample should not require editing `modules/rust/Cargo.toml`.
+The empty `[workspace]` table makes the sample its own workspace root, avoiding
+accidental capture by any parent workspace after copy-out. The checked-in
+`Cargo.lock` belongs to that sample app; SDK-local crates are supplied by
+`rust_sample.cmake` through Cargo `--config` path patches. `fpu_hardfloat` uses
+the same dependency style but keeps its sample-local nightly/build-std
+toolchain and `.cargo/config.toml`.
 
 ## Adding a sys binding for a new C header
 

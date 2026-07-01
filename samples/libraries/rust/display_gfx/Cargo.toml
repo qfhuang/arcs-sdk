@@ -2,14 +2,16 @@
 name    = "rust_display_gfx"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.83"
+license = "Apache-2.0"
+
+[workspace]
 
 [lib]
 crate-type = ["staticlib"]
 path       = "src/lib.rs"
 
 [dependencies]
-arcs = { path = "../../../../modules/rust/arcs" }
+arcs = "0.1.0"
 log  = { version = "0.4", default-features = false }
-# High-level 2D graphics (shapes, text); renders into arcs::display::FrameBuffer
-# via its embedded-graphics-core DrawTarget impl.
 embedded-graphics = "0.8"

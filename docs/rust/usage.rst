@@ -3,10 +3,11 @@ Rust 模块本体与关键文件
 
 Rust 支持的核心文件如下：
 
-- ``modules/rust/CMakeLists.txt``：负责发现 ``cargo``、缓存 ``ARCS_RUST_DIR``、构建 ``arcs-rust-glue`` C OBJECT 库
-- ``modules/rust/rust_sample.cmake``：提供 ``listenai_maybe_enable_rust_target()`` helper，编译 sample 的 staticlib 并链接到 SDK 可执行文件
+- ``modules/rust/CMakeLists.txt``：负责发现 ``cargo``、缓存 ``ARCS_RUST_DIR``、声明 ``arcs-rust-glue`` C OBJECT target 的源码与编译配置
+- ``modules/rust/rust_app.cmake``：通用 Rust staticlib 构建/链接 helper，可被 SDK sample 与 SDK 外部 app 复用
+- ``modules/rust/rust_sample.cmake``：SDK sample 的薄封装，提供 ``listenai_maybe_enable_rust_target()`` 默认参数
 - ``modules/rust/rust-toolchain.toml``：锁定 Rust 1.83.0 与 ``riscv32imac-unknown-none-elf`` 目标
-- ``modules/rust/Cargo.toml``：工作区根，目前仅包含 ``arcs`` 一个成员
+- ``modules/rust/Cargo.toml``：SDK Rust 工作区根，仅包含 ``arcs`` / ``arcs-macros`` / ``arcs-embassy`` 等 SDK Rust crate
 - ``modules/rust/arcs/Cargo.toml``：``arcs`` crate 包定义（``crate-type = ["rlib"]``）
 - ``modules/rust/arcs/src/lib.rs``：``arcs`` crate 入口，re-export 公共能力
 - ``modules/rust/arcs/glue/``：C 侧 shim，桥接日志、device API 等无法直接用 Rust FFI 表达的接口
@@ -77,7 +78,8 @@ CMake 配置阶段会直接报错并提示如下内容：
 
 另外 ``arcs/glue/`` 提供少量 C shim（如 ``arcs_rust_log.c`` 转发到
 ``easylogger``、``arcs_rust_dev.c`` 暴露 device 内部字段），由
-``arcs-rust-glue`` OBJECT 库编译并随 sample 链接。
+``arcs-rust-glue`` OBJECT target 统一声明源码与编译配置；sample helper
+复用该 target 的源码和编译使用需求注入到当前目标。
 
 详见 ``modules/rust/README.md`` 的 “Architecture” 与 “Adding a sys binding for a new C header” 章节。
 
@@ -193,14 +195,24 @@ opt-in cargo feature ``panic-reboot`` 改为：记录后调用 ``arcs::reboot()`
 - 引入 ``modules/rust`` 子目录（once-guard），构建出 ``arcs-rust-glue``
   OBJECT 库
 - 解析 sample 的 ``Cargo.toml`` 里 ``[package].name``
-- 调用 ``cargo build --profile <release|dev> -p <pkg>`` 生成
+- sample 是独立 Cargo package，``Cargo.toml`` 不声明指向
+  ``modules/rust`` 的相对 ``package.workspace``；helper 在构建时生成临时
+  Cargo patch config 文件，并通过 ``--config <file>`` 注入 SDK 本地 crate
+  路径
+- 默认使用 ``modules/rust`` 的 stable toolchain 与 ``.cargo/config.toml``；
+  像 ``fpu_hardfloat`` 这种带 sample-local ``rust-toolchain.toml`` 或
+  ``.cargo/config.toml`` 的样例则使用自身目录，以保留 nightly/build-std
+  配置
+- 调用 ``cargo build --manifest-path <sample>/Cargo.toml --profile <release|dev> -p <pkg>`` 生成
   ``lib<pkg>.a``
 - 创建 IMPORTED 目标并以 ``-Wl,--whole-archive`` 形式链接到 ``${TARGET}``
-- 同时把 ``arcs-rust-glue`` 链入 ``${TARGET}``
+- 复用 ``arcs-rust-glue`` target 的源码、include、宏、编译选项与 linked usage
+  requirements，把 C shim 直接加入 ``${TARGET}``，避免部分 SDK 链接路径把
+  OBJECT target 转成 ``-l`` 标志
 
 ``arcs`` crate 自身是 ``crate-type = ["rlib"]``，并不产出独立的
-``libarcs.a``。Sample 的 staticlib 通过 cargo 的 path 依赖把 ``arcs`` 的
-rlib 代码一起打包进 ``lib<pkg>.a``，``arcs::entry!`` 注入的
+``libarcs.a``。Sample 的 staticlib 通过普通版本依赖（由 helper patch 到 SDK
+本地 path）把 ``arcs`` 的 rlib 代码一起打包进 ``lib<pkg>.a``，``arcs::entry!`` 注入的
 ``#[panic_handler]`` / ``#[global_allocator]`` 也在 sample 这一侧。
 ``--whole-archive`` 是为了避免 ``#[no_mangle] extern "C"`` 入口符号被
 linker DCE 消除。
@@ -226,7 +238,33 @@ linker DCE 消除。
 最小工作流
 ----------
 
-1. 在 sample 目录下创建 ``Cargo.toml``（``crate-type = ["staticlib"]``，``arcs`` 走 path 依赖）
+1. 在 sample 目录下创建独立 ``Cargo.toml``（``crate-type = ["staticlib"]``；
+   空 ``[workspace]`` 避免 copy-out 后被父级 workspace 捕获；SDK crate 路径
+   由 ``rust_sample.cmake`` 在构建时注入）：
+
+   .. code-block:: toml
+
+      [package]
+      name    = "rust_my_sample"
+      version = "0.1.0"
+      edition = "2021"
+      rust-version = "1.83"
+      license = "Apache-2.0"
+
+      [workspace]
+
+      [lib]
+      crate-type = ["staticlib"]
+      path       = "src/lib.rs"
+
+      [dependencies]
+      arcs = "0.1.0"
+      log  = { version = "0.4", default-features = false }
+
+   常规 Rust sample 不再纳入 ``modules/rust/Cargo.toml`` 的 workspace
+   members；新增 sample 不需要修改 SDK Rust workspace。需要 nightly/build-std
+   等特殊工具链的样例可保留 sample-local ``rust-toolchain.toml`` /
+   ``.cargo/config.toml``，例如 ``fpu_hardfloat``。
 2. 创建必备的 ``Kconfig``（``osource "$ARCS_BASE/Kconfig"``）与 ``prj.conf``
    （至少打开 ``CONFIG_LOG_FRONTEND_EASYLOGGER=y``；用到 GPIO/UART 时打开
    ``CONFIG_LISA_GPIO_DEVICE`` / ``CONFIG_LISA_GPIOA`` 等）

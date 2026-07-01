@@ -1,5 +1,4 @@
-# rust_sample.cmake — CMake helper for compiling per-sample Rust crates and
-# linking them into ARCS SDK executables. Counterpart of zig_sample.cmake.
+# rust_sample.cmake - SDK Rust sample wrapper.
 #
 # Usage (in a sample's CMakeLists.txt):
 #   set(LISTENAI_RUST_APP ${CMAKE_CURRENT_SOURCE_DIR})  # dir holding Cargo.toml
@@ -8,133 +7,93 @@
 #   listenai_maybe_enable_rust_target(${PROJECT_NAME})
 #   target_sources(${PROJECT_NAME} PRIVATE src/main.c)
 #
-# Effect:
-#   1. Adds the modules/rust subdirectory (once-guard) — produces the
-#      `arcs-rust-glue` OBJECT library plus cargo discovery (CARGO_BIN,
-#      ARCS_RUST_DIR cache vars, arcs_rust_check validation target).
-#      NOTE: the `arcs` crate is rlib-only, so there is no `arcs-rust`
-#      IMPORTED target. The sample's own staticlib build pulls in the
-#      arcs rlib transitively via Cargo's path dependency.
-#   2. Runs `cargo build` against the sample's own Cargo.toml to produce
-#      lib<pkg>.a where <pkg> is the [package].name in the sample's Cargo.toml.
-#   3. Creates IMPORTED target <TARGET>-rust-app pointing at lib<pkg>.a.
-#   4. Links the sample's .a (whole-archive to preserve #[no_mangle]
-#      extern "C" symbols from dead-code elimination) + arcs-rust-glue
-#      (C shim from modules/rust/CMakeLists.txt) into ${TARGET}.
+# The selected CMake project is still controlled by build.sh -S. Samples are
+# standalone Cargo packages; this wrapper injects SDK crate paths at build time
+# so the manifests do not depend on a fixed relative modules/rust location.
+
+include("${CMAKE_CURRENT_LIST_DIR}/rust_app.cmake")
 
 function(listenai_maybe_enable_rust_target TARGET)
+    cmake_parse_arguments(RUST_TGT "" "CRATE_DIR;WORKSPACE_DIR" "FEATURES" ${ARGN})
+    if(RUST_TGT_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR
+            "Unknown listenai_maybe_enable_rust_target arguments: ${RUST_TGT_UNPARSED_ARGUMENTS}")
+    endif()
+    if(RUST_TGT_CRATE_DIR)
+        set(LISTENAI_RUST_APP ${RUST_TGT_CRATE_DIR})
+    endif()
     if(NOT DEFINED LISTENAI_RUST_APP)
         return()
     endif()
 
-    # ── Once-guard the shared adapter build (cargo discovery + glue) ──
-    # The adapter file uses an internal ARCS_RUST_CMAKE_INCLUDED guard,
-    # but we also gate add_subdirectory on the absence of arcs-rust-glue
-    # so multi-sample top-level builds don't re-enter.
+    arcs_rust_resolve_dir(_arcs_rust_dir)
+
+    # Once-guard the shared adapter build (cargo discovery + C glue).
     if(NOT TARGET arcs-rust-glue)
-        add_subdirectory($ENV{ARCS_BASE}/modules/rust modules-rust)
+        add_subdirectory("${_arcs_rust_dir}" modules-rust)
     endif()
 
-    # ── Find cargo (match modules/rust/CMakeLists.txt HINTS) ──────────
-    # CARGO_BIN is cached by the adapter include above, but re-resolve
-    # defensively in case this helper is included before the adapter
-    # (e.g. cached config-replay scenarios).
-    if(NOT CARGO_BIN)
-        find_program(CARGO_BIN cargo
-            HINTS
-                /usr/local/opt/rustup/bin       # macOS Intel Homebrew keg-only rustup
-                /opt/homebrew/opt/rustup/bin    # macOS Apple Silicon Homebrew
-                $ENV{HOME}/.cargo/bin           # rustup-init default
-        )
-        if(NOT CARGO_BIN)
-            message(FATAL_ERROR
-                "cargo not found.\n"
-                "Install rustup via https://rustup.rs (or `brew install rustup` on macOS).")
-        endif()
-    endif()
-
-    # ── Parse the sample's [package].name from its Cargo.toml ─────────
-    set(SAMPLE_CARGO_TOML ${LISTENAI_RUST_APP}/Cargo.toml)
-    if(NOT EXISTS ${SAMPLE_CARGO_TOML})
+    set(_sample_cargo_toml "${LISTENAI_RUST_APP}/Cargo.toml")
+    if(NOT EXISTS "${_sample_cargo_toml}")
         message(FATAL_ERROR
             "LISTENAI_RUST_APP=${LISTENAI_RUST_APP} but no Cargo.toml there.")
     endif()
-    file(READ ${SAMPLE_CARGO_TOML} _TOML_TEXT)
-    if(_TOML_TEXT MATCHES "name[ \t]*=[ \t]*\"([^\"]+)\"")
-        set(SAMPLE_PKG ${CMAKE_MATCH_1})
+    file(READ "${_sample_cargo_toml}" _toml_text)
+    if(RUST_TGT_WORKSPACE_DIR)
+        set(_cargo_workspace_dir "${RUST_TGT_WORKSPACE_DIR}")
     else()
-        message(FATAL_ERROR "Could not parse [package].name from ${SAMPLE_CARGO_TOML}")
+        set(_cargo_workspace_dir "${LISTENAI_RUST_APP}")
     endif()
-    # cargo replaces - with _ in artifact filenames
-    string(REPLACE "-" "_" SAMPLE_LIB_BASE ${SAMPLE_PKG})
 
-    # ── Pick the Rust target triple (match the SDK float ABI) ─────────
-    # CONFIG_FPU builds the C SDK hard-float (rv32imafc / ilp32f), so Rust must
-    # use the matching hard-float target or the final link fails on an ABI
-    # mismatch. The sample's .cargo/config.toml `[build] target` must agree.
+    set(_cargo_toolchain_dir "${_arcs_rust_dir}")
+    set(_cargo_config_paths "")
+    if(EXISTS "${LISTENAI_RUST_APP}/.cargo/config.toml")
+        list(APPEND _cargo_config_paths "${LISTENAI_RUST_APP}/.cargo/config.toml")
+    else()
+        list(APPEND _cargo_config_paths "${_arcs_rust_dir}/.cargo/config.toml")
+    endif()
+    if(EXISTS "${LISTENAI_RUST_APP}/rust-toolchain.toml")
+        # Special samples such as fpu_hardfloat carry their own nightly
+        # toolchain/build-std config and must not inherit the stable toolchain.
+        set(_cargo_toolchain_dir "${LISTENAI_RUST_APP}")
+    endif()
+
     if(CONFIG_FPU)
-        set(RUST_TARGET riscv32imafc-unknown-none-elf)
+        set(_rust_target riscv32imafc-unknown-none-elf)
     else()
-        set(RUST_TARGET riscv32imac-unknown-none-elf)
+        set(_rust_target riscv32imac-unknown-none-elf)
     endif()
 
-    # ── Pick profile + output dir (sample-local cargo-out/) ───────────
-    set(SAMPLE_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/cargo-out)
-    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-        set(SAMPLE_PROFILE     dev)
-        set(SAMPLE_PROFILE_DIR debug)
-    else()
-        set(SAMPLE_PROFILE     release)
-        set(SAMPLE_PROFILE_DIR release)
+    set(_sdk_rust_dep_crates
+        "${_arcs_rust_dir}/arcs"
+        "${_arcs_rust_dir}/arcs-macros"
+        "${_arcs_rust_dir}/arcs-embassy")
+    set(_sdk_rust_patch_crates "")
+    if(_toml_text MATCHES "(^|\n)[ \t]*arcs[ \t]*=")
+        list(APPEND _sdk_rust_patch_crates "${_arcs_rust_dir}/arcs")
     endif()
-    set(SAMPLE_LIB_OUT
-        ${SAMPLE_OUT_DIR}/${RUST_TARGET}/${SAMPLE_PROFILE_DIR}/lib${SAMPLE_LIB_BASE}.a)
-    set(CARGO_STDIN_NULL ${ARCS_RUST_DIR}/cargo_stdin_null.sh)
+    if(_toml_text MATCHES "(^|\n)[ \t]*arcs-macros[ \t]*=")
+        list(APPEND _sdk_rust_patch_crates "${_arcs_rust_dir}/arcs-macros")
+    endif()
+    if(_toml_text MATCHES "(^|\n)[ \t]*arcs-embassy[ \t]*=")
+        list(APPEND _sdk_rust_patch_crates "${_arcs_rust_dir}/arcs-embassy")
+    endif()
 
-    # ── DEPENDS list: every .rs and Cargo.toml under LISTENAI_RUST_APP ─
-    file(GLOB_RECURSE SAMPLE_RS CONFIGURE_DEPENDS
-         ${LISTENAI_RUST_APP}/src/*.rs
-         ${LISTENAI_RUST_APP}/Cargo.toml)
+    arcs_rust_link_staticlib(${TARGET}
+        CRATE_DIR "${LISTENAI_RUST_APP}"
+        WORKSPACE_DIR "${_cargo_workspace_dir}"
+        TOOLCHAIN_DIR "${_cargo_toolchain_dir}"
+        TARGET_TRIPLE "${_rust_target}"
+        FEATURES ${RUST_TGT_FEATURES}
+        DEP_CRATE_DIRS ${_sdk_rust_dep_crates}
+        PATCH_CRATE_DIRS ${_sdk_rust_patch_crates}
+        CONFIG_PATHS ${_cargo_config_paths})
 
-    # Cargo invocation: working dir is the sample dir (where its
-    # Cargo.toml lives), CARGO_TARGET_DIR points at the sample-local
-    # cargo-out/. The sample's staticlib bundles the arcs rlib via
-    # cargo's path dep, so no extra build-step deps are needed.
-    # Keep cargo hermetic and close stdin. Cargo's host target-info probe runs
-    # `rustc -`; route rustc through the same wrapper so child rustc processes
-    # also cannot read stale text from the CI runner.
-    add_custom_command(
-        OUTPUT  ${SAMPLE_LIB_OUT}
-        COMMAND ${CMAKE_COMMAND} -E env
-                CARGO_TARGET_DIR=${SAMPLE_OUT_DIR}
-                env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER
-                    -u CARGO_BUILD_RUSTC_WRAPPER -u RUSTC -u CARGO_BUILD_RUSTC
-                    -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS
-                    RUSTC_WRAPPER=${CARGO_STDIN_NULL}
-                /bin/sh ${CARGO_STDIN_NULL}
-                ${CARGO_BIN} build --profile ${SAMPLE_PROFILE} -p ${SAMPLE_PKG}
-        WORKING_DIRECTORY ${LISTENAI_RUST_APP}
-        DEPENDS ${SAMPLE_RS} ${CARGO_STDIN_NULL}
-        COMMENT "Building Rust sample ${SAMPLE_PKG} (${SAMPLE_PROFILE})")
+    # Some SDK link paths turn OBJECT libraries into -l flags. Reuse the
+    # arcs-rust-glue target's sources and usage requirements without linking
+    # the OBJECT target itself.
+    arcs_rust_add_glue_sources(${TARGET})
 
-    set(SAMPLE_BUILD_TARGET ${TARGET}-rust-app-build)
-    add_custom_target(${SAMPLE_BUILD_TARGET} DEPENDS ${SAMPLE_LIB_OUT})
-
-    set(SAMPLE_IMPORTED ${TARGET}-rust-app)
-    add_library(${SAMPLE_IMPORTED} STATIC IMPORTED)
-    set_target_properties(${SAMPLE_IMPORTED} PROPERTIES
-        IMPORTED_LOCATION ${SAMPLE_LIB_OUT})
-    add_dependencies(${SAMPLE_IMPORTED} ${SAMPLE_BUILD_TARGET})
-
-    # ── Link: sample's .a (whole-archive) + C shim ────────────────────
-    # No `arcs-rust` target — the sample staticlib already contains
-    # arcs's compiled code via the cargo rlib dependency path.
-    # --whole-archive is required so #[no_mangle] extern "C" entry
-    # points (defined via the arcs::entry! macro) survive linker DCE.
-    target_link_libraries(${TARGET} PRIVATE arcs-rust-glue)
-    target_link_options(${TARGET} PRIVATE
-        -Wl,--whole-archive $<TARGET_FILE:${SAMPLE_IMPORTED}> -Wl,--no-whole-archive)
-    add_dependencies(${TARGET} ${SAMPLE_IMPORTED})
-
-    message(STATUS "Rust sample wired: ${TARGET} ← ${SAMPLE_PKG} (lib${SAMPLE_LIB_BASE}.a)")
+    message(STATUS
+        "Rust sample wired: ${TARGET} (manifest: ${LISTENAI_RUST_APP}, toolchain: ${_cargo_toolchain_dir})")
 endfunction()
