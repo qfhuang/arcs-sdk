@@ -8,3 +8,4 @@ WiFi + BLE 共存示例
 
     single_core/wifi_ble_netcfg/README.rst
     dual_core/wifi_ble_netcfg/index_zh
+    wifi_a2dp_iperf_coex/README.md

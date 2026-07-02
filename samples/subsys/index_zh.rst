@@ -12,6 +12,8 @@
     lisa_shell/README.md
     lisa_kv/easyflash/README.md
     logger/README.md
+    logger/dual_core_ipc/README.md
+    freertos/kernel_objects/README.md
     sys_heap/README.md
     usb/index_zh
     linker_script/index_zh

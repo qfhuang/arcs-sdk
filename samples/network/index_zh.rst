@@ -10,6 +10,7 @@
     coex/index_zh
     http/README.md
     http_download_perf/README.md
+    iperf_like/README.md
     websocket/README.md
     mqtt/index_zh
     micro-rtsp-c/index_zh
