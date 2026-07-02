@@ -1915,6 +1915,7 @@ int wifi_cli_exec_sta_auto_conn(void)
             }
             len = NVDS_LEN_WIFI_BSSID;
             nvds_get(NVDS_TAG_WIFI_BSSID, (size_t *)&len, sta_config.bssid);
+            CLI_LOG("auto connect to ssid %s \n", sta_config.ssid);
             ret = wifi_sta_connect(&sta_config);
             if (ret == LS_OK)
             {
@@ -2085,7 +2086,7 @@ static int wifi_coex_cli_cmd(char *params)
     if (!(delt < 0x7FFFFFFFU))
         delt = (0xFFFFFFFFU - prev_tick + 1) + cur_tick;
 
-    CLOG("[Coex]duration[%d %d] %d mS\n", prev_tick, cur_tick, delt);
+    CLI_LOG("[Coex]duration[%d %d] %d mS\n", prev_tick, cur_tick, delt);
     wifi_pta_statistics_show(show_cfg, delt, clear_flag);
 
     prev_tick = cur_tick;
@@ -2100,7 +2101,7 @@ static int wifi_cli_help(char *params)
 
     for (; cli_wifi_commands[i].exec != NULL; i++)
     {
-        CLOG(" - %s %s\n", cli_wifi_commands[i].name, cli_wifi_commands[i].params);
+        CLI_LOG(" - %s %s\n", cli_wifi_commands[i].name, cli_wifi_commands[i].params);
     }
 
     return CLI_SUCCESS;

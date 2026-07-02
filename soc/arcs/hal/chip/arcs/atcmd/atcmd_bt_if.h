@@ -459,7 +459,7 @@ typedef struct
     ///
     uint16_t       filter_type;
     ///
-    uint8_t        filter_param[__ARRAY_EMPTY];
+    uint8_t        filter_param[BD_ADDR_LEN];
 }ble_scan_t;
 
 typedef struct
@@ -806,6 +806,8 @@ uint8_t atcmd_ble_nonsignal_rx_send(uint8_t channel, uint8_t phy, uint8_t mod_id
 uint8_t atcmd_ble_nonsignal_end_send(void);
 uint8_t atcmd_bt_scan_send(uint8_t enable);
 uint8_t atcmd_bt_dutmode_send(uint8_t enable);
+uint8_t atcmd_hbt_open_send(uint8_t modes);
+uint8_t atcmd_hbt_close_send(uint8_t modes);
 uint8_t atcmd_hble_adv_start_send(uint8_t modes);
 uint8_t atcmd_hble_adv_stop_send(void);
 uint8_t atcmd_rf_test_tone_start_send(uint16_t channel, uint8_t power);

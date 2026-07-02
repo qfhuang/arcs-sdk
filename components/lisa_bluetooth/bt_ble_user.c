@@ -56,8 +56,8 @@ extern uint16_t netcfg_bles_profile_set_cb(uint8_t conidx, uint8_t att_idx, uint
 #endif
 
 void bt_stack_ble_hid_rcv(uint8_t conidx, uint16_t index, uint16_t length, uint16_t offset, uint8_t *data);
-static void bt_stack_ble_hid_send_cmp(uint32_t token, uint8_t val_id);
-static void  bt_stack_ble_hid_read_cmp(uint32_t token, uint8_t val_id);
+static void bt_stack_ble_hid_send_cmp(uint8_t conidx, uint32_t token, uint8_t val_id);
+static void  bt_stack_ble_hid_read_cmp(uint8_t conidx, uint32_t token, uint8_t val_id);
 uint8_t *bt_stack_vbat_percent_get(void);
 void bt_stack_ble_parameter_update_by_timer(uint32_t milli_seconds);
 
@@ -510,7 +510,7 @@ uint8_t bt_stack_ble_hid_send(uint8_t conidx, uint8_t report_idx, uint8_t length
     return status;
 }
 
-static void bt_stack_ble_hid_send_cmp(uint32_t token, uint8_t val_id)
+static void bt_stack_ble_hid_send_cmp(uint8_t conidx, uint32_t token, uint8_t val_id)
 {
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
 
@@ -525,7 +525,7 @@ static void bt_stack_ble_hid_send_cmp(uint32_t token, uint8_t val_id)
     //}
 }
 
-static void  bt_stack_ble_hid_read_cmp(uint32_t token, uint8_t val_id)
+static void  bt_stack_ble_hid_read_cmp(uint8_t conidx, uint32_t token, uint8_t val_id)
 {
     ///to do;
 }

@@ -656,6 +656,42 @@ int ble_non_signal_end(char *params)
 }
 
 /* Host Commands */
+int bt_h_open(char *params)
+{
+    uint8_t mode = 1;
+    const char *keys[] = {"-m"};
+    const char *fmts[] = {"%i"};
+    const uint8_t types[] = {TYPE_UINT8};
+    void *values[] = {&mode};
+    uint8_t result = parse_params(params, keys, types, fmts, values, 1);
+    if (result != CLI_SUCCESS)
+    {
+        return result;
+    }
+    CLOGI("BTOPEN: mode=%d", mode);
+
+    atcmd_hbt_open_send(mode);
+    return CLI_SUCCESS;
+}
+
+int ble_h_close(char *params)
+{
+    uint8_t mode = 1;
+    const char *keys[] = {"-m"};
+    const char *fmts[] = {"%i"};
+    const uint8_t types[] = {TYPE_UINT8};
+    void *values[] = {&mode};
+    uint8_t result = parse_params(params, keys, types, fmts, values, 1);
+    if (result != CLI_SUCCESS)
+    {
+        return result;
+    }
+    CLOGI("BTCLOSE: mode=%d", mode);
+
+    atcmd_hbt_close_send(mode);
+    return CLI_SUCCESS;
+}
+
 int ble_h_adv_start(char *params)
 {
     uint8_t mode = 1;
@@ -995,6 +1031,8 @@ static const struct cli_cmd cli_bt_commands[] =
                          "                       <infinite_rx_mode>: 1: inifinate rx mode 0: normal rx mode"},
     {ble_non_signal_end, "blenonsignalend",     "blenonsignalend\r\n : End BLE nonsignal test, response: <nb_pkt_recv>\r\n"},
     // bt host
+    {bt_h_open,          "btopen",               "bt open [-m <mode>]\r\n : Bt open, <mode>: mode, default 0\r\n"},
+    {ble_h_close,        "btclose",              "bt close [-m <mode>]\r\n : Bt close, <mode>: mode, default 0\r\n"},
     {ble_h_adv_start,    "blehadvstart",         "blehostadvstart [-m <mode>]\r\n : Host adv start, <mode>: mode, default 0\r\n"},
     {ble_h_adv_stop,     "blehadvstop",          "blehostadvstart\r\n : Host adv stop, response: <status>\r\n"},
     #endif

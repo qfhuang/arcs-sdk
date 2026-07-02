@@ -12,7 +12,7 @@
 
 #define RVB_CALL_STACK_MAX_DEPTH       16
 
-#define rvb_println(...)                 printf(__VA_ARGS__)
+#define rvb_println(...)                 logDbg(__VA_ARGS__)
 
 extern uint32_t _rom_code_start[], _rom_code_end[], _ram_code_start[], _ram_code_end[];
 extern uint32_t _sstack[], _estack[];

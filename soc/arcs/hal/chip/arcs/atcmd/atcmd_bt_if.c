@@ -105,6 +105,8 @@ extern uint8_t app_ble_scan_start(uint8_t scan_id);
 extern uint8_t app_ble_conn(gap_bdaddr_t addr, uint8_t phy, uint16_t conn_intv_min, uint16_t conn_intv_max, uint16_t conn_latency, uint16_t conn_super_to);
 extern uint8_t app_ble_conn_update(uint8_t conidx, uint16_t conn_intv_min, uint16_t conn_intv_max, uint16_t latency, uint16_t super_to);
 extern uint8_t app_ble_disconnect(uint8_t conidx, uint8_t reason);
+extern uint8_t app_bt_open(uint8_t type);
+extern uint8_t app_bt_close(uint8_t type);
 #endif
 
 extern uint8_t lld_test_start(void* params);
@@ -827,8 +829,10 @@ void atcmd_ble_nonsignal_rx_handler(ble_test_params_t *params)
         test_params.type = 0;
         test_params.channel = params->channel;
         test_params.phy = params->phy;
+        test_params.fhss = 0;
         test_params.cte_len = NO_CTE;
         test_params.infinite_rx_mode = params->infinite_rx_mode;
+
         #if (BLE_EMB_PRESENT)
         status = lld_test_start(&test_params);
         #endif
@@ -861,6 +865,19 @@ void atcmd_ble_nonsignal_end_handler(void)
 }
 
 /// user
+uint8_t atcmd_hbt_open_send(uint8_t modes)
+{
+#if (BLE_HOST_PRESENT)
+        app_bt_open(modes);
+#endif
+}
+uint8_t atcmd_hbt_close_send(uint8_t modes)
+{
+#if (BLE_HOST_PRESENT)
+        app_bt_close(modes);
+#endif
+}
+
 uint8_t atcmd_hble_adv_start_send(uint8_t modes)
 {
 

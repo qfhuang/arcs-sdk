@@ -46,7 +46,7 @@ static rtos_mutex ls_temp_mutex = NULL;
 /**
  * @brief     This func read temperatue voltage from GPADC TEMP related channel
  *
- * @attention it is for wifi get temperature, if wifi and application not in same core, IPC/MRPC utils should be used 
+ * @attention it is for wifi get temperature, if wifi and application not in same core, IPC/MRPC utils should be used
  *
  * @params
  *

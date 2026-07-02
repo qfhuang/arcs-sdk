@@ -7,6 +7,9 @@
 #include "riscv_encoding.h"
 
 .extern pm_sleep_startup
+#ifdef CONFIG_PM_HEAP_IN_PSRAM
+.extern pm_psram_exit_sleep
+#endif
 
 
 #if 1
@@ -132,41 +135,61 @@ sleep_wakeup:
 .section .pm.startup_bss,"aw",@nobits
 .align 2
 __light_sleep_stash:
+#ifdef CONFIG_PM_HEAP_IN_PSRAM
+    .space 60
+#else
     .space 4
+#endif
 
 .section .pm.ramcode
 .globl __light_sleep_save
 .type __light_sleep_save, @function
 __light_sleep_save:
-    add	sp,sp,-112
+#ifdef CONFIG_PM_HEAP_IN_PSRAM
+    la   t0, __light_sleep_stash
+    sw   ra, 0(t0)
+    sw   tp, 4(t0)
+    sw   s0, 8(t0)
+    sw   s1, 12(t0)
+    sw   s2, 16(t0)
+    sw   s3, 20(t0)
+    sw   s4, 24(t0)
+    sw   s5, 28(t0)
+    sw   s6, 32(t0)
+    sw   s7, 36(t0)
+    sw   s8, 40(t0)
+    sw   s9, 44(t0)
+    sw   s10,48(t0)
+    sw   s11,52(t0)
+    sw   sp, 56(t0)
+#if PM_CORE_PRIMARY
+    li      t0, 0x480000d4
+    lw      t1, 0(t0)
+    li      t2, 0x7e
+    andn    t1, t1, t2
+    ori     t1, t1, 0x44
+    sw      t1, 0(t0)
+    call  __set_aon_and_sleep
+#else
+    wfi
+    ret  /* SP 未改,无帧可弹 */
+#endif
+#else  /* !CONFIG_PM_HEAP_IN_PSRAM*/
+    add	sp,sp,-64
     sw ra,0(sp)
     sw tp,4(sp)
-    sw t0,8(sp)
-    sw t1,12(sp)
-    sw t2,16(sp)
-    sw a0,20(sp)
-    sw a1,24(sp)
-    sw a2,28(sp)
-    sw a3,32(sp)
-    sw a4,36(sp)
-    sw a5,40(sp)
-    sw a6,44(sp)
-    sw a7,48(sp)
-    sw t3,52(sp)
-    sw t4,56(sp)
-    sw t5,60(sp)
-    sw t6,64(sp)
-    sw s0,68(sp)
-    sw s1,72(sp)
-    sw s2,76(sp)
-    sw s3,80(sp)
-    sw s4,84(sp)
-    sw s5,88(sp)
-    sw s6,92(sp)
-    sw s7,96(sp)
-    sw s8,100(sp)
-    sw s9,104(sp)
-    sw s10,108(sp)
+    sw s0,8(sp)
+    sw s1,12(sp)
+    sw s2,16(sp)
+    sw s3,20(sp)
+    sw s4,24(sp)
+    sw s5,28(sp)
+    sw s6,32(sp)
+    sw s7,36(sp)
+    sw s8,40(sp)
+    sw s9,44(sp)
+    sw s10,48(sp)
+    sw s11,52(sp)
     la t0, __light_sleep_stash
     sw sp,0(t0)
 #if PM_CORE_PRIMARY
@@ -179,48 +202,57 @@ __light_sleep_save:
     call  __set_aon_and_sleep
 #else
     wfi
-    add sp,sp,112
+    add sp,sp,64
     ret
 #endif
+#endif /* CONFIG_PM_HEAP_IN_PSRAM */
 
 .section .pm.ramcode
 .globl __light_sleep_restore
 .type __light_sleep_restore, @function
 __light_sleep_restore:
+#ifdef CONFIG_PM_HEAP_IN_PSRAM
+    la a0, __light_sleep_stash
+    la t0, _sp
+    csrw mscratch, t0
+    lw sp, 56(a0)
+    lw ra, 0(a0)
+    lw tp, 4(a0)
+    lw s0, 8(a0)
+    lw s1, 12(a0)
+    lw s2, 16(a0)
+    lw s3, 20(a0)
+    lw s4, 24(a0)
+    lw s5, 28(a0)
+    lw s6, 32(a0)
+    lw s7, 36(a0)
+    lw s8, 40(a0)
+    lw s9, 44(a0)
+    lw s10,48(a0)
+    lw s11,52(a0)
+    ret
+#else  /* !CONFIG_PM_HEAP_IN_PSRAM*/
     la a0, __light_sleep_stash
     la t0, _sp
     csrw mscratch, t0
     lw sp, 0(a0)
     lw ra,0(sp)
     lw tp,4(sp)
-    lw t0,8(sp)
-    lw t1,12(sp)
-    lw t2,16(sp)
-    lw a0,20(sp)
-    lw a1,24(sp)
-    lw a2,28(sp)
-    lw a3,32(sp)
-    lw a4,36(sp)
-    lw a5,40(sp)
-    lw a6,44(sp)
-    lw a7,48(sp)
-    lw t3,52(sp)
-    lw t4,56(sp)
-    lw t5,60(sp)
-    lw t6,64(sp)
-    lw s0,68(sp)
-    lw s1,72(sp)
-    lw s2,76(sp)
-    lw s3,80(sp)
-    lw s4,84(sp)
-    lw s5,88(sp)
-    lw s6,92(sp)
-    lw s7,96(sp)
-    lw s8,100(sp)
-    lw s9,104(sp)
-    lw s10,108(sp)
-    add sp,sp,112
+    lw s0,8(sp)
+    lw s1,12(sp)
+    lw s2,16(sp)
+    lw s3,20(sp)
+    lw s4,24(sp)
+    lw s5,28(sp)
+    lw s6,32(sp)
+    lw s7,36(sp)
+    lw s8,40(sp)
+    lw s9,44(sp)
+    lw s10,48(sp)
+    lw s11,52(sp)
+    add sp,sp,64
     ret
+#endif /* CONFIG_PM_HEAP_IN_PSRAM */
 
 #if PM_CORE_PRIMARY
 .section .pm.ilm
@@ -243,14 +275,20 @@ loop:
     addi    t0, t0, -1
     bnez    t0, loop
 
-    lw t0,8(sp)
-    lw a0,20(sp)
-    lw a1,24(sp)
-    lw a2,28(sp)
-    lw ra,0(sp)
-    add sp,sp,112
+#ifdef CONFIG_PM_HEAP_IN_PSRAM
+    /* Warm wakeup, temporarily use the internal stack */
+    la   sp, _sp
+    call pm_psram_exit_sleep
+    la   t0, __light_sleep_stash
+    lw   ra, 0(t0)
+    lw   sp, 56(t0)
     ret
-#endif
+#else
+    lw ra,0(sp)
+    add sp,sp,64
+    ret
+#endif /*CONFIG_PM_HEAP_IN_PSRAM*/
+#endif /*PM_CORE_PRIMARY*/
 
 .section .text.mem_copy
 .globl mem_copy

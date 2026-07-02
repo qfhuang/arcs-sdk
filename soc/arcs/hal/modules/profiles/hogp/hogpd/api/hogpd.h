@@ -207,9 +207,9 @@ struct hogpd_operation
 typedef struct hogpd_cb
 {
     /// gatt opreate complete.
-    void (*cb_read_cmp) (uint32_t token, uint8_t val_id);
-    void (*cb_notify_cmp) (uint32_t token, uint8_t val_id);
-    void (*cb_write_cmp) (uint32_t token, uint8_t val_id);
+    void (*cb_read_cmp) (uint8_t conidx, uint32_t token, uint8_t val_id);
+    void (*cb_notify_cmp) (uint8_t conidx, uint32_t token, uint8_t val_id);
+    void (*cb_write_cmp) (uint8_t conidx, uint32_t token, uint8_t val_id);
 
     /// gatt opreate indicate
     void (*cb_read_ind) (uint8_t conidx, uint16_t index, uint16_t length, uint8_t *data);

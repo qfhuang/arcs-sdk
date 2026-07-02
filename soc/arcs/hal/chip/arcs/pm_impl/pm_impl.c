@@ -1181,7 +1181,19 @@ _PM_RAM_TEXT void vPortSuppressTicksAndSleep(TickType_t xExpectedIdleTime)
 
 int32_t pm_impl_init(void)
 {
-    pm_env_ready = false;
+#if CONFIG_PM_DEBUG
+    /* If a watchdog/lockup reset interrupted a previous sleep/wakeup, the stage
+     * code is still latched in the AON register: report where we died. */
+    {
+        uint32_t stage = PM_STAGE_REG;
+        uint32_t rst   = HAL_PMU_GetSysResetCauseRaw();
+
+        if ((rst & ((1u << PMU_RST_CP_WDT) | (1u << PMU_RST_AP_SW_WDT)))
+            && PM_STAGE_VALID(stage))
+            pm_dbg("[PM] previous reset (wdt) occurred in %s stage 0x%02x\n",
+                   PM_STAGE_IS_WAKE(stage) ? "wake" : "sleep", PM_STAGE_OF(stage));
+    }
+#endif
     memset(&pm_env, 0, sizeof(struct pm_env_t));
 #if PM_CORE_PRIMARY
 #if PM_TRACE_GPIO_ON || PM_TRACE_HB_ON

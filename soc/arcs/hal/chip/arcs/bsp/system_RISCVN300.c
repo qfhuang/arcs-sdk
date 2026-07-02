@@ -225,10 +225,20 @@ typedef void (*EXC_HANDLER)(unsigned long cause, unsigned long sp);
  * \param [in]  mcause    code indicating the reason that caused the trap in machine mode
  * \param [in]  sp        stack pointer
  */
+/*
+ * Defined by the power-management module (CONFIG_PM_DEBUG). If a fault lands
+ * here during the wakeup-startup window, UART has not been re-inited yet, so
+ * this revives it and reports the PM stage. Weak so non-PM builds link without it.
+ */
+void pm_exc_dump(void) __attribute__((weak));
+
 static void system_default_exception_handler(unsigned long mcause, unsigned long sp)
 {
     unsigned long mstatus  = __RV_CSR_READ(CSR_MSTATUS);
     unsigned long mstratch = __RV_CSR_READ(CSR_MSCRATCH);
+
+    if (pm_exc_dump)
+        pm_exc_dump();
 
     /* TODO: Uncomment this if you have implement printf function */
     CLOGD("MCAUSE : 0x%08x", mcause);

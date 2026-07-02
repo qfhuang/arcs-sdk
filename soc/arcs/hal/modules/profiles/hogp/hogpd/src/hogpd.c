@@ -760,7 +760,7 @@ int ble_hogpd_report_upd(uint8_t conidx, uint8_t report_idx, uint8_t length, uin
  * @param[in] user_lid      GATT user local identifier
  ****************************************************************************************
  */
-void hogpd_cb_notify_cmp(uint32_t token, uint8_t val_id)
+void hogpd_cb_notify_cmp(uint8_t conidx, uint32_t token, uint8_t val_id)
 {
     //Todu: add notify complete to app
 }
@@ -773,7 +773,7 @@ void hogpd_cb_event_sent(uint8_t conidx, uint8_t user_lid, uint16_t dummy, uint1
     {
         if(p_hogpd_env->p_cb->cb_notify_cmp)
         {
-            p_hogpd_env->p_cb->cb_notify_cmp(dummy, 0);
+            p_hogpd_env->p_cb->cb_notify_cmp(conidx, dummy, 0);
         }
     }
 }
@@ -847,7 +847,7 @@ static void hogpd_cb_att_read_get(uint8_t conidx, uint8_t user_lid, uint16_t tok
                         p_hogpd_env->svcs[svc_idx].report_map_info.remain_size -= max_length;
                     }else{
                         length = p_hogpd_env->svcs[svc_idx].report_map_info.remain_size;
-                        p_hogpd_env->p_cb->cb_read_cmp(token, svc_idx);
+                        p_hogpd_env->p_cb->cb_read_cmp(conidx, token, svc_idx);
                     }
                     status = ble_gatt_srv_att_read_get_cfm(conidx, user_lid, token, status, p_hogpd_env->svcs[svc_idx].report_map_info.size, length, (p_hogpd_env->svcs[svc_idx].report_map_info.rep_map+offset));
                 }break;

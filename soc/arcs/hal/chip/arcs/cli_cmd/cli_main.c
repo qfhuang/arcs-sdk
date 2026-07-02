@@ -23,7 +23,10 @@
 #include "atcmd.h"
 #ifdef CFG_AMP_IPC
 #include "ipc.h"
-#ifdef IPC_TEST_CASE
+#ifdef CFG_AMP_IPC_BUS_DEMO
+#include "ipc_bus.h"
+#endif
+#ifdef CFG_IPC_TEST_CASE
 #include "ipc_test.h"
 #endif
 #endif
@@ -269,7 +272,7 @@ int utils_cli_parse_ip4(char *str, uint32_t *ip, uint32_t *mask)
 static int cli_memdump(char *param)
 {
 #if CFG_MEMDUMP
-    CLOG("uart dump begin, waiting to run script...\n");
+    CLI_LOG("uart dump begin, waiting to run script...\n");
     memdump_process(MDUMP_PATH_UART);
 
     return CLI_SUCCESS;
@@ -282,7 +285,7 @@ static int cli_get_chip_temp(char *param)
 {
     int32_t temp = 0;
     temp = ls_get_cur_temp();
-    CLOG("get temperature %d \n", temp);
+    CLI_LOG("get temperature %d \n", temp);
 
     return CLI_SUCCESS;
 
@@ -666,7 +669,7 @@ int cli_version(char *params)
 
     version = rtos_aligned_malloc(VERSION_STR_SIZE, HAL_DCACHE_CFG_LINE_SIZE);
 #ifdef SDK_VER_ON
-    CLOG("  SDK Version:\n    Ver v%s - build: %s %s\n    Commit ID:%s",
+    CLI_LOG("  SDK Version:\n    Ver v%s - build: %s %s\n    Commit ID:%s",
         SDK_BUILD_VER, SDK_BUILD_USER, SDK_BUILD_DATE,
         SDK_COMMIT_ID);
 #endif
@@ -810,7 +813,64 @@ static int cli_ipc_dump(char *params)
     return 0;
 }
 
-#ifdef IPC_TEST_CASE
+#ifdef CFG_AMP_IPC_BUS_DEMO
+int32_t ipc_bus_demo_ping(uint32_t value);
+int32_t ipc_bus_demo_post(uint32_t value);
+int32_t ipc_bus_demo_publish(uint32_t value);
+
+static int cli_ipc_bus_test(char *params)
+{
+    char *token;
+    char *value_token;
+    char *next = params;
+    uint32_t value = 1;
+    int32_t ret = 0;
+
+    token = utils_next_token(&next);
+    if (token == NULL)
+        return CLI_SHOW_USAGE;
+
+    value_token = utils_next_token(&next);
+    if (value_token != NULL)
+        value = strtoul(value_token, NULL, 0);
+
+    if (!strcmp(token, "ping"))
+    {
+        ret = ipc_bus_demo_ping(value);
+    }
+    else if (!strcmp(token, "post"))
+    {
+        ret = ipc_bus_demo_post(value);
+    }
+    else if (!strcmp(token, "publish"))
+    {
+        ret = ipc_bus_demo_publish(value);
+    }
+    else if (!strcmp(token, "all"))
+    {
+        ret = ipc_bus_demo_ping(value);
+        if (ret == 0)
+            ret = ipc_bus_demo_post(value);
+        if (ret == 0)
+            ret = ipc_bus_demo_publish(value);
+    }
+    else
+    {
+        return CLI_SHOW_USAGE;
+    }
+
+    if (ret != 0)
+    {
+        CLI_LOGE("ipc_bus %s failed ret=%d\n", token, ret);
+        return CLI_ERROR;
+    }
+
+    CLI_LOG("ipc_bus %s ok\n", token);
+    return CLI_SUCCESS;
+}
+#endif
+
+#ifdef CFG_IPC_TEST_CASE
 int cli_ipc_test(char *params)
 {
     char *token, *next = params;
@@ -819,7 +879,7 @@ int cli_ipc_test(char *params)
     token = utils_next_token(&next);
     if (token == NULL)
         return CLI_SHOW_USAGE;
-    param.task_num = 1;
+    param.task_pairs = 1;
     if (strcmp("stop", token))
     {
         do
@@ -834,13 +894,13 @@ int cli_ipc_test(char *params)
                             return CLI_SHOW_USAGE;
                         param.cnt = atoi(token);
                         break;
-                    case 'n':
+                    case 'p':
                         token = utils_next_token(&next);
                         if (!token)
                             return CLI_SHOW_USAGE;
-                        param.task_num = atoi(token);
-                        if (param.task_num > 4)
-                            param.task_num = 4;
+                        param.task_pairs = atoi(token);
+                        if (param.task_pairs > 4)
+                            param.task_pairs = 4;
                         break;
                     default:
                         break;
@@ -866,7 +926,7 @@ int cli_ipc_slave_test(char *params)
     token = utils_next_token(&next);
     if (token == NULL)
         return CLI_SHOW_USAGE;
-    param.task_num = 1;
+    param.task_pairs = 1;
     if (strcmp("stop", token))
     {
         do
@@ -881,13 +941,13 @@ int cli_ipc_slave_test(char *params)
                             return CLI_SHOW_USAGE;
                         param.cnt = atoi(token);
                         break;
-                    case 'n':
+                    case 'p':
                         token = utils_next_token(&next);
                         if (!token)
                             return CLI_SHOW_USAGE;
-                        param.task_num = atoi(token);
-                        if (param.task_num > 4)
-                            param.task_num = 4;
+                        param.task_pairs = atoi(token);
+                        if (param.task_pairs > 4)
+                            param.task_pairs = 4;
                         break;
                     default:
                         break;
@@ -935,7 +995,7 @@ static int cli_help(char *params)
 
     for (; cli_main_commands[i].exec != NULL; i++)
     {
-        CLOG(" - %s %s\n", cli_main_commands[i].name, cli_main_commands[i].params);
+        CLI_LOG(" - %s %s\n", cli_main_commands[i].name, cli_main_commands[i].params);
     }
     /* wifi cli cmd */
 
@@ -1164,18 +1224,18 @@ static int cli_dpd_redo(char *params)
 int cli_dpd_track(char *params)
 {
     char *token, *next = params;
+    uint8_t enable = 0;
 
     token = utils_next_token(&next);
     if (token == NULL)
         return CLI_SHOW_USAGE;
-    if (!strcmp("on", token))
-    {
-        wifi_dpd_track_connect_switch(1);
-    }
-    else if (!strcmp("off", token))
-    {
-        wifi_dpd_track_connect_switch(0);
-    }
+
+    enable = atoi(token);
+    if (enable >= 0 && enable < 4)
+        wifi_dpd_track_connect_switch(enable);
+    else
+        return CLI_SHOW_USAGE;
+
     return CLI_SUCCESS;
 }
 
@@ -1191,6 +1251,32 @@ static int cli_set_temp_thr(char *params)
     ls_set_temp_thr(thr);
     return CLI_SUCCESS;
 }
+
+#ifdef CFG_MQTT_TEST
+extern void mqtt_test_start(char* host);
+
+static int cli_mqtt_test(char *params)
+{
+    char *token, *next = params;
+    uint32_t ip = 0;
+    int32_t ret = CLI_SUCCESS;
+
+    if (next)
+    {
+        token = utils_next_token(&next);
+        if (!strcmp(token, "stop"))
+            mqtt_test_start(NULL);
+        else
+            mqtt_test_start(token);
+    }
+    else
+    {
+        ret = CLI_SHOW_USAGE;
+    }
+
+    return ret;
+}
+#endif
 
 static const struct cli_cmd cli_main_commands[] =
 {
@@ -1213,9 +1299,12 @@ static const struct cli_cmd cli_main_commands[] =
 #endif
 #ifdef CFG_AMP_IPC
     {cli_ipc_dump, "ipc_dump", ""},
-#ifdef IPC_TEST_CASE
-     {cli_ipc_test, "ipc_test", "[-n number] [-c count]\n    stop"},
-     {cli_ipc_slave_test, "ipc_slave_test", "[-n number] [-c count]\n    stop"},
+#ifdef CFG_AMP_IPC_BUS_DEMO
+    {cli_ipc_bus_test, "ipc_bus", "ping [value]|post [value]|publish [value]|all [value]"},
+#endif
+#ifdef CFG_IPC_TEST_CASE
+     {cli_ipc_test, "ipc_test", "[-p task_pairs] [-c count]\n    stop"},
+     {cli_ipc_slave_test, "ipc_slave_test", "[-p task_pairs] [-c count]\n    stop"},
 #endif
 #ifdef CFG_IPC_PRINT
      {cli_ipc_dbg, "ipc_dbg", "[on|off]\n"},
@@ -1231,10 +1320,13 @@ static const struct cli_cmd cli_main_commands[] =
     {cli_cali_redo,  "redo_cali", "redo rf ppa cap + dpd calibration, should in wifi disconnect or soft ap stop state"},
     {cli_dpd_redo,  "redo_dpd", "redo rf dpd calibration, should in wifi disconnect or soft ap stop state"},
 #endif
-    {cli_dpd_track,  "dpd_track", "[on|off] on:enable dpd track, off:disable dpd track"},
+    {cli_dpd_track,  "dpd_track", "<value>  \n"
+     "            0: disable dpd on connect time and temp comp \n"
+     "            1: enable dpd on connect time and disable dpd on temp comp \n"
+     "            2: disable dpd on connect time and enable dpd on temp comp \n"
+     "            3: enable dpd on connect time and enable dpd on temp comp \n" },
 #if CONFIG_PM
-    {cli_light_sleep,    "light_sleep",  "[off] [-t <timer value(ms)>] [-r <retention bits>] [-g <gpio pin number>]\n"
-    },
+    {cli_light_sleep,    "light_sleep",  "[off] [-t <timer value(ms)>] [-r <retention bits>] [-g <gpio pin number>]\n"},
 #endif
 #endif
 #if CONFIG_DEEP_SLEEP
@@ -1279,6 +1371,9 @@ static const struct cli_cmd cli_main_commands[] =
      "           adc2dac loop test adc0 <---> dac or adc1 <---> dac \r\n"},
 #endif
     /* could add other cli cmd below */
+#ifdef CFG_MQTT_TEST
+    {cli_mqtt_test,    "mqtt_test",  "<ip>"},
+#endif
     {NULL, "", ""}
 };
 #endif
