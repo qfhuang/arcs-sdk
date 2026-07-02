@@ -924,7 +924,7 @@ SPI_Send(void *spi_dev, const void *data, uint32_t num)
         spi->reg->CMD = 0;
     } else {
         // enable TX FIFO underrun interrupt when slave mode
-        CLR_SLV_WRCNT(spi); // clear WCnt on updated IP
+        //CLR_SLV_WRCNT(spi); // clear WCnt on updated IP
         intren |= SPI_TXFIFOURINT;
 
         // enable interrupts
@@ -1145,7 +1145,7 @@ SPI_Send_NEnd(void *spi_dev, const void *data, uint32_t num)
     spi->reg->WR_LEN = WR_TRANCNT(num);
 
     if (is_slave) {
-        CLR_SLV_WRCNT(spi); // clear WCnt on updated IP
+        //CLR_SLV_WRCNT(spi); // clear WCnt on updated IP
 
         // enable TX FIFO underrun interrupt when slave mode
         intren |= SPI_TXFIFOURINT;
@@ -1235,7 +1235,7 @@ SPI_Send_PIO_Lite(void *spi_dev, const void *data, uint32_t num, uint32_t no_end
     // enable TX FIFO underrun interrupt when slave mode
     // set the Ready bit in the SPI Slave Status Register
     if(is_slave) {
-        CLR_SLV_WRCNT(spi); // clear WCnt on updated IP
+        //CLR_SLV_WRCNT(spi); // clear WCnt on updated IP
         intren |= SPI_TXFIFOURINT;
         spi->reg->SLVST |= SLVST_READY;
     }
@@ -1410,7 +1410,7 @@ SPI_Receive(void *spi_dev, void *data, uint32_t num)
     // enable RX FIFO overrun interrupt when slave mode
     // set slave cmd interrupt
 	if(is_slave) {
-        CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
+        //CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
         intren |= SPI_RXFIFOORINT | SPI_SLVCMD;
 
         // enable interrupts
@@ -1629,7 +1629,7 @@ SPI_Receive_NEnd(void *spi_dev, void *data, uint32_t num)
     // enable RX FIFO overrun interrupt when slave mode
     // set slave cmd interrupt
     if(is_slave) {
-        CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
+        //CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
         intren |= SPI_RXFIFOORINT | SPI_SLVCMD;
     }
 
@@ -1738,7 +1738,7 @@ SPI_Receive_DMA_Lite(void *spi_dev, void *data, uint32_t num, uint32_t no_endint
     // enable RX FIFO overrun interrupt when slave mode
     // set slave cmd interrupt
     if(is_slave) {
-        CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
+        //CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
         intren |= SPI_RXFIFOORINT | SPI_SLVCMD;
     }
 
@@ -1828,7 +1828,7 @@ SPI_Receive_PIO_Lite(void *spi_dev, void *data, uint32_t num, uint32_t no_endint
     // enable RX FIFO overrun interrupt when slave mode
     // set slave cmd interrupt
     if(is_slave) {
-        CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
+        //CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
         //spi->reg->INTREN |= SPI_RXFIFOORINT | SPI_SLVCMD;
         intren |= SPI_RXFIFOORINT | SPI_SLVCMD;
     }
@@ -1960,7 +1960,7 @@ SPI_TxRx_Polling(void *spi_dev, const void *data_out, uint32_t num_out,
 
     // trigger transfer
     if (is_slave) {
-        CLR_SLV_RDWRCNT(spi);
+        //CLR_SLV_RDWRCNT(spi);
         spi->reg->SLVST |= SLVST_READY;
     } else {
         spi->reg->CMD = 0;
@@ -2142,7 +2142,7 @@ SPI_Transfer(void *spi_dev, const void *data_out, void *data_in, uint32_t num)
 
     // enable TX FIFO underrun interrupt when slave mode
     if (is_slave) {
-        CLR_SLV_WRCNT(spi); // clear WCnt on updated IP
+        //CLR_SLV_WRCNT(spi); // clear WCnt on updated IP
         intren |= SPI_TXFIFOURINT;
     }
 
@@ -2248,7 +2248,7 @@ SPI_Transfer(void *spi_dev, const void *data_out, void *data_in, uint32_t num)
     // enable RX FIFO overrun interrupt when slave mode
     // set the Ready bit in the SPI Slave Status Register
     if(is_slave) {
-        CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
+        //CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
         intren |= SPI_RXFIFOORINT | SPI_SLVCMD;
 
         // enable interrupts
@@ -2579,7 +2579,7 @@ SPI_Transfer_NEnd(void *spi_dev, const void *data_out, void *data_in, uint32_t n
     // enable RX FIFO overrun, TX FIFO underrun, and slave cmd interrupt when slave mode
     // set the Ready bit in the SPI Slave Status Register
     if(is_slave) {
-        CLR_SLV_RDWRCNT(spi); // clear RCnt & WCnt on updated IP
+        //CLR_SLV_RDWRCNT(spi); // clear RCnt & WCnt on updated IP
         intren |= SPI_TXFIFOURINT | SPI_RXFIFOORINT | SPI_SLVCMD;
 
         // enable interrupts
@@ -2679,7 +2679,7 @@ SPI_Transfer_PIO_Lite(void *spi_dev, const void *data_out, void *data_in, uint32
     // enable RX FIFO overrun, TX FIFO underrun, and slave cmd interrupt when slave mode
     // set the Ready bit in the SPI Slave Status Register
     if(is_slave) {
-        CLR_SLV_RDWRCNT(spi); // clear RCnt & WCnt on updated IP
+        //CLR_SLV_RDWRCNT(spi); // clear RCnt & WCnt on updated IP
         intren |= SPI_TXFIFOURINT | SPI_RXFIFOORINT | SPI_SLVCMD;
         spi->reg->SLVST |= SLVST_READY;
         if (no_cs && spi->info->cb_set_cs != NULL)
@@ -3536,15 +3536,16 @@ spi_irq_handler(SPI_DEV *spi)
                 LOGD("%s: Warning!! %d Data items remain in TX FIFO!\n",
                         __func__, i);
             }
-            //FIXME: [IP bug on V2_MP] when data_bits = 1,
-            // SLV_WRCNT() always return 0 even if TX DMA COUNT > 0 !!
+            // [IP bug on V2_MP] when data_bits = 1, SLV_WRCNT() always return 0 even if TX DMA COUNT > 0 !!
+            // NOTE: NO RCNT/WCNT clear support in current SPI IP, so ignore all SLV RCNT/WCNT operations!
+            /*
             if ((spi->info->txrx_mode & CSK_SPI_MODE_Msk) == CSK_SPI_MODE_SLAVE) { // && spi->info->data_bits > 1
-                //count = (spi->reg->SLVDATACNT >> 16) & 0x1FF;
                 count = SLV_WRCNT(spi);
                 CLR_SLV_WRCNT(spi); // clear WCnt on updated IP
                 LOGD("%s: SLVDATACNT.WCnt = %d Data\n", __func__, count);
                 spi->info->xfer.tx_cnt = count;
             }
+            */
 
             if (spi->info->xfer.tx_cnt < spi->info->xfer.req_tx_cnt) {
                 LOGD("%s: Warning!! %d Data items have not been sent!\n",
@@ -3593,15 +3594,17 @@ spi_irq_handler(SPI_DEV *spi)
                 }
                 read_RX_FIFO_entry(spi);
             } //end for
-            //FIXME: [IP bug on V2_MP] when data_bits = 1,
-            // SLV_RDCNT() always return 0 even if RX DMA COUNT > 0 !!
+
+            // [IP bug on V2_MP] when data_bits = 1, SLV_RDCNT() always return 0 even if RX DMA COUNT > 0 !!
+            // NOTE: NO RCNT/WCNT clear support in current SPI IP, so ignore all SLV RCNT/WCNT operations!
+            /*
             if ((spi->info->txrx_mode & CSK_SPI_MODE_Msk) == CSK_SPI_MODE_SLAVE) { // && spi->info->data_bits > 1
-                //count = spi->reg->SLVDATACNT & 0x1FF;
                 count = SLV_RDCNT(spi);
                 CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
-                // LOGD("%s: SLVDATACNT.RCnt = %d Data\n", __func__, count);
+                LOGD("%s: SLVDATACNT.RCnt = %d Data\n", __func__, count);
                 spi->info->xfer.rx_cnt = count;
             }
+            */
         }
 
         // clear TX/RX FIFOs
@@ -3898,7 +3901,7 @@ int32_t SPI_Receive_PiPo_Start(void *spi_dev, void *data0, void *data1, uint32_t
         // enable RX FIFO overrun interrupt when slave mode
         // set slave cmd interrupt
         if(is_slave) {
-            CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
+            //CLR_SLV_RDCNT(spi); // clear RCnt on updated IP
             intren |= SPI_RXFIFOORINT | SPI_SLVCMD;
         }
 

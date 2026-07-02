@@ -8,22 +8,24 @@
 #include <stdbool.h>
 #include <string.h>
 #include "ClockManager.h"
-#include "arcs_ap.h"
+//#include "arcs_ap.h"
 
 #include "usb_config.h"
 #include "usb_musb_reg.h"
 
 // clang-format off
+/*
 static struct musb_fifo_cfg musb_device_table[] = {
     { .ep_num =  0, .style = FIFO_TXRX, .maxpacket = 64   },
-    { .ep_num =  1, .style = FIFO_TXRX, .maxpacket = 1024 },
-    { .ep_num =  2, .style = FIFO_TXRX, .maxpacket = 1024 },
-    { .ep_num =  3, .style = FIFO_TXRX, .maxpacket = 1024 },
+    { .ep_num =  1, .style = FIFO_TXRX, .maxpacket = 512 1024 },
+    { .ep_num =  2, .style = FIFO_TXRX, .maxpacket = 512 1024 },
+    { .ep_num =  3, .style = FIFO_TXRX, .maxpacket = 512 1024 },
     { .ep_num =  4, .style = FIFO_TXRX, .maxpacket = 512  },
     { .ep_num =  5, .style = FIFO_TXRX, .maxpacket = 64   },
     { .ep_num =  6, .style = FIFO_TXRX, .maxpacket = 64   },
     { .ep_num =  7, .style = FIFO_TXRX, .maxpacket = 64   },
 };
+*/
 // clang-format on
 
 static struct musb_fifo_cfg musb_host_table[] = {
@@ -38,11 +40,13 @@ static struct musb_fifo_cfg musb_host_table[] = {
 };
 // clang-format on
 
+/*
 uint8_t usbd_get_musb_fifo_cfg(struct musb_fifo_cfg **cfg)
 {
     *cfg = musb_device_table;
     return sizeof(musb_device_table) / sizeof(musb_device_table[0]);
 }
+*/
 
 uint8_t usbh_get_musb_fifo_cfg(struct musb_fifo_cfg **cfg)
 {

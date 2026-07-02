@@ -19,6 +19,15 @@ int32_t IOMuxManager_PinConfigure(uint8_t pad, uint8_t pin_num, uint32_t pin_cfg
 			return CSK_DRIVER_ERROR_PARAMETER;
 		}
 
+		//PA28 ~ PA31 generally act as Audio CODEC MIC pins, 1.8V and therefore is powered by LDO_VA
+		if (pin_num >= 28 && pin_num <= 31) {
+		    //if (IP_AON_CTRL->REG_AON_TUNE0.bit.EN_LDO_VA == 0)
+		    //    IP_AON_CTRL->REG_AON_TUNE0.bit.EN_LDO_VA = 1;
+		    uint32_t reg_val = IP_AON_CTRL->REG_AON_TUNE0.all;
+		    if ((reg_val & AON_CTRL_AON_TUNE0_EN_LDO_VA_Msk) == 0)
+		        IP_AON_CTRL->REG_AON_TUNE0.all = reg_val | AON_CTRL_AON_TUNE0_EN_LDO_VA_Msk;
+		}
+
 		pin_base = &(IP_CMN_IOMUX->REG_PAD_GPIOA_00.all) + pin_num;
 		break;
 

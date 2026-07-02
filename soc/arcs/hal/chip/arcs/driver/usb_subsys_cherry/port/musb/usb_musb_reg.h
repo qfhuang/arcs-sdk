@@ -1712,9 +1712,11 @@ typedef struct {                                    /*!< USB0 Structure         
 #define USB_TXCSRH1_AUTOSET     0x00000080  // Auto Set
 #define USB_TXCSRH1_ISO         0x00000040  // Isochronous Transfers
 #define USB_TXCSRH1_MODE        0x00000020  // Mode
-#define USB_TXCSRH1_DMAEN       0x00000010  // DMA Request Enable
+#define USB_TXCSRH1_DMAEN       0x00000010  // DMA Request Enable (CONFUSING NAME)
+#define USB_TXCSRH1_DMAREQ_EN   0x00000010  // DMA Request Enable
 #define USB_TXCSRH1_FDT         0x00000008  // Force Data Toggle
-#define USB_TXCSRH1_DMAMOD      0x00000004  // DMA Request Mode
+#define USB_TXCSRH1_DMAMOD      0x00000004  // DMA Request Mode (CONFUSING NAME)
+#define USB_TXCSRH1_DMAREQ_MOD  0x00000004  // DMA Request Mode
 #define USB_TXCSRH1_DTWE        0x00000002  // Data Toggle Write Enable
 #define USB_TXCSRH1_DT          0x00000001  // Data Toggle
 
@@ -1751,10 +1753,12 @@ typedef struct {                                    /*!< USB0 Structure         
 #define USB_RXCSRH1_AUTOCL      0x00000080  // Auto Clear
 #define USB_RXCSRH1_AUTORQ      0x00000040  // Auto Request
 #define USB_RXCSRH1_ISO         0x00000040  // Isochronous Transfers
-#define USB_RXCSRH1_DMAEN       0x00000020  // DMA Request Enable
+#define USB_RXCSRH1_DMAEN       0x00000020  // DMA Request Enable (CONFUSING NAME)
+#define USB_RXCSRH1_DMAREQ_EN   0x00000020  // DMA Request Enable
 #define USB_RXCSRH1_DISNYET     0x00000010  // Disable NYET
 #define USB_RXCSRH1_PIDERR      0x00000010  // PID Error
-#define USB_RXCSRH1_DMAMOD      0x00000008  // DMA Request Mode
+#define USB_RXCSRH1_DMAMOD      0x00000008  // DMA Request Mode (CONFUSING NAME)
+#define USB_RXCSRH1_DMAREQ_MOD  0x00000008  // DMA Request Mode
 #define USB_RXCSRH1_DTWE        0x00000004  // Data Toggle Write Enable
 #define USB_RXCSRH1_DT          0x00000002  // Data Toggle
 #define USB_RXCSRH1_INCOMPRX    0x00000001  // Incomplete RX Transmission
@@ -2791,6 +2795,12 @@ typedef struct {                                    /*!< USB0 Structure         
 #define USB_DMACTL0_DIR         0x00000002  // DMA Direction
 #define USB_DMACTL0_ENABLE      0x00000001  // DMA Transfer Enable
 #define USB_DMACTL0_EP_S        4
+
+#define USB_DMACTL0_MODE1       0x00000004  // DMA Transfer Mode 1
+#define USB_DMACTL0_MODE0       0x00000000  // DMA Transfer Mode 0
+#define USB_DMACTL0_EP(ep)      ((ep << 4) & 0x000000F0)  // Endpoint number
+#define USB_DMACTL0_DIR_TX      0x00000002  // DMA Direction: TX
+#define USB_DMACTL0_DIR_RX      0x00000000  // DMA Direction: RX
 
 //*****************************************************************************
 //
@@ -3879,7 +3889,7 @@ struct musb_fifo_cfg {
   uint32_t maxpacket;
 };
 
-uint8_t usbd_get_musb_fifo_cfg(struct musb_fifo_cfg **cfg);
+//uint8_t usbd_get_musb_fifo_cfg(struct musb_fifo_cfg **cfg);
 uint8_t usbh_get_musb_fifo_cfg(struct musb_fifo_cfg **cfg);
 uint32_t usb_get_musb_ram_size(void);
 void usbd_musb_delay_ms(uint8_t ms);
