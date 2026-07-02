@@ -45,6 +45,7 @@ int main(int argc, char **argv)
     CHECK(6,  "AudioRecordCfg",  lisa_audio_record_config_t);
     CHECK(7,  "AudioPlayCfg",    lisa_audio_play_config_t);
     CHECK(8,  "AudioApi",        lisa_audio_api_t);
+    CHECK(64, "AudioRecordChGain", lisa_audio_record_channel_gain_t);
     CHECK(9,  "UartConfig",      lisa_uart_config_t);
     CHECK(10, "UartApi",         lisa_uart_api_t);
     CHECK(11, "I2cMsg",          lisa_i2c_msg_t);

@@ -455,6 +455,7 @@ export fn zig_get_sizeof(id: u32) callconv(.C) u32 {
         4 => @sizeOf(c_audio.AudioGain),
         5 => @sizeOf(c_audio.AudioEvent),
         6 => @sizeOf(c_audio.RecordConfig),
+        64 => @sizeOf(c_audio.RecordChannelGain),
         7 => @sizeOf(c_audio.PlayConfig),
         8 => @sizeOf(c_audio.AudioApi),
         9 => @sizeOf(c_uart.Config),
@@ -534,9 +535,9 @@ export fn zig_binding_test_start() callconv(.C) i32 {
 
 export fn zig_binding_test_end(fails: i32) callconv(.C) i32 {
     if (fails == 0) {
-        arcs.log.info("=== ALL 64 BINDING TESTS PASSED ===", .{});
+        arcs.log.info("=== ALL 65 BINDING TESTS PASSED ===", .{});
     } else {
-        arcs.log.err("=== {d}/64 BINDING TESTS FAILED ===", .{fails});
+        arcs.log.err("=== {d}/65 BINDING TESTS FAILED ===", .{fails});
     }
     return fails;
 }

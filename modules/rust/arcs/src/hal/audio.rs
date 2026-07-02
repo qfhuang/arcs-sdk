@@ -13,8 +13,8 @@ use core::ffi::{c_void, CStr};
 use core::ptr::NonNull;
 
 pub use sys::audio::{
-    AudioCallback, AudioEvent, BIT_16, BIT_24, BIT_32, CH_LEFT, CH_RIGHT, CH_STEREO, RATE_16K,
-    RATE_48K, RATE_8K,
+    AudioCallback, AudioEvent, AudioRecordChannelGain, BIT_16, BIT_24, BIT_32, CH_LEFT, CH_RIGHT,
+    CH_STEREO, RATE_16K, RATE_48K, RATE_8K,
 };
 
 /// Playback configuration. `Default` = 16 kHz, mono, 16-bit, a 12 × 256-sample
@@ -238,7 +238,7 @@ impl Audio {
         self.record_control(sys::audio::IOCTL_RECORD_RESUME, core::ptr::null_mut())
     }
 
-    /// Set record gain while running.
+    /// Set uniform record gain while running.
     pub fn record_set_gain(&self, analog_gain: i8, digital_gain: i8) -> Result<()> {
         let mut g = sys::audio::AudioGain {
             analog_gain,
@@ -246,6 +246,30 @@ impl Audio {
         };
         self.record_control(
             sys::audio::IOCTL_RECORD_SET_GAIN,
+            &mut g as *mut _ as *mut c_void,
+        )
+    }
+
+    /// Set left/right physical ADC/PDM record gains while running.
+    pub fn record_set_channel_gain(
+        &self,
+        left_analog_gain: i8,
+        left_digital_gain: i8,
+        right_analog_gain: i8,
+        right_digital_gain: i8,
+    ) -> Result<()> {
+        let mut g = sys::audio::AudioRecordChannelGain {
+            left: sys::audio::AudioGain {
+                analog_gain: left_analog_gain,
+                digital_gain: left_digital_gain,
+            },
+            right: sys::audio::AudioGain {
+                analog_gain: right_analog_gain,
+                digital_gain: right_digital_gain,
+            },
+        };
+        self.record_control(
+            sys::audio::IOCTL_RECORD_SET_CHANNEL_GAIN,
             &mut g as *mut _ as *mut c_void,
         )
     }

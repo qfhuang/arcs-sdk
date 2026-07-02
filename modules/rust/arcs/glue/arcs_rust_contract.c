@@ -20,6 +20,10 @@ typedef int arcs_rust_contract_unused_t;
 
 _Static_assert(sizeof(lisa_audio_format_t) == 12, "audio format size contract");
 _Static_assert(sizeof(lisa_audio_gain_t) == 2, "audio gain size contract");
+_Static_assert(sizeof(lisa_audio_record_channel_gain_t) == 4,
+               "audio record channel gain size contract");
+_Static_assert(offsetof(lisa_audio_record_channel_gain_t, right) == 2,
+               "audio record channel gain right offset");
 _Static_assert(sizeof(lisa_audio_play_config_t) == 20, "audio play config size contract");
 _Static_assert(offsetof(lisa_audio_play_config_t, gain) == 12, "play config gain offset");
 _Static_assert(offsetof(lisa_audio_play_config_t, buffer_samples) == 16,
@@ -37,6 +41,8 @@ _Static_assert(LISA_AUDIO_IOCTL_RECORD_STOP == 0x01, "record stop cmd contract")
 _Static_assert(LISA_AUDIO_IOCTL_RECORD_PAUSE == 0x02, "record pause cmd contract");
 _Static_assert(LISA_AUDIO_IOCTL_RECORD_RESUME == 0x03, "record resume cmd contract");
 _Static_assert(LISA_AUDIO_IOCTL_RECORD_SET_GAIN == 0x05, "record set gain cmd contract");
+_Static_assert(LISA_AUDIO_IOCTL_RECORD_SET_CHANNEL_GAIN == 0x09,
+               "record set channel gain cmd contract");
 _Static_assert(LISA_AUDIO_IOCTL_PLAY_SET_GAIN == 0x22, "play set gain cmd contract");
 _Static_assert(LISA_AUDIO_IOCTL_SET_PHASE_COMPENSATION == 0x40, "set phase cmd contract");
 _Static_assert(LISA_AUDIO_IOCTL_GET_PHASE_COMPENSATION == 0x41, "get phase cmd contract");

@@ -19,6 +19,7 @@ pub const Audio = struct {
 
     pub const Format = c_audio.AudioFormat;
     pub const Gain = c_audio.AudioGain;
+    pub const RecordChannelGain = c_audio.RecordChannelGain;
     pub const RecordConfig = c_audio.RecordConfig;
     pub const PlayConfig = c_audio.PlayConfig;
     pub const Callback = c_audio.AudioCallback;
@@ -54,6 +55,16 @@ pub const Audio = struct {
     pub fn stopRecord(self: Self) !void {
         const ret = c_audio.recordControl(self.dev, c_audio.IOCTL_RECORD_STOP, null);
         if (ret != 0) return error.StopFailed;
+    }
+
+    pub fn setRecordChannelGain(self: Self, gain: RecordChannelGain) !void {
+        var mutable_gain = gain;
+        const ret = c_audio.recordControl(
+            self.dev,
+            c_audio.IOCTL_RECORD_SET_CHANNEL_GAIN,
+            @ptrCast(&mutable_gain),
+        );
+        if (ret != 0) return error.SetGainFailed;
     }
 
     // ── 播放 ─────────────────────────────────────────────────────

@@ -40,6 +40,7 @@ pub const IOCTL_RECORD_STOP: u32 = 0x01;
 pub const IOCTL_RECORD_PAUSE: u32 = 0x02;
 pub const IOCTL_RECORD_RESUME: u32 = 0x03;
 pub const IOCTL_RECORD_SET_GAIN: u32 = 0x05;
+pub const IOCTL_RECORD_SET_CHANNEL_GAIN: u32 = 0x09;
 pub const IOCTL_PLAY_START: u32 = 0x20;
 pub const IOCTL_PLAY_STOP: u32 = 0x21;
 pub const IOCTL_PLAY_SET_GAIN: u32 = 0x22;
@@ -60,6 +61,12 @@ pub const AudioFormat = extern struct {
 pub const AudioGain = extern struct {
     analog_gain: i8 = 0,
     digital_gain: i8 = 0,
+};
+
+/// lisa_audio_record_channel_gain_t: left/right physical channel gains
+pub const RecordChannelGain = extern struct {
+    left: AudioGain = .{},
+    right: AudioGain = .{},
 };
 
 /// lisa_audio_event_t

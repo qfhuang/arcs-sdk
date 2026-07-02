@@ -25,6 +25,7 @@ INCLUDES=(
     -I "${ARCS_BASE}/drivers/lisa_spi"
     -I "${ARCS_BASE}/drivers/lisa_uart"
     -I "${ARCS_BASE}/modules/easylogger/easylogger/inc"
+    -I "${ARCS_BASE}/modules/freertos/include"
     -I "${ARCS_BASE}/modules/rust/arcs/glue"
     -I "${ARCS_BASE}/soc/arcs"
     -I "${ARCS_BASE}/soc/common"

@@ -35,6 +35,7 @@ pub const IOCTL_RECORD_PAUSE: u32 = 0x02;
 pub const IOCTL_RECORD_RESUME: u32 = 0x03;
 pub const IOCTL_RECORD_RESET: u32 = 0x04;
 pub const IOCTL_RECORD_SET_GAIN: u32 = 0x05;
+pub const IOCTL_RECORD_SET_CHANNEL_GAIN: u32 = 0x09;
 
 // lisa_audio_ioctl_cmd_t — play control commands (passed to play_control)
 pub const IOCTL_PLAY_START: u32 = 0x20;
@@ -57,6 +58,12 @@ pub struct AudioFormat {
 pub struct AudioGain {
     pub analog_gain: i8,
     pub digital_gain: i8,
+}
+
+#[repr(C)]
+pub struct AudioRecordChannelGain {
+    pub left: AudioGain,
+    pub right: AudioGain,
 }
 
 #[repr(C)]
@@ -181,7 +188,8 @@ pub unsafe fn record_config(dev: *mut LisaDevice, cfg: *const AudioRecordConfig)
 ///
 /// # Safety
 /// `dev` valid audio device; `arg` as required by `cmd` (NULL for start/stop/
-/// pause/resume, `*const AudioGain` for SET_GAIN).
+/// pause/resume, `*const AudioGain` for SET_GAIN, or
+/// `*const AudioRecordChannelGain` for SET_CHANNEL_GAIN).
 #[inline]
 pub unsafe fn record_control(dev: *mut LisaDevice, cmd: u32, arg: *mut c_void) -> c_int {
     let api = unsafe { arcs_rust_dev_get_api(dev) as *const AudioApi };
@@ -250,6 +258,8 @@ pub unsafe fn ioctl(dev: *mut LisaDevice, cmd: u8, arg: *mut c_void) -> c_int {
 // ── 常量双锚定（Rust 侧）：与 glue/arcs_rust_contract.c 同字面值 ──────
 const _: () = assert!(core::mem::size_of::<AudioFormat>() == 12);
 const _: () = assert!(core::mem::size_of::<AudioGain>() == 2);
+const _: () = assert!(core::mem::size_of::<AudioRecordChannelGain>() == 4);
+const _: () = assert!(core::mem::offset_of!(AudioRecordChannelGain, right) == 2);
 const _: () = assert!(core::mem::size_of::<AudioPlayConfig>() == 20);
 const _: () = assert!(core::mem::offset_of!(AudioPlayConfig, gain) == 12);
 const _: () = assert!(core::mem::offset_of!(AudioPlayConfig, buffer_samples) == 16);
