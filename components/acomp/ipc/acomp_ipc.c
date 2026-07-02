@@ -24,7 +24,7 @@
 #define IPC_TIMOUT_MS (10000)
 /* remote 连接等待超时与轮询间隔，避免初始化阶段永久阻塞。 */
 #define ACOMP_IPC_REMOTE_CONNECT_TIMEOUT_MS (5000)
-#define ACOMP_IPC_REMOTE_CONNECT_POLL_MS    (10)
+#define ACOMP_IPC_REMOTE_CONNECT_POLL_MS    (1)
 
 typedef struct {
     uint32_t dev_index;
@@ -50,7 +50,7 @@ typedef struct {
 acomp_ipc_handle_t *ipc_handle = NULL;
 static int acomp_ipc_build_frame_send_async(int dev_index, int cmd, int acomp_cmd, uint8_t flags, void *data, uint16_t len);
 
-#if defined(CONFIG_SOC_VENUSA)
+
 static int acomp_ipc_wait_remote_connected(void)
 {
     uint32_t waited_ms = 0;
@@ -66,7 +66,6 @@ static int acomp_ipc_wait_remote_connected(void)
 
     return IC_MESSAGE_ERR_NONE;
 }
-#endif
 
 
 static int32_t acomp_ipc_callback_wrap(ic_message_handle_info_t *handle_info, ic_message_msg_info_t *msg)
@@ -147,15 +146,12 @@ int acomp_ipc_init(void)
 
     ic_message_register_by_id(IC_MESSAGE_ID_ACOMP, acomp_ipc_callback_wrap, ipc_handle);
 
-#if defined(CONFIG_SOC_VENUSA)
-    // TODO: 目前venusa和arcs IPC行为不一致
     /* 查询 remote 设备信息前先等待连接完成，降低初始化时序竞争风险。 */
     ret = acomp_ipc_wait_remote_connected();
     if (ret != IC_MESSAGE_ERR_NONE) {
         LISA_LOGE(TAG, "remote acomp not connected: %d", ret);
         return ret;
     }
-#endif
 
     ret =
         acomp_ipc_build_frame_send_sync(0, ACOMP_CONTEXT_IPC_GLB_DEVINFO_QUERY | IPC_HEADER_REQ_REPALY, 0, 0, NULL, 0);
