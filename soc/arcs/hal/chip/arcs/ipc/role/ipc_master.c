@@ -36,7 +36,7 @@ static struct ipc_ccb *slave_msg_ccb;
 static struct ipc_ccb *master_signal_ccb;
 static struct ipc_ccb *slave_signal_ccb;
 
-#ifdef  CFG_IPC_PRINT
+#ifdef  CFG_IPC_PRINT_READER
 extern void rtos_ipc_dbg_task_resume(int32_t isr);
 extern void ipc_dbg_init(volatile struct ipc_dbg_tag *buffer);
 #endif
@@ -78,7 +78,7 @@ static int32_t ipc_master_signal_handler(void *ccb, void *signal)
     }
 #endif
 
-#ifdef  CFG_IPC_PRINT
+#ifdef  CFG_IPC_PRINT_READER
     if (sig_code & IPC_SIG_PRINT)
     {
         rtos_ipc_dbg_task_resume(1);
@@ -236,7 +236,7 @@ int32_t ipc_master_init(void)
 #if defined(CFG_AMP_IPC_HALT_PEER_CORE) || defined(CFG_AMP_IPC_HALT_BY_PEER_CORE)
     ipc_halt_peer_init();
 #endif
-#ifdef CFG_IPC_PRINT
+#ifdef CFG_IPC_PRINT_READER
     ipc_dbg_init(&ipc_shared_env.dbg_buffer);
 #endif
 #ifdef CFG_IPC_TEST_CASE

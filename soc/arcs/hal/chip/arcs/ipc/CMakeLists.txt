@@ -71,8 +71,31 @@ if(CONFIG_ARCS_HAL_IPC)
         )
     endif()
 
+    # IPC log forwarding direction. Explicit writer/reader options take
+    # precedence; when only the legacy CONFIG_ARCS_HAL_IPC_PRINT/CFG_IPC_PRINT
+    # switch is set, fall back to the historical role-based direction
+    # (slave = writer, master = reader).
+    set(IPC_PRINT_WRITER FALSE)
+    set(IPC_PRINT_READER FALSE)
+    if(CONFIG_ARCS_HAL_IPC_PRINT_WRITER OR CONFIG_ARCS_HAL_IPC_PRINT_READER)
+        set(IPC_PRINT_WRITER ${CONFIG_ARCS_HAL_IPC_PRINT_WRITER})
+        set(IPC_PRINT_READER ${CONFIG_ARCS_HAL_IPC_PRINT_READER})
+    elseif(CONFIG_ARCS_HAL_IPC_PRINT OR CFG_IPC_PRINT)
+        if(CONFIG_ARCS_HAL_IPC_SLAVE)
+            set(IPC_PRINT_WRITER TRUE)
+        else()
+            set(IPC_PRINT_READER TRUE)
+        endif()
+    endif()
+
     if(CONFIG_ARCS_HAL_IPC_PRINT OR CFG_IPC_PRINT)
         listenai_compile_definitions(CFG_IPC_PRINT=1)
+    endif()
+    if(IPC_PRINT_WRITER)
+        listenai_compile_definitions(CFG_IPC_PRINT_WRITER=1)
+    endif()
+    if(IPC_PRINT_READER)
+        listenai_compile_definitions(CFG_IPC_PRINT_READER=1)
     endif()
 
     if(CONFIG_ARCS_HAL_IPC_MASTER)
@@ -143,9 +166,6 @@ if(CONFIG_ARCS_HAL_IPC)
             )
         endif()
 
-        if(CONFIG_ARCS_HAL_IPC_PRINT OR CFG_IPC_PRINT)
-            listenai_library_sources(debug/ipc_dbg_reader.c)
-        endif()
     endif()
 
     if(CONFIG_ARCS_HAL_IPC_SLAVE)
@@ -173,9 +193,14 @@ if(CONFIG_ARCS_HAL_IPC)
             )
         endif()
 
-        if(CONFIG_ARCS_HAL_IPC_PRINT OR CFG_IPC_PRINT)
-            listenai_library_sources(debug/ipc_dbg_writer.c)
-        endif()
+    endif()
+
+    if(IPC_PRINT_READER)
+        listenai_library_sources(debug/ipc_dbg_reader.c)
+    endif()
+
+    if(IPC_PRINT_WRITER)
+        listenai_library_sources(debug/ipc_dbg_writer.c)
     endif()
 
     if(CONFIG_ARCS_HAL_IPC_MRPC_SERVER)

@@ -965,7 +965,7 @@ int cli_ipc_slave_test(char *params)
     return CLI_SUCCESS;
 }
 #endif
-#ifdef CFG_IPC_PRINT
+#ifdef CFG_IPC_PRINT_READER
 extern void ipc_dbg_enable(int32_t enable);
 int cli_ipc_dbg(char *params)
 {
@@ -1306,7 +1306,7 @@ static const struct cli_cmd cli_main_commands[] =
      {cli_ipc_test, "ipc_test", "[-p task_pairs] [-c count]\n    stop"},
      {cli_ipc_slave_test, "ipc_slave_test", "[-p task_pairs] [-c count]\n    stop"},
 #endif
-#ifdef CFG_IPC_PRINT
+#ifdef CFG_IPC_PRINT_READER
      {cli_ipc_dbg, "ipc_dbg", "[on|off]\n"},
 #endif
 #endif

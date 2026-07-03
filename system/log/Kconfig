@@ -23,18 +23,20 @@ config LOG_BACKEND_CONSOLE
 config LOG_BACKEND_IPC_WRITER
 	bool "IPC log writer backend"
 	select ARCS_HAL_IPC
-	select ARCS_HAL_IPC_SLAVE
-	select ARCS_HAL_IPC_PRINT
+	select ARCS_HAL_IPC_PRINT_WRITER
 	help
 		Forward local logs to the peer core through the IPC debug ring buffer.
+		Works on either IPC role (master or slave); the peer image must
+		enable LOG_BACKEND_IPC_READER.
 
 config LOG_BACKEND_IPC_READER
 	bool "IPC log reader"
 	select ARCS_HAL_IPC
-	select ARCS_HAL_IPC_MASTER
-	select ARCS_HAL_IPC_PRINT
+	select ARCS_HAL_IPC_PRINT_READER
 	help
-		Receive peer-core logs from the IPC debug ring buffer and print them locally.
+		Receive peer-core logs from the IPC debug ring buffer and print them
+		locally. Works on either IPC role (master or slave); the peer image
+		must enable LOG_BACKEND_IPC_WRITER.
 
 config LOG_BACKEND_SEGGER_RTT
 	bool "SEGGER RTT backend"

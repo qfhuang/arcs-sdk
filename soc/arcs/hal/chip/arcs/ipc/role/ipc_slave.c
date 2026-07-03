@@ -41,6 +41,11 @@ static struct ipc_ccb *master_signal_ccb;
 static struct ipc_slave_env_tag ipc_slave_env;
 struct ipc_shared_env_tag ipc_shared_env __SHAREDRAM_AMP_IPC_ENV;
 
+#ifdef  CFG_IPC_PRINT_READER
+extern void rtos_ipc_dbg_task_resume(int32_t isr);
+extern void ipc_dbg_init(volatile struct ipc_dbg_tag *buffer);
+#endif
+
 
 static int32_t ipc_slave_signal_handler(void *ccb, void *signal)
 {
@@ -57,6 +62,14 @@ static int32_t ipc_slave_signal_handler(void *ccb, void *signal)
         ipc_halt_by_peer(true);
     }
 #endif
+
+#ifdef  CFG_IPC_PRINT_READER
+    if (sig_code & IPC_SIG_PRINT)
+    {
+        rtos_ipc_dbg_task_resume(1);
+    }
+#endif
+
 #if CONFIG_PM
     if (sig_code & IPC_SIG_VRTC_SET)
     {
@@ -311,6 +324,9 @@ int32_t ipc_slave_init(void)
 #endif
 #if defined(CFG_AMP_IPC_HALT_PEER_CORE) || defined(CFG_AMP_IPC_HALT_BY_PEER_CORE)
     ipc_halt_peer_init();
+#endif
+#ifdef CFG_IPC_PRINT_READER
+    ipc_dbg_init(&ipc_shared_env.dbg_buffer);
 #endif
 
     return res;

@@ -15,6 +15,20 @@
 #include "ipc_types.h"
 #include "amp_shared.h"
 
+/*
+ * IPC log forwarding direction. CFG_IPC_PRINT_WRITER / CFG_IPC_PRINT_READER
+ * are normally provided by the build system and are independent of the IPC
+ * master/slave role. Legacy builds that only define CFG_IPC_PRINT fall back
+ * to the historical role-based direction: slave = writer, master = reader.
+ */
+#if defined(CFG_IPC_PRINT) && !defined(CFG_IPC_PRINT_WRITER) && !defined(CFG_IPC_PRINT_READER)
+#if defined(CFG_AMP_IPC_SLAVE)
+#define CFG_IPC_PRINT_WRITER 1
+#else
+#define CFG_IPC_PRINT_READER 1
+#endif
+#endif
+
 #define IPC_SLAVE_MSG_BUF_CNT              16
 #define IPC_MASTER_MSG_BUF_CNT             16
 
