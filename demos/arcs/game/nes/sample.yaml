@@ -1,5 +1,7 @@
 tests:
-  demos.game.nes:
+  demos.arcs.game.nes:
+    platform:
+      arcs_evb
     programmer: arcs
     runner: uart
     log_analyzer:

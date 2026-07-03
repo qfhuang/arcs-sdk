@@ -7,3 +7,4 @@
     :maxdepth: 1
 
     arcs/index_zh
+    venusa/index_zh
