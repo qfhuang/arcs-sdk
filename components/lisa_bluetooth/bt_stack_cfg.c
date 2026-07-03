@@ -186,3 +186,8 @@ void bt_stack_reset_cmp(uint16_t status)
     app_user_bt_handler_init();
     bt_stack_cfg_enable(status);
 }
+
+void bt_stack_classic_cfg_enable(uint16_t status)
+{
+    (void)status;
+}
