@@ -306,6 +306,7 @@ void bt_stack_ble_conn_ind(uint8_t conidx, uint16_t conhdl, gap_bdaddr_t *peer_a
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
 
     stack_env->bt_ble_connected = 1;
+    stack_env->bt_ble_conidx = conidx;
     CLOGD("ble connected!");
     if (peer_addr) {
         s_ble_peer_addr = *peer_addr;
@@ -352,6 +353,11 @@ void bt_stack_ble_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
 
     /// notify user of BLE disconnection
     lisa_ble_notify_disconnected(conidx, conhdl, reason);
+
+    if(stack_env->bt_open != BT_STATE_OPENED)
+    {
+        bt_stack_if_close_discon(0);
+    }
 }
 
 void bt_stack_ble_key_req(uint8_t conidx, uint8_t key_type, uint32_t key)

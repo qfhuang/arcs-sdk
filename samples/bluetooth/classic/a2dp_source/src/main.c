@@ -284,6 +284,28 @@ static int cmd_bt_inquiry(void)
     return lisa_bluetooth_inquiry_start(GAPM_DISC_TYPE_GEN_DISC, MAX_DISCOVERED_DEVICES);
 }
 
+static int cmd_bt_open(int argc, char *argv[])
+{
+    int ret;
+
+    (void)argc;
+    (void)argv;
+
+    ret = lisa_bluetooth_open();
+    LOGI("bt_open ret=%d opened=%d", ret, lisa_bluetooth_is_opened());
+    return ret;
+}
+
+static int cmd_bt_status(int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+
+    LOGI("Bluetooth opened: %s", lisa_bluetooth_is_opened() ? "yes" : "no");
+    LOGI("Audio running: %s", g_audio_start ? "yes" : "no");
+    return 0;
+}
+
 static int cmd_bt_connect(int argc, char *argv[])
 {
     int ret;
@@ -452,6 +474,9 @@ static int cmd_bt_audio_start(int argc, char *argv[])
 
 static int cmd_bt_audio_stop(int argc, char *argv[])
 {
+    (void)argc;
+    (void)argv;
+
     if (!g_audio_start) {
         LOGI("Audio not running");
         return 0;
@@ -470,6 +495,19 @@ static int cmd_bt_audio_stop(int argc, char *argv[])
     
     LOGI("BT audio source stopped");
     return 0;
+}
+
+static int cmd_bt_close(int argc, char *argv[])
+{
+    int ret;
+
+    (void)argc;
+    (void)argv;
+
+    (void)cmd_bt_audio_stop(0, NULL);
+    ret = lisa_bluetooth_close();
+    LOGI("bt_close ret=%d opened=%d", ret, lisa_bluetooth_is_opened());
+    return ret;
 }
 
 static int cmd_bt_audio_volume(int argc, char *argv[])
@@ -547,6 +585,15 @@ int main(int argc, char **argv)
 }
 
 // 蓝牙音频控制命令
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_open, cmd_bt_open, open bluetooth stack);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_close, cmd_bt_close, close bluetooth stack);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_status, cmd_bt_status, show bluetooth status);
+
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN), 
                  bt_inquiry, cmd_bt_inquiry, bt inquiry audio);
 

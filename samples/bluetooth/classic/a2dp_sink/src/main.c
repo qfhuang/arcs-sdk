@@ -183,6 +183,39 @@ static int cmd_bt_scan(int argc, char **argv)
     return 0;
 }
 
+static int cmd_bt_open(int argc, char *argv[])
+{
+    int ret;
+
+    (void)argc;
+    (void)argv;
+
+    ret = lisa_bluetooth_open();
+    LOGI("bt_open ret=%d opened=%d", ret, lisa_bluetooth_is_opened());
+    return ret;
+}
+
+static int cmd_bt_close(int argc, char *argv[])
+{
+    int ret;
+
+    (void)argc;
+    (void)argv;
+
+    ret = lisa_bluetooth_close();
+    LOGI("bt_close ret=%d opened=%d", ret, lisa_bluetooth_is_opened());
+    return ret;
+}
+
+static int cmd_bt_status(int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+
+    LOGI("Bluetooth opened: %s", lisa_bluetooth_is_opened() ? "yes" : "no");
+    return 0;
+}
+
 static int cmd_bt_disconnect_by_addr(int argc, char *argv[])
 {
     gap_bdaddr_t addr;
@@ -267,6 +300,15 @@ SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
                  bt_paired_remove, cmd_bt_paired_remove, remove paired bt device by address or all);
 
 SHELL_EXPORT_PASSTROUGH(SHELL_CMD_PERMISSION(0), AT, AT>>, at_passthrough_handler, AT command passthrough mode);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_open, cmd_bt_open, open bluetooth stack);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_close, cmd_bt_close, close bluetooth stack);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_status, cmd_bt_status, show bluetooth status);
 
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
                  bt_scan, cmd_bt_scan, enable or disable bt classic scan);

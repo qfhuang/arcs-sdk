@@ -60,6 +60,12 @@ bt_audio_error_t vintf_profile_open(vintf_open_info_t *info);
  * @brief 统一profile close接口
  */
 bt_audio_error_t vintf_profile_close(void);
+bt_audio_error_t vintf_profile_close_with_timeout(uint32_t timeout_ms);
+
+/**
+ * @brief Abort a pending profile open and force the virtual interface back to IDLE.
+ */
+bt_audio_error_t vintf_profile_abort_open(uint32_t timeout_ms);
 
 /**
  * @brief 写入播放数据

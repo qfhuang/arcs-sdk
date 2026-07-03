@@ -62,6 +62,7 @@ extern uint8_t app_ble_adv_start_handler(ble_adv_info_t *adv_info);
  ****************************************************************************************
  */
 app_handler_by_user_cb_t app_bt_user_handler;
+static app_bt_close_cmp_cb_t s_app_bt_close_cmp_cb;
 
 /*
  * LOCAL FUNCTIONS
@@ -79,6 +80,19 @@ app_handler_by_user_cb_t app_bt_user_handler;
  * GLOBAL FUNCTIONS
  ****************************************************************************************
  */
+
+void app_bt_register_close_cmp_cb(app_bt_close_cmp_cb_t cb)
+{
+    s_app_bt_close_cmp_cb = cb;
+}
+
+void app_bt_close_cmp_ind(uint8_t type, uint8_t status)
+{
+    CLOGD("app_bt_close_cmp_ind:%d,%d", type, status);
+    if (s_app_bt_close_cmp_cb) {
+        s_app_bt_close_cmp_cb(type, status);
+    }
+}
  
 uint8_t app_bt_open(uint8_t type)
 {

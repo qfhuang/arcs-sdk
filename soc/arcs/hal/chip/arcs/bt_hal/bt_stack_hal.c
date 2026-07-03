@@ -435,6 +435,16 @@ void bt_stack_if_power_off(void)
 
     bt_platform_close(0);
     stack_env->bt_open = BT_STATE_CLOSED;
+    stack_env->bt_ble_connected = 0;
+#if BT_STACK_PRESENT
+    stack_env->bt_classic_connected = 0;
+    stack_env->bt_classic_a2dp_connected = 0;
+    stack_env->bt_classic_hfp_connected = 0;
+#endif
+    stack_env->bt_notify_pending_num = 0;
+#if !defined(CFG_AMP_IPC_SLAVE)
+    app_bt_close_cmp_ind(0, 0);
+#endif
 }
 
 uint8_t bt_stack_if_close(uint8_t type)
@@ -541,7 +551,7 @@ uint8_t bt_stack_if_msg_handle(btos_event_t* msg)
     if(event->msg_body->msg_id != BT_OS_NOTIFY_EVT && event->msg_body->msg_id != BT_OS_AUD_A2DP_SEND_DATA_EVT \
         && event->msg_body->msg_id != BT_OS_AUD_HFP_SEND_DATA_EVT)
     {
-        CLOGD("bt_rcv_msg:0x%x", event->msg_body->msg_id);
+        // CLOGD("bt_rcv_msg:0x%x", event->msg_body->msg_id);
     }
             
     if((stack_env->bt_open != BT_STATE_OPENED) && bt_stack_if_check_msg_handle(msg))

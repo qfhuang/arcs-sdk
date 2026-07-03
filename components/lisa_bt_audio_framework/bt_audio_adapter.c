@@ -34,6 +34,8 @@ extern bool bt_stack_classic_connected(void);
 static uint8_t bt_audio_adapter_handle_data(void *data);
 static void bt_audio_adapter_send_data_confirm(const void *pkt_data, size_t len);
 static void bt_audio_adapter_clear_connection(uint8_t conidx);
+extern void bt_stack_bt_send_a2dp_media_to_peer(uint8_t conidx, uint8_t frame_num,
+                                                uint16_t len, uint8_t *data);
 
 /**
  * @brief 根据 codec 类型推断 profile 类型
@@ -332,16 +334,17 @@ int bt_audio_adapter_send_frames(uint8_t conidx, const uint8_t *data,
     }
     
     if (g_current_profile == BT_PROFILE_A2DP) {
-        extern void app_a2dp_send_media_to_peer(uint8_t conidx, uint8_t frame_num, 
-                                                    uint16_t len, uint8_t *data);
-        
 #if BT_MUSIC_PRESENT
         bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
-        if (stack_env && stack_env->bt_music_send_cnt <= 4) {
-            app_a2dp_send_media_to_peer(conidx, (uint8_t)frame_count, 
-                                         (uint16_t)total_bytes, (uint8_t *)data);
-            stack_env->bt_music_send_cnt++;
+        if (!stack_env) {
+            return -1;
         }
+        if (stack_env->bt_music_send_cnt >= BT_STACK_CLASSIC_BIG_ACL_SEND_MAX) {
+            stack_env->bt_music_full = 1;
+            return -2;
+        }
+        bt_stack_bt_send_a2dp_media_to_peer(conidx, (uint8_t)frame_count,
+                                            (uint16_t)total_bytes, (uint8_t *)data);
 #endif
     } else if (g_current_profile == BT_PROFILE_HFP) {
 #if BT_CALL_PRESENT
@@ -354,6 +357,17 @@ int bt_audio_adapter_send_frames(uint8_t conidx, const uint8_t *data,
     }
 
     return 0;
+}
+
+void bt_audio_adapter_a2dp_media_rsp(uint8_t conidx, uint8_t *data, uint16_t status)
+{
+    if (g_event_ops && g_event_ops->bt_audio_send_buffer_release) {
+        g_event_ops->bt_audio_send_buffer_release(conidx, data, status);
+    }
+
+    if (g_event_ops && g_event_ops->bt_audio_send_complete) {
+        g_event_ops->bt_audio_send_complete();
+    }
 }
 
 bt_audio_profile_e bt_audio_adapter_get_profile(void)
@@ -398,10 +412,8 @@ int bt_audio_adapter_start_audio_stream(bt_audio_profile_e profile)
         /* 先设置呼叫为激活状态 */
         app_hfp_call_start(conidx, 0);
 
-        // app_bt_set_asic_cvsd_en(1);
-        /* 建立 SCO 连接 */
-        app_hfp_call_add_audio(conidx, BT_STACK_HFP_CODEC_TYPE);
-        LISA_LOGI(TAG, "HFP SCO connection requested");
+        /* codec select status callback will request SCO; avoid duplicate add_audio. */
+        LISA_LOGI(TAG, "HFP call/codec setup requested, wait codec callback for SCO");
         
     } else {
         LISA_LOGE(TAG, "Unsupported profile: %d", profile);

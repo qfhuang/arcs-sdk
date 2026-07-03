@@ -32,6 +32,7 @@
 
 // 音频参数配置
 #define FRAME_TIME_MS  7.5
+#define BT_AUDIO_STOP_TIMEOUT_MS 2000U
 
 #define AUDIO_MODE_STR      "Encode (PCM → MSBC)"
 
@@ -310,11 +311,9 @@ static void capture_callback_handler(const void *data, size_t len, void *user_da
 
 static void open_complete_handler(const bt_audio_format_t format)
 {
+    int ret;
     lisa_audio_play_config_t play_config = {
         .format = {
-            .sample_rate = format.sample_rate,
-            .channels = format.channels,
-            .sample_bits = format.bits_per_sample,
             .sample_rate = convert_sample_rate(format.sample_rate),
             .channels = convert_channels(format.channels),
             .sample_bits = convert_bits(format.bits_per_sample),
@@ -328,16 +327,38 @@ static void open_complete_handler(const bt_audio_format_t format)
     };
 
     g_audio_format = format;
-    
-    lisa_audio_play_config(audio_dev, &play_config);
-    lisa_audio_play_start(audio_dev);
-    
+
+    if (!audio_dev) {
+        LOGE("audio device is NULL");
+        vintf_profile_close();
+        return;
+    }
+
+    /* Ensure the DAC returns to IDLE before applying the negotiated HFP format. */
+    (void)lisa_audio_play_stop(audio_dev);
+
+    ret = lisa_audio_play_config(audio_dev, &play_config);
+    if (ret != 0) {
+        LOGE("lisa_audio_play_config failed: %d", ret);
+        vintf_profile_close();
+        return;
+    }
+
+    ret = lisa_audio_play_start(audio_dev);
+    if (ret != 0) {
+        LOGE("lisa_audio_play_start failed: %d", ret);
+        vintf_profile_close();
+        return;
+    }
+
+    g_audio_start = true;
     if (xTaskCreate(audio_source_task, "audio_src", 4096, NULL, 8, &audio_task_handle) != pdPASS) {
+        g_audio_start = false;
+        (void)lisa_audio_play_stop(audio_dev);
         LOGE("Failed to create audio source task");
         vintf_profile_close();
         return;
     }
-    g_audio_start = true;
     
     LOGI("BT audio source started successfully");
 }
@@ -345,6 +366,28 @@ static void open_complete_handler(const bt_audio_format_t format)
 static int cmd_bt_inquiry(void)
 {
     return lisa_bluetooth_inquiry_start(GAPM_DISC_TYPE_GEN_DISC, MAX_DISCOVERED_DEVICES);
+}
+
+static int cmd_bt_open(int argc, char *argv[])
+{
+    int ret;
+
+    (void)argc;
+    (void)argv;
+
+    ret = lisa_bluetooth_open();
+    LOGI("bt_open ret=%d opened=%d", ret, lisa_bluetooth_is_opened());
+    return ret;
+}
+
+static int cmd_bt_status(int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+
+    LOGI("Bluetooth opened: %s", lisa_bluetooth_is_opened() ? "yes" : "no");
+    LOGI("Audio running: %s", g_audio_start ? "yes" : "no");
+    return 0;
 }
 
 static int cmd_bt_connect(int argc, char *argv[])
@@ -494,9 +537,14 @@ static int cmd_bt_audio_start(int argc, char *argv[])
 
 static int cmd_bt_audio_stop(int argc, char *argv[])
 {
-    if (!g_audio_start) {
-        LOGI("Audio not running");
-        return 0;
+    bt_audio_error_t err;
+    bool was_running = g_audio_start;
+
+    (void)argc;
+    (void)argv;
+
+    if (!was_running) {
+        LOGI("Audio not running, abort pending open if any");
     }
     
     // 1. 停止音频任务
@@ -507,11 +555,35 @@ static int cmd_bt_audio_stop(int argc, char *argv[])
     while (audio_task_handle != NULL && timeout-- > 0) {
         vTaskDelay(pdMS_TO_TICKS(50));
     }
-    
-    vintf_profile_close();
+
+    err = was_running ? vintf_profile_close() :
+                        vintf_profile_abort_open(BT_AUDIO_STOP_TIMEOUT_MS);
+    if (err == BT_AUDIO_ERR_INVALID_STATE) {
+        err = vintf_profile_close();
+    }
+    if (err != BT_AUDIO_OK) {
+        LOGW("vintf_profile stop ret=%d", err);
+    }
+
+    if (audio_dev) {
+        (void)lisa_audio_play_stop(audio_dev);
+    }
     
     LOGI("BT audio source stopped");
     return 0;
+}
+
+static int cmd_bt_close(int argc, char *argv[])
+{
+    int ret;
+
+    (void)argc;
+    (void)argv;
+
+    (void)cmd_bt_audio_stop(0, NULL);
+    ret = lisa_bluetooth_close();
+    LOGI("bt_close ret=%d opened=%d", ret, lisa_bluetooth_is_opened());
+    return ret;
 }
 
 static void bt_stack_classic_discover_ind(const lisa_bt_discovery_info_t *info)
@@ -566,6 +638,15 @@ int main(int argc, char **argv)
 }
 
 // 蓝牙音频控制命令
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_open, cmd_bt_open, open bluetooth stack);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_close, cmd_bt_close, close bluetooth stack);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
+                 bt_status, cmd_bt_status, show bluetooth status);
+
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN), 
                  bt_inquiry, cmd_bt_inquiry, bt inquiry audio);
 

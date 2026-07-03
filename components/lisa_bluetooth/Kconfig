@@ -18,6 +18,15 @@ if LISA_BLUETOOTH
 		help
 			Device name used for BLE advertising / BT classic.
 
+	config LISA_BLUETOOTH_MAX_DISCOVERED_DEVICES
+		int "Maximum discovered Bluetooth devices"
+		default 10
+		range 1 255
+		help
+			Maximum number of devices cached during Bluetooth discovery.
+			BT Classic inquiry uses the same value as the controller
+			response limit for time-based scans.
+
 	config LISA_BLUETOOTH_CLASSIC
 		bool "Enable Lisa Bluetooth Classic"
 		help

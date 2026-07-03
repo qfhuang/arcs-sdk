@@ -19,6 +19,7 @@
  ****************************************************************************************
  */
 #include "os_task_init.h"
+#include "ble_gap.h"
 /*
  * DEFINES
  ****************************************************************************************
@@ -40,6 +41,8 @@
 #define DEVICE_NAME         "ARCS"
 #endif
 
+#define  BT_CLASSIC_CFG_FLAG  (0)
+
 ///bt stack classic role 0:sink.  1:source.
 #define BT_STACK_CLASSIC_SINK            (0)
 #define BT_STACK_CLASSIC_SOURCE          (1)
@@ -48,11 +51,16 @@
 #define BT_STACK_CLASSIC_ROLE            (BT_STACK_CLASSIC_SOURCE)
 #endif
 
+///1:1 slot 0.625ms
+#define BT_STACK_LINK_TIMEOUT   (16000)///5s
+
 #define MAX_SCAN_BLE_DEVICE     (8)
 #define MAX_BOND_BLE_DEVICE     (8)
 
 #define MAX_DISCOVER_DEVICE     (8)
 #define MAX_BOND_CLASSIC_DEVICE (8)
+
+#define BT_STACK_CLASSIC_BIG_ACL_SEND_MAX  (5)
 
 #define CONNECT_LAST_PEER_DEV     (0)
 
@@ -93,6 +101,8 @@
 
 #define BLE_PEER_FEAT_CON_PARAM_DIS  (1)
 
+int bt_stack_cfg_set_local_addr(const gap_bdaddr_t *addr);
+
 #define BLE_CON_PHY                  (GAP_PHY_LE_1MBPS)
 
 /// white list & ral list
@@ -121,6 +131,15 @@
 
 #define BT_STACK_BLE_HOGPD_HID_MAX_COUNT     (20)
 
+// bt sniff (in slots)
+//0x06--0x0540(3.75ms--840ms),must even number 
+#define BT_SNIFF_MAX_INTERVAL (800)    //500ms
+//min < max,must even number 
+#define BT_SNIFF_MIN_INTERVAL (320)
+//
+#define BT_SNIFF_ATTEMPT      (4)
+//
+#define BT_SNIFF_TIMEOUT      (2)
 
 /*
  * ENUMERATIONS

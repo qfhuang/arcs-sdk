@@ -50,7 +50,7 @@
 
 #define MAX_FRAMES_PER_SEND   8     /* 每次最多发送的帧数 */
 #define MAX_SEND_BUFFER_SIZE  1024  /* 发送缓冲区大小（MTU限制）*/
-#define SEND_BUFFER_POOL_SIZE 2     /* 发送buffer池大小（支持并发） */
+#define SEND_BUFFER_POOL_SIZE 5     /* A2DP buffer池：吸收WiFi共存下的rsp抖动 */
 #define MAX_HFP_DATA_SIZE   512
 #define DRAIN_FALLBACK_DELAY_MS 20
 #define SEND_TASK_STACK_SIZE CONFIG_LISA_BT_AUDIO_ENCODE_TASK_STACK_SIZE
@@ -58,6 +58,7 @@
 #define SEND_TASK_EXIT_WAIT_MS 500
 #define VINTF_INVALID_CONIDX 0xFF
 #define VINTF_DEFAULT_VOLUME 80
+#define VINTF_CLOSE_TIMEOUT_MS 2000
 
 /* mSBC over HFP 封装格式 */
 #define MSBC_HFP_PACKET_SIZE     60   /* mSBC HFP包总大小 */
@@ -103,6 +104,7 @@ typedef struct {
     /* 发送buffer池（避免数据被覆盖）*/
     uint8_t send_buffer_pool[SEND_BUFFER_POOL_SIZE][MAX_SEND_BUFFER_SIZE];
     uint8_t send_buffer_index;               /* 当前buffer索引 */
+    bool a2dp_send_in_use[SEND_BUFFER_POOL_SIZE];
     uint8_t msbc_seq_index;                  /* mSBC HFP序列号索引(0-3) */
     uint8_t current_volume;                  /* 当前音量 (0-100) */
 } bt_vintf_context_t;
@@ -136,11 +138,14 @@ static void vintf_on_bt_rcv_data(const uint8_t *data, size_t size);
 static void vintf_on_bt_pause(void);
 static void vintf_on_bt_resume(aud_codec_info_t codec_info);
 static void vintf_on_bt_audio_send_complete(void);
+static void vintf_on_bt_audio_send_buffer_release(uint8_t conidx, uint8_t *data, uint16_t status);
 static void bt_audio_send_task(void *param);
 static void bt_audio_send_frames_from_session(void);
 static bool vintf_begin_uplink_snapshot(vintf_uplink_snapshot_t *snapshot);
 static bool vintf_begin_a2dp_send_snapshot(vintf_a2dp_send_snapshot_t *snapshot);
 static bool vintf_begin_downlink_snapshot(vintf_downlink_snapshot_t *snapshot);
+static bool vintf_mark_a2dp_send_pending(uint8_t *buffer);
+static void vintf_clear_a2dp_send_pending(uint8_t *buffer);
 static void vintf_session_op_end(void);
 static uint8_t vintf_next_msbc_seq(void);
 static bt_audio_stream_state_t vintf_to_stream_state(vintf_state_t state);
@@ -158,6 +163,7 @@ static bt_audio_adapter_event_ops_t g_virtual_adapter_event_ops = {
     .bt_event_pause = vintf_on_bt_pause,
     .bt_event_resume = vintf_on_bt_resume,
     .bt_audio_send_complete = vintf_on_bt_audio_send_complete,
+    .bt_audio_send_buffer_release = vintf_on_bt_audio_send_buffer_release,
 };
 
 static inline bt_audio_codec_type_t aud_type_to_codec_type(uint8_t aud_type)
@@ -244,16 +250,24 @@ static bool vintf_begin_a2dp_send_snapshot(vintf_a2dp_send_snapshot_t *snapshot)
     if (g_vintf_ctx.lifecycle.ready &&
         g_vintf_ctx.lifecycle.state == BT_AUDIO_STREAM_OPENED &&
         g_vintf_ctx.lifecycle.sessions[BT_AUDIO_STREAM_SESSION_UPLINK]) {
-        memset(snapshot, 0, sizeof(*snapshot));
-        snapshot->session = g_vintf_ctx.lifecycle.sessions[BT_AUDIO_STREAM_SESSION_UPLINK];
-        snapshot->conidx = g_vintf_ctx.a2dp_conidx;
-        snapshot->frames_per_send = g_vintf_ctx.frames_per_send;
-        snapshot->frame_size_bytes = g_vintf_ctx.frame_size_bytes;
-        snapshot->mtu_size = g_vintf_ctx.mtu_size;
-        snapshot->send_buffer = g_vintf_ctx.send_buffer_pool[g_vintf_ctx.send_buffer_index];
-        g_vintf_ctx.send_buffer_index = (g_vintf_ctx.send_buffer_index + 1) % SEND_BUFFER_POOL_SIZE;
-        g_vintf_ctx.lifecycle.active_ops++;
-        ok = true;
+        for (uint8_t i = 0; i < SEND_BUFFER_POOL_SIZE; i++) {
+            uint8_t index = (g_vintf_ctx.send_buffer_index + i) % SEND_BUFFER_POOL_SIZE;
+            if (g_vintf_ctx.a2dp_send_in_use[index]) {
+                continue;
+            }
+
+            memset(snapshot, 0, sizeof(*snapshot));
+            snapshot->session = g_vintf_ctx.lifecycle.sessions[BT_AUDIO_STREAM_SESSION_UPLINK];
+            snapshot->conidx = g_vintf_ctx.a2dp_conidx;
+            snapshot->frames_per_send = g_vintf_ctx.frames_per_send;
+            snapshot->frame_size_bytes = g_vintf_ctx.frame_size_bytes;
+            snapshot->mtu_size = g_vintf_ctx.mtu_size;
+            snapshot->send_buffer = g_vintf_ctx.send_buffer_pool[index];
+            g_vintf_ctx.send_buffer_index = (index + 1) % SEND_BUFFER_POOL_SIZE;
+            g_vintf_ctx.lifecycle.active_ops++;
+            ok = true;
+            break;
+        }
     }
 
     bt_audio_stream_lifecycle_unlock(&g_vintf_ctx.lifecycle);
@@ -280,6 +294,54 @@ static bool vintf_begin_downlink_snapshot(vintf_downlink_snapshot_t *snapshot)
     return ok;
 }
 
+static bool vintf_mark_a2dp_send_pending(uint8_t *buffer)
+{
+    bool ok = false;
+
+    if (!buffer || !bt_audio_stream_lifecycle_lock(&g_vintf_ctx.lifecycle)) {
+        return false;
+    }
+
+    if (g_vintf_ctx.lifecycle.ready &&
+        g_vintf_ctx.lifecycle.state == BT_AUDIO_STREAM_OPENED) {
+        for (uint8_t i = 0; i < SEND_BUFFER_POOL_SIZE; i++) {
+            if (g_vintf_ctx.send_buffer_pool[i] != buffer) {
+                continue;
+            }
+            if (g_vintf_ctx.a2dp_send_in_use[i]) {
+                break;
+            }
+
+            g_vintf_ctx.a2dp_send_in_use[i] = true;
+            ok = true;
+            break;
+        }
+    }
+
+    bt_audio_stream_lifecycle_unlock(&g_vintf_ctx.lifecycle);
+    return ok;
+}
+
+static void vintf_clear_a2dp_send_pending(uint8_t *buffer)
+{
+    if (!bt_audio_stream_lifecycle_lock(&g_vintf_ctx.lifecycle)) {
+        return;
+    }
+
+    for (uint8_t i = 0; i < SEND_BUFFER_POOL_SIZE; i++) {
+        if (!g_vintf_ctx.a2dp_send_in_use[i]) {
+            continue;
+        }
+        if (buffer && g_vintf_ctx.send_buffer_pool[i] != buffer) {
+            continue;
+        }
+
+        g_vintf_ctx.a2dp_send_in_use[i] = false;
+        break;
+    }
+
+    bt_audio_stream_lifecycle_unlock(&g_vintf_ctx.lifecycle);
+}
 static void vintf_session_op_end(void)
 {
     bt_audio_stream_lifecycle_end(&g_vintf_ctx.lifecycle);
@@ -413,13 +475,21 @@ static void bt_audio_send_frames_from_session(void)
 send:
     /* 发送累积的帧 */
     if (frame_count > 0 && accumulated_bytes > 0 && snapshot.send_buffer) {
-        bt_audio_adapter_send_frames(snapshot.conidx,
-                                     snapshot.send_buffer,
-                                     frame_count,
-                                     accumulated_bytes);
+        if (!vintf_mark_a2dp_send_pending(snapshot.send_buffer)) {
+            return;
+        }
+
+        int send_ret = bt_audio_adapter_send_frames(snapshot.conidx,
+                                                    snapshot.send_buffer,
+                                                    frame_count,
+                                                    accumulated_bytes);
+        if (send_ret != 0) {
+            vintf_clear_a2dp_send_pending(snapshot.send_buffer);
+        }
     } else if (g_vintf_ctx.state == VINTF_STATE_OPENED) {
         LISA_LOGW(TAG, "No frames to send in this period");
     }
+
 }
 
 static bt_audio_error_t bt_vintf_create_uplink_session(bt_audio_codec_type_t codec, 
@@ -581,8 +651,18 @@ static void vintf_on_bt_start(aud_codec_info_t codec_info)
 {
     bt_audio_codec_type_t codec;
     bt_audio_profile_e profile;
+    bt_audio_profile_e stale_profile;
     bt_audio_format_t format;
     int ret;
+
+    if (g_vintf_ctx.state != VINTF_STATE_OPENING) {
+        stale_profile = bt_audio_adapter_get_profile();
+        LISA_LOGW(TAG, "Ignore stale start callback: state=%d", g_vintf_ctx.state);
+        if (g_vintf_ctx.state == VINTF_STATE_IDLE || g_vintf_ctx.state == VINTF_STATE_CLOSING) {
+            bt_audio_adapter_stop_audio_stream(stale_profile);
+        }
+        return;
+    }
     
     LISA_LOGI(TAG, "[vintf_on_bt_start]: conidx=%d, aud_type=%d, ch=%d, sample=%d",
             codec_info.conidx, codec_info.aud_type, 
@@ -695,6 +775,7 @@ static void vintf_on_bt_stop(uint8_t conidx, uint8_t status)
     }
     g_vintf_ctx.session_ready = false;
     g_vintf_ctx.state = VINTF_STATE_CLOSING;
+    memset(g_vintf_ctx.a2dp_send_in_use, 0, sizeof(g_vintf_ctx.a2dp_send_in_use));
     g_vintf_ctx.lifecycle.ready = false;
     g_vintf_ctx.lifecycle.state = BT_AUDIO_STREAM_CLOSING;
     uplink_session = g_vintf_ctx.lifecycle.sessions[BT_AUDIO_STREAM_SESSION_UPLINK];
@@ -861,6 +942,14 @@ static void vintf_on_bt_resume(aud_codec_info_t codec_info)
 static void vintf_on_bt_audio_send_complete(void)
 {
 
+}
+
+static void vintf_on_bt_audio_send_buffer_release(uint8_t conidx, uint8_t *data, uint16_t status)
+{
+    (void)conidx;
+    (void)status;
+
+    vintf_clear_a2dp_send_pending(data);
 }
 
 /**
@@ -1051,10 +1140,151 @@ bt_audio_error_t vintf_profile_open(vintf_open_info_t *info)
     return BT_AUDIO_OK;
 }
 
-bt_audio_error_t vintf_profile_close(void)
+static void vintf_drain_close_sem(void)
+{
+    if (!g_vintf_ctx.close_sem) {
+        return;
+    }
+
+    while (xSemaphoreTake(g_vintf_ctx.close_sem, 0) == pdTRUE) {
+    }
+}
+
+static bt_audio_error_t vintf_wait_close_complete(TickType_t timeout_ticks)
+{
+    TickType_t start_tick;
+
+    if (!g_vintf_ctx.close_sem) {
+        return BT_AUDIO_ERR_NOT_INITIALIZED;
+    }
+
+    start_tick = xTaskGetTickCount();
+    while (g_vintf_ctx.state != VINTF_STATE_IDLE) {
+        BaseType_t ret;
+        TickType_t elapsed = xTaskGetTickCount() - start_tick;
+        TickType_t remaining;
+
+        if (elapsed >= timeout_ticks) {
+            return BT_AUDIO_ERR_TIMEOUT;
+        }
+
+        remaining = timeout_ticks - elapsed;
+        if (remaining == 0) {
+            remaining = 1;
+        }
+
+        ret = xSemaphoreTake(g_vintf_ctx.close_sem, remaining);
+        if (ret != pdTRUE) {
+            return BT_AUDIO_ERR_TIMEOUT;
+        }
+    }
+
+    return BT_AUDIO_OK;
+}
+
+static void vintf_force_cleanup_after_close_timeout(void)
+{
+    bt_audio_session_handle_t uplink_session = NULL;
+    bt_audio_session_handle_t downlink_session = NULL;
+
+    if (bt_audio_stream_lifecycle_lock(&g_vintf_ctx.lifecycle)) {
+        g_vintf_ctx.session_ready = false;
+        memset(g_vintf_ctx.a2dp_send_in_use, 0, sizeof(g_vintf_ctx.a2dp_send_in_use));
+        g_vintf_ctx.lifecycle.ready = false;
+        g_vintf_ctx.lifecycle.state = BT_AUDIO_STREAM_CLOSING;
+        uplink_session = g_vintf_ctx.lifecycle.sessions[BT_AUDIO_STREAM_SESSION_UPLINK];
+        downlink_session = g_vintf_ctx.lifecycle.sessions[BT_AUDIO_STREAM_SESSION_DOWNLINK];
+        g_vintf_ctx.lifecycle.sessions[BT_AUDIO_STREAM_SESSION_UPLINK] = NULL;
+        g_vintf_ctx.lifecycle.sessions[BT_AUDIO_STREAM_SESSION_DOWNLINK] = NULL;
+        g_vintf_ctx.uplink_session = NULL;
+        g_vintf_ctx.downlink_session = NULL;
+        bt_audio_stream_lifecycle_unlock(&g_vintf_ctx.lifecycle);
+    } else {
+        uplink_session = g_vintf_ctx.uplink_session;
+        downlink_session = g_vintf_ctx.downlink_session;
+        g_vintf_ctx.uplink_session = NULL;
+        g_vintf_ctx.downlink_session = NULL;
+    }
+
+    if (g_vintf_ctx.hw_timer) {
+        lisa_hwtimer_stop(g_vintf_ctx.hw_timer, g_vintf_ctx.timer_channel);
+        LISA_LOGW(TAG, "Hardware timer stopped by close timeout cleanup");
+    }
+
+    bt_audio_stream_lifecycle_wait_idle(&g_vintf_ctx.lifecycle);
+
+    if (uplink_session) {
+        bt_audio_session_stop(uplink_session);
+        bt_audio_session_destroy(uplink_session);
+        LISA_LOGW(TAG, "Uplink session force destroyed after close timeout");
+    }
+
+    if (downlink_session) {
+        bt_audio_session_stop(downlink_session);
+        bt_audio_session_destroy(downlink_session);
+        LISA_LOGW(TAG, "Downlink session force destroyed after close timeout");
+    }
+
+    bt_audio_stream_lifecycle_reset(&g_vintf_ctx.lifecycle);
+    vintf_set_state(VINTF_STATE_IDLE, false);
+    if (g_vintf_ctx.close_sem) {
+        xSemaphoreGive(g_vintf_ctx.close_sem);
+    }
+}
+
+bt_audio_error_t vintf_profile_abort_open(uint32_t timeout_ms)
 {
     bt_audio_profile_e profile;
-    BaseType_t ret;
+    bt_audio_error_t wait_ret;
+    TickType_t close_timeout = pdMS_TO_TICKS(timeout_ms);
+
+    if (close_timeout == 0) {
+        close_timeout = 1;
+    }
+
+    if (!g_vintf_ctx.initialized) {
+        return BT_AUDIO_ERR_NOT_INITIALIZED;
+    }
+
+    if (g_vintf_ctx.state == VINTF_STATE_IDLE) {
+        return BT_AUDIO_OK;
+    }
+
+    if (g_vintf_ctx.state != VINTF_STATE_OPENING) {
+        LISA_LOGW(TAG, "Cannot abort open: current state=%d (expected OPENING)", g_vintf_ctx.state);
+        return BT_AUDIO_ERR_INVALID_STATE;
+    }
+
+    vintf_drain_close_sem();
+    vintf_set_state(VINTF_STATE_CLOSING, false);
+    LISA_LOGW(TAG, "Profile open aborting: state=CLOSING");
+
+    profile = bt_audio_adapter_get_profile();
+    bt_audio_adapter_stop_audio_stream(profile);
+
+    wait_ret = vintf_wait_close_complete(close_timeout);
+    if (wait_ret != BT_AUDIO_OK || g_vintf_ctx.state != VINTF_STATE_IDLE) {
+        LISA_LOGE(TAG, "Open abort timeout: force cleanup");
+        vintf_force_cleanup_after_close_timeout();
+    }
+
+    g_vintf_ctx.open_complete_callback = NULL;
+    g_vintf_ctx.capture_callback = NULL;
+    g_vintf_ctx.capture_user_data = NULL;
+    g_vintf_ctx.active_type = 0;
+    LISA_LOGW(TAG, "Profile open aborted: state=IDLE");
+    return BT_AUDIO_OK;
+}
+
+bt_audio_error_t vintf_profile_close_with_timeout(uint32_t timeout_ms)
+{
+    bt_audio_profile_e profile;
+    bt_audio_error_t wait_ret;
+    TickType_t close_timeout = pdMS_TO_TICKS(timeout_ms);
+
+    if (close_timeout == 0) {
+        close_timeout = 1;
+    }
 
     if (!g_vintf_ctx.initialized) {
         return BT_AUDIO_ERR_NOT_INITIALIZED;
@@ -1063,12 +1293,22 @@ bt_audio_error_t vintf_profile_close(void)
     /* 状态检查：只有OPENED状态才能关闭 */
     if (g_vintf_ctx.state != VINTF_STATE_OPENED) {
         LISA_LOGW(TAG, "Cannot close: current state=%d (expected OPENED)", g_vintf_ctx.state);
-        /* 如果已经是IDLE或CLOSING，视为成功 */
-        if (g_vintf_ctx.state == VINTF_STATE_IDLE || g_vintf_ctx.state == VINTF_STATE_CLOSING) {
+        if (g_vintf_ctx.state == VINTF_STATE_IDLE) {
             return BT_AUDIO_OK;
+        }
+        if (g_vintf_ctx.state == VINTF_STATE_CLOSING) {
+            wait_ret = vintf_wait_close_complete(close_timeout);
+            if (wait_ret == BT_AUDIO_OK) {
+                g_vintf_ctx.open_complete_callback = NULL;
+                g_vintf_ctx.capture_callback = NULL;
+                g_vintf_ctx.capture_user_data = NULL;
+            }
+            return wait_ret;
         }
         return BT_AUDIO_ERR_INVALID_STATE;
     }
+
+    vintf_drain_close_sem();
     
     /* 设置为CLOSING状态 */
     vintf_set_state(VINTF_STATE_CLOSING, false);
@@ -1077,16 +1317,16 @@ bt_audio_error_t vintf_profile_close(void)
     profile = bt_audio_adapter_get_profile();
     bt_audio_adapter_stop_audio_stream(profile);
     
-    /* 等待关闭完成（最多等待5秒） */
-    ret = xSemaphoreTake(g_vintf_ctx.close_sem, pdMS_TO_TICKS(5000));
-    if (ret != pdTRUE) {
+    /* 等待关闭完成，忽略旧信号量 token，直到真正回到 IDLE。 */
+    wait_ret = vintf_wait_close_complete(close_timeout);
+    if (wait_ret != BT_AUDIO_OK || g_vintf_ctx.state != VINTF_STATE_IDLE) {
         LISA_LOGE(TAG, "Close timeout: no stop callback received");
-        /* 超时也要清理资源并恢复状态 */
-        vintf_set_state(VINTF_STATE_IDLE, false);
+        vintf_force_cleanup_after_close_timeout();
         g_vintf_ctx.open_complete_callback = NULL;
         g_vintf_ctx.capture_callback = NULL;
         g_vintf_ctx.capture_user_data = NULL;
-        return BT_AUDIO_ERR_TIMEOUT;
+        LISA_LOGW(TAG, "Profile force closed after timeout: state=IDLE");
+        return BT_AUDIO_OK;
     }
     
     g_vintf_ctx.open_complete_callback = NULL;
@@ -1097,12 +1337,16 @@ bt_audio_error_t vintf_profile_close(void)
     return BT_AUDIO_OK;
 }
 
+bt_audio_error_t vintf_profile_close(void)
+{
+    return vintf_profile_close_with_timeout(VINTF_CLOSE_TIMEOUT_MS);
+}
+
 int vintf_playback_write(const void *buffer, size_t size)
 {
     bt_audio_error_t ret;
     int written = (int)size;
     vintf_uplink_snapshot_t uplink = {0};
-
     if (!buffer || size == 0) {
         return -BT_AUDIO_ERR_INVALID_PARAM;
     }

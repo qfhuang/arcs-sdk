@@ -212,8 +212,8 @@ int bt_paired_storage_load_list(bt_paired_info_t *list, uint8_t max_count, uint8
         }
     }
 
-    *out_count = count;
-    return count > max_count ? -ENOSPC : 0;
+    *out_count = copied;
+    return 0;
 #else
     if (out_count == NULL || (list == NULL && max_count != 0)) {
         return -EINVAL;

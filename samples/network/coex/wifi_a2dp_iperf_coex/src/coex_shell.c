@@ -91,6 +91,7 @@ static void coex_shell_print_bt_status(Shell *shell)
     coex_bt_audio_get_status(&audio_status);
 
     shellPrint(shell, "initialized: %s\n", bt_status.initialized ? "yes" : "no");
+    shellPrint(shell, "opened: %s\n", bt_status.opened ? "yes" : "no");
     shellPrint(shell, "discovery_registered: %s\n", bt_status.discovery_registered ? "yes" : "no");
     shellPrint(shell, "discovered_devices: %u\n", bt_status.discovered_count);
     shellPrint(shell, "acl_connected: %s\n", bt_status.connected ? "yes" : "no");
@@ -270,6 +271,21 @@ static int cmd_bt_inquiry_shell(int argc, char **argv)
     return coex_bt_inquiry();
 }
 
+static int cmd_bt_open_shell(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    return coex_bt_open();
+}
+
+static int cmd_bt_close_shell(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    (void)coex_bt_audio_stop();
+    return coex_bt_close();
+}
+
 static int cmd_bt_connect_shell(int argc, char **argv)
 {
     if (argc < 2) {
@@ -412,6 +428,8 @@ int coex_shell_register(void)
 
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN), wifi, cmd_wifi, wifi controls);
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN), iperf, cmd_iperf, iperf controls);
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN), bt_open, cmd_bt_open_shell, open bt stack);
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN), bt_close, cmd_bt_close_shell, close bt stack);
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN), bt_inquiry, cmd_bt_inquiry_shell, bt inquiry);
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN), bt_connect, cmd_bt_connect_shell, bt connect by name);
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN), bt_connect_index, cmd_bt_connect_index_shell, bt connect by index);
