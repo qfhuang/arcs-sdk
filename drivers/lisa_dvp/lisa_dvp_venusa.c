@@ -628,7 +628,11 @@ static int venusa_dvp_setup(const lisa_device_t *dev, const lisa_dvp_config_t *c
         .VSPolarity = venusa_dvp_convert_polarity(config->dvp_hal_config.vsync_polarity),
         .HSPolarity = venusa_dvp_convert_polarity(config->dvp_hal_config.hsync_polarity),
         .PCKPolarity = venusa_dvp_convert_polarity(config->dvp_hal_config.pclk_polarity),
+    #if CONFIG_LISA_DVP_VENUSA_USE_CMNDMA
+        .BurstThreshold = 8,
+    #else
         .BurstThreshold = 16,
+    #endif
     };
 
     int32_t hal_ret = DVP_Initialize(dvp_priv.hal_handler, venusa_dvp_irq_callback, &hal_config);
