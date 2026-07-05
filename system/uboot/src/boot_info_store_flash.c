@@ -16,8 +16,8 @@
 #include "boot_config.h" /* struct boot_info 完整定义供 typed accessor sizeof */
 #include "boot_control_store_internal.h"
 
-#ifdef BOOT_INFO_STORE_HOST_TEST
-#define __boot_ramcode__ /* host build: no section attribute */
+#if defined(BOOT_INFO_STORE_HOST_TEST) || defined(BOOT_INFO_STORE_API_BUILD)
+#define __boot_ramcode__ /* non-boot build: no early boot RAM section */
 #else
 #define __boot_ramcode__ __attribute__((section(".boot_f.ramcode")))
 #endif

@@ -65,7 +65,13 @@ struct sys_time_base_cp_data {
     volatile uint32_t magic;
 };
 
-__attribute__((section(".ipc.sys.time.base"), used)) static struct sys_time_base_cp_data sys_time_base_cp = {
+#if defined(CONFIG_MEM_IPC_ISOLATED) && CONFIG_MEM_IPC_ISOLATED
+#define SYS_TIME_BASE_CP_SECTION __attribute__((section(".ipc.sys.time.base"), used))
+#else
+#define SYS_TIME_BASE_CP_SECTION
+#endif
+
+static SYS_TIME_BASE_CP_SECTION struct sys_time_base_cp_data sys_time_base_cp = {
     .base_ms = 0,
     .magic = 0,
 };

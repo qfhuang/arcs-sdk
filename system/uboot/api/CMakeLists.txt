@@ -1,4 +1,5 @@
 listenai_library_named(uboot_api)
+target_compile_definitions(uboot_api PRIVATE BOOT_INFO_STORE_API_BUILD=1)
 
 set(UBOOT_API_PUBLIC_HEADERS "")
 set(UBOOT_API_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../include)

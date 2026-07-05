@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.10)
 if(CONFIG_ARCS_HAL_WCND)
     # 静态库目标
     listenai_library_named(arcs_hal_wcnd)
+    listenai_add_linker_section(FILE ${CMAKE_CURRENT_SOURCE_DIR}/wcnd-rodata.ld SLOT ROM SORT_KEY "20-hal")
 
     if (CONFIG_WIFI AND CONFIG_BT_DUAL)
         listenai_compile_definitions(WCN_TYPE=both)
