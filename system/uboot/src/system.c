@@ -28,7 +28,7 @@
 #include "cache.h"
 #include "log_print.h"
 #include "ClockManager.h"
-
+#include "PowerManager.h"
 #include "sysexec.h"
 
 #if CFG_MEMDUMP
@@ -646,5 +646,5 @@ extern void default_intexc_handler(void);
 /* API for software reboot/full_reset */
 void sys_platform_sw_full_reset(void)
 {
-    IP_AON_CTRL->REG_AON_SW_RESET.all = 0xCAFE000A;
+    __HAL_PMU_WholeChip_RST_ENABLE();
 }
