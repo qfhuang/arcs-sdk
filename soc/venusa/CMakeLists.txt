@@ -19,6 +19,7 @@ listenai_library_sources(
     sys_reset_reason.c
     sys_reboot.c
 )
+listenai_library_sources_ifdef(CONFIG_SOC_EARLY_LOG ${ARCS_SDK_BASE}/soc/common/early_log.c)
 
 listenai_compile_definitions_ifdef(CONFIG_MODULE_FREERTOS CFG_RTOS=1 IC_USE_RTOS=1)
 

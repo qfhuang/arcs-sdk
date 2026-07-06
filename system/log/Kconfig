@@ -20,6 +20,8 @@ config LOG_BACKEND_CONSOLE
 	bool "console backend"
 	default y
 
+rsource "Kconfig.early_log"
+
 config LOG_BACKEND_IPC_WRITER
 	bool "IPC log writer backend"
 	select ARCS_HAL_IPC
@@ -43,6 +45,16 @@ config LOG_BACKEND_SEGGER_RTT
 	select SUPPORT_SEGGER_RTT
 	help
 		Enable SEGGER RTT as log backend.
+
+config LOG_CLOG_EARLY_UART_FALLBACK
+	bool "Route CLOG to early UART before lisa_log init"
+	depends on SOC_EARLY_LOG
+	default y
+	help
+		Route HAL CLOG/logDbg output to the SoC early UART logger before
+		lisa_log_init() has initialized the normal EasyLogger frontend.
+		After lisa_log_init(), CLOG/logDbg continues through the normal
+		lisa_log path.
 
 if LOG_BACKEND_IPC_WRITER
 

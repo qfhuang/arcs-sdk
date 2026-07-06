@@ -14,6 +14,10 @@
 #include "task.h"
 #include "semphr.h"
 
+#if CONFIG_LOG_CLOG_EARLY_UART_FALLBACK
+#include <soc/early_log.h>
+#endif
+
 struct lisa_log_backend {
     struct lisa_log_backend *next;
     char *name;
@@ -31,6 +35,9 @@ static struct lisa_log_backend *lisa_log_backend_list = NULL;
 static SemaphoreHandle_t lisa_log_backend_list_mutex = NULL;
 
 static volatile bool g_panic_mode = false;
+#if CONFIG_LOG_CLOG_EARLY_UART_FALLBACK
+static volatile bool g_lisa_log_ready = false;
+#endif
 
 /* Skip mutex use while logger is uninitialized or scheduler is not running, such as shutdown paths. */
 #define LISA_LOG_CAN_LOCK()                                                                                           \
@@ -113,6 +120,9 @@ int lisa_log_init(void)
         }
         assert(lisa_log_frontend->output_hook_set != NULL);
         lisa_log_frontend->output_hook_set(lisa_log_output);
+#if CONFIG_LOG_CLOG_EARLY_UART_FALLBACK
+        g_lisa_log_ready = true;
+#endif
     }
 
     return 0;
@@ -426,6 +436,13 @@ void logDbg(const char* format, ...)
 {
     va_list ap;
     va_start(ap, format);
+#if CONFIG_LOG_CLOG_EARLY_UART_FALLBACK
+    if (!g_lisa_log_ready) {
+        soc_early_log_vprintf(format, ap);
+        va_end(ap);
+        return;
+    }
+#endif
     elog_raw_output_v(format, ap);
     va_end(ap);
 }

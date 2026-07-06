@@ -11,6 +11,7 @@ listenai_library_sources(
     soc.c
     portasm_stub.S
 )
+listenai_library_sources_ifdef(CONFIG_SOC_EARLY_LOG ${ARCS_SDK_BASE}/soc/common/early_log.c)
 
 listenai_include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}

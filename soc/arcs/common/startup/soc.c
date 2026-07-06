@@ -16,6 +16,10 @@
 #include "cache.h"
 #include "ClockManager.h"
 
+#if CONFIG_SOC_EARLY_LOG
+#include <soc/early_log.h>
+#endif
+
 #if CONFIG_SYS_INIT
 #include "sys_init.h"
 #endif
@@ -131,6 +135,9 @@ void soc_init(void)
     /* --- Clock --- */
     ClockInit();
 
+#if CONFIG_SOC_EARLY_LOG
+    soc_early_log_init();
+#endif
 
     /* --- Cache (D-cache only; I-cache moved to soc_pre_init) --- */
 #if CONFIG_DCACHE_ENABLE

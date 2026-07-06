@@ -19,6 +19,10 @@
 #include "PSRAMUnified.h"
 #include "PowerManager.h"
 
+#if CONFIG_SOC_EARLY_LOG
+#include <soc/early_log.h>
+#endif
+
 #if CONFIG_SYS_INIT
 #include "sys_init.h"
 #endif
@@ -349,6 +353,10 @@ void soc_init(void)
 
     /* --- Clock --- */
     ClockInit();
+
+#if CONFIG_SOC_EARLY_LOG
+    soc_early_log_init();
+#endif
 
     /* --- Cache --- */
 #if CONFIG_ICACHE_ENABLE
