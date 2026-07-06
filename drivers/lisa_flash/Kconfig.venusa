@@ -84,14 +84,12 @@ config LISA_FLASH_VENUSA_TIMEOUT
 
 config LISA_FLASH_VENUSA_FLASH_PHYS_ADDR
 	hex "Physical address of Flash memory"
-	default 0x30000000 if BOOT_RECOVERY_API || BOOT_OTA_API
 	default MEM_FLASH_BASE
 	help
 		Physical address where the Flash memory is mapped.
 
 config LISA_FLASH_VENUSA_FLASH_SIZE
 	hex "Flash memory size"
-	default 0x01000000 if BOOT_RECOVERY_API || BOOT_OTA_API
 	default MEM_FLASH_SIZE
 	help
 		Maximum Flash address space exposed by this LISA Flash device.

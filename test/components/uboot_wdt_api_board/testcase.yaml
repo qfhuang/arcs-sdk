@@ -1,8 +1,0 @@
-tests:
-  test.components.uboot_wdt_api_board:
-    # 真板上 uboot_wdt_api 行为依赖 wdt 时钟与板子上电状态，
-    # CI guardian 多 case 排队场景下复位/时钟状态不稳定（CTRL 寄存器
-    # 写入成功但 INTEXPIRED 不触发，已实测确认）。
-    # 改为 build_only，实板验证由开发者手动跑，commit message 中
-    # 已附 3/3 PASS 的串口日志记录。
-    build_only: true

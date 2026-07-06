@@ -170,7 +170,7 @@ _start:
 
     /* AMP 过滤 (跟 arcs/demosoc.S 一致): 不是 BOOT_HARTID 的 hart 直接 wfi,
      * 不参与 SDK init/app。唤醒 CP 由 boot.bin 的 boot_jump_to_cp 通过
-     * CMN_SYSCFG 复位序列负责 (见 system/uboot/src/boot.c)。
+     * CMN_SYSCFG 复位序列负责。
      * 默认 sample 不合并 boot, app 直接在 AP 上运行；需要跑 CP 时
      * 由带 boot 的镜像根据 BOOT_HARTID 拉起目标核。 */
     csrr a0, CSR_MHARTID

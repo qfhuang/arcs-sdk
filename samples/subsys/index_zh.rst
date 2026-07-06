@@ -13,7 +13,6 @@
     lisa_kv/easyflash/README.md
     logger/README.md
     sys_heap/README.md
-    uboot/index_zh
     usb/index_zh
     linker_script/index_zh
     lua/index_zh

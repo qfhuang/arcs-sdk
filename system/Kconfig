@@ -52,6 +52,8 @@ rsource "workq/Kconfig"
 rsource "log/Kconfig"
 rsource "os/Kconfig"
 
-orsource "uboot/Kconfig.public"
+if BOOT
+	orsource "boot/Kconfig.boot"
+endif
 
 endmenu

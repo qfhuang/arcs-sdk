@@ -1,5 +1,0 @@
-tests:
-  test.boot_stage_gate:
-    runner: linux
-    builder: cmake
-    log_analyzer: "unity"

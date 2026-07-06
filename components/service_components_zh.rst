@@ -9,4 +9,3 @@
     ../modules/fs/README.md
     lisa_shell/README.md
     lisa_evt_pub/README.md
-    ../system/uboot/README.md
