@@ -502,9 +502,9 @@ static int arcs_gpt_timer_init_resources(lisa_hwtimer_gpt_data_t *priv)
 /**
  * @brief 幂等的 GPT Timer HAL 硬件初始化
  *
- * 启动期 _init 与唤醒后 resume_restore 共用；只动 HAL，不分配 mutex / 堆内存。
- * suspend 路径已先调 HAL_GPT_TimerPowerControl(OFF) + HAL_GPT_TimerUninitialize，
- * HAL 状态被清零，重复 Initialize 无副作用。
+ * 由 _init 调用；只动 HAL，不分配 mutex / 堆内存。唤醒后经 reinit 重新走 _init
+ * 路径时，destroy 阶段已先 HAL_GPT_TimerPowerControl(OFF) + HAL_GPT_TimerUninitialize
+ * 清零 HAL 状态；启动期首次调用时 HAL 状态本就为零，重复 Initialize 无副作用。
  */
 static int arcs_gpt_timer_init_hw(lisa_hwtimer_gpt_data_t *priv)
 {
@@ -542,26 +542,48 @@ static int arcs_gpt_timer_init(void)
     return arcs_gpt_timer_init_hw(&gpt_timer_priv);
 }
 
+/* ===== 设备反初始化函数 ===== */
+
+/**
+ * @brief 停止并释放 GPT Timer 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。释放顺序与 _init 申请相反：
+ *   1) HAL 下电：先 HAL_GPT_TimerPowerControl(OFF) 再 HAL_GPT_TimerUninitialize
+ *      （PowerControl(OFF) 会停所有通道计数）；
+ *   2) 释放 OS 资源 mutex；
+ *   3) memset 整个 priv，回到 _init 之前的零初值（各通道 is_running / 应用配置
+ *      随之清零，强制唤醒后业务侧重新 start()）。
+ *
+ * 约定：调用方需保证此时无并发业务在使用本设备。
+ */
+static int arcs_gpt_timer_deinit(void)
+{
+    lisa_hwtimer_gpt_data_t *priv = &gpt_timer_priv;
+
+    if (priv->gpt_timer_handler) {
+        HAL_GPT_TimerPowerControl(priv->gpt_timer_handler, CSK_POWER_OFF);
+        HAL_GPT_TimerUninitialize(priv->gpt_timer_handler);
+    }
+
+    if (priv->mutex) {
+        lisa_mutex_delete(priv->mutex);
+    }
+
+    memset(&gpt_timer_priv, 0, sizeof(gpt_timer_priv));
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== System PM 回调 =====
  *
- * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
- * - check_idle 只读 priv->channels[i].is_running；任一通道在跑即代表应用要求
- *   GPT Timer 持续计数，禁止 AUTO_LIGHT_SLEEP。不取 mutex / 不读 HAL。
- * - prepare_suspend 调 HAL_GPT_TimerPowerControl(OFF) + HAL_GPT_TimerUninitialize
- *   清 HAL 时钟门 / 寄存器；priv->mutex 跨睡眠保留（PM 临界区禁中断，绝不在此
- *   销毁 OS 句柄）。各通道 is_running 清零，强制应用 wake 后重新 start() 才能
- *   恢复定时器，但回调 / 频率 / 计数 / 模式等纯应用配置保留，便于复用。
- * - resume_restore 复用 arcs_gpt_timer_init_hw，把 HAL 拉回 _init 出口形态。
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(gpt_timer) 释放全部软硬件资源（HAL 下电 + mutex），唤醒后经
+ * lisa_device_reinit(gpt_timer) 重建到 _init 后的状态，并由业务重新 start()。因此
+ * prepare_suspend / resume_restore 不再需要（原先它们只做 HAL 拆卸 / 运行态清零，已被
+ * destroy/reinit 覆盖，且二者运行于 PM 临界区无法做重活）。
  *
- * Red-line check（spec §5）：
- *   1) _init_hw 不调 lisa_mutex_create / sem_create / 堆分配          ✓
- *   2) prepare_suspend 不释放 mutex                                    ✓
- *   3) prepare_suspend 不调 lisa_mem_free（本驱动无堆 buffer）          ✓
- *   4) prepare_suspend memset 不动 priv->mutex / priv->base_clock_hz   ✓
- *   5) resume_restore 不重建 OS 资源                                    ✓
- *   6) check_idle 只读 priv，无 lock / HAL / log                        ✓
- *   7) _init_hw 幂等：suspend 已先 PowerControl(OFF) + Uninitialize     ✓
+ * 仅保留 check_idle：任一通道 is_running 即代表应用要求 GPT Timer 持续计数，禁止
+ * AUTO_LIGHT_SLEEP。只读 priv，不取 mutex / 不读 HAL。
  */
 static int32_t arcs_gpt_timer_pm_check_idle(void *ctx)
 {
@@ -577,38 +599,10 @@ static int32_t arcs_gpt_timer_pm_check_idle(void *ctx)
     return 1;
 }
 
-static int32_t arcs_gpt_timer_pm_prepare_suspend(void *ctx)
-{
-    lisa_hwtimer_gpt_data_t *priv = (lisa_hwtimer_gpt_data_t *)ctx;
-    if (priv == NULL || priv->gpt_timer_handler == NULL) {
-        return 0;
-    }
-
-    /* 顺序：先 PowerControl(OFF) 再 Uninitialize（与 lisa_pwm / lisa_uart 同）。*/
-    HAL_GPT_TimerPowerControl(priv->gpt_timer_handler, CSK_POWER_OFF);
-    HAL_GPT_TimerUninitialize(priv->gpt_timer_handler);
-
-    /* 清通道运行态；保留 callback/user_data/frequency_hz/count/mode 等应用配置。*/
-    for (int i = 0; i < GPT_TIMER_CHANNEL_COUNT; ++i) {
-        priv->channels[i].is_running = false;
-    }
-
-    return 0;
-}
-
-static int32_t arcs_gpt_timer_pm_resume_restore(void *ctx)
-{
-    lisa_hwtimer_gpt_data_t *priv = (lisa_hwtimer_gpt_data_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return arcs_gpt_timer_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t arcs_gpt_timer_pm_ops = {
     .check_idle      = arcs_gpt_timer_pm_check_idle,
-    .prepare_suspend = arcs_gpt_timer_pm_prepare_suspend,
-    .resume_restore  = arcs_gpt_timer_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif /* CONFIG_LISA_PM */
 
@@ -618,12 +612,13 @@ static const lisa_pm_system_ops_t arcs_gpt_timer_pm_ops = {
 #define ARCS_GPT_TIMER_PM_OPS_PTR NULL
 #endif
 
-LISA_DEVICE_REGISTER_PM(gpt_timer,                   /* 设备名称 */
-                        &gpt_timer_api,              /* API指针 */
-                        &gpt_timer_priv,             /* 私有数据指针 */
-                        NULL,                        /* 用户数据 */
-                        arcs_gpt_timer_init,         /* 初始化函数 */
-                        LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                        LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
-                        ARCS_GPT_TIMER_PM_OPS_PTR,   /* system PM ops */
-                        NULL);                       /* wakeup ops */
+LISA_DEVICE_REGISTER_PM_DEINIT(gpt_timer,                   /* 设备名称 */
+                               &gpt_timer_api,              /* API指针 */
+                               &gpt_timer_priv,             /* 私有数据指针 */
+                               NULL,                        /* 用户数据 */
+                               arcs_gpt_timer_init,         /* 初始化函数 */
+                               arcs_gpt_timer_deinit,       /* 反初始化函数 */
+                               LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
+                               LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
+                               ARCS_GPT_TIMER_PM_OPS_PTR,   /* system PM ops */
+                               NULL);                       /* wakeup ops */

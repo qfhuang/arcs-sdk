@@ -807,3 +807,43 @@ int venusa_audio_play_init(lisa_audio_play_priv_t *priv)
 
     return LISA_DEVICE_OK;
 }
+
+int venusa_audio_play_deinit(lisa_audio_play_priv_t *priv)
+{
+    if (priv == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    /* 停止播放：静音、关 PA、停 DMA，状态回 IDLE（与 PLAY_STOP 路径一致） */
+    if (priv->hdrv && priv->state != PLAY_STATE_IDLE) {
+        uint32_t dev_bitmap = channel_to_bitmap(LISA_AUDIO_CH_LEFT);
+        uint32_t echo_bitmap = 0;
+#ifdef CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE
+        echo_bitmap = channel_to_bitmap(LISA_AUDIO_CH_LEFT);
+#endif
+        DAC_SetMute(priv->hdrv, dev_bitmap, dev_bitmap);
+#ifdef CONFIG_LISA_AUDIO_PLAY_PA_ENABLE
+        if (pa_initialized) {
+            play_pa_control(false);
+        }
+#endif
+        DAC_Abort(priv->hdrv, dev_bitmap, echo_bitmap);
+        priv->state = PLAY_STATE_IDLE;
+    }
+
+    /* 释放运行期 OS / 堆资源（play_queue / free_queue / event / buffer_pool / echo_fifo） */
+    venusa_audio_play_release_runtime(priv);
+
+    /* 关闭 DAC：先 PowerControl(OFF) 再 Uninitialize，使硬件回到上电初始态 */
+    if (priv->hdrv) {
+        DAC_PowerControl(priv->hdrv, CSK_POWER_OFF);
+        DAC_Uninitialize(priv->hdrv);
+    }
+
+    priv->status = LISA_AUDIO_STATUS_IDLE;
+    priv->state = PLAY_STATE_IDLE;
+    priv->active_addr = NULL;
+    priv->initialized = false;
+
+    return LISA_DEVICE_OK;
+}

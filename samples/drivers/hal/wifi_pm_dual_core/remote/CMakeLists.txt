@@ -26,4 +26,9 @@ listenai_compile_definitions(
 
 add_subdirectory(src)
 
+listenai_compile_definitions(
+    PM_CORE_PRIMARY=0
+    CFG_VRTC_PROXY=1
+)
+
 listenai_add_executable(${PROJECT_NAME})

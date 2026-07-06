@@ -693,6 +693,7 @@ _PM_RAM_TEXT void pm_sleep_startup(void)
     pm_restore_ipc_irq();
     __WFI();
     pm_ack_ipc_irq();
+    pm_prevent_other_core_sleep();
 #endif
 
 #if PM_CORE_PRIMARY

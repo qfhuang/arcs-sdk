@@ -618,7 +618,7 @@ static int venusa_gpt_timer_init_resources(venusa_gpt_timer_data_t *priv)
 /**
  * @brief 幂等的 GPT HAL 硬件初始化
  *
- * 启动期 _init 与唤醒后 resume_restore 共用；只动 HAL，不分配 mutex / 堆内存。
+ * 由 _init 调用；只动 HAL，不分配 mutex / 堆内存。唤醒后经 reinit 重新走本路径。
  *
  * @param priv GPT timer 私有数据
  * @return LISA_DEVICE_OK 成功
@@ -662,11 +662,41 @@ static int venusa_gpt_timer_init(void)
     return venusa_gpt_timer_init_hw(&venusa_gpt_timer_priv);
 }
 
+/**
+ * @brief 停止并释放 GPT Timer 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。释放顺序与 _init 申请相反：
+ *   1) HAL 下电：先 HAL_GPT_PowerControl(OFF) 再 HAL_GPT_Uninitialize；
+ *   2) 释放 OS 资源 mutex；
+ *   3) memset 整个 priv，回到 _init 之前的零初值（各通道 is_running / 应用配置
+ *      随之清零，强制唤醒后业务侧重新 start()）。
+ *
+ * 约定：调用方需保证此时无并发业务在使用本设备。
+ */
+static int venusa_gpt_timer_deinit(void)
+{
+    venusa_gpt_timer_data_t *priv = &venusa_gpt_timer_priv;
+
+    if (priv->gpt_handler) {
+        HAL_GPT_PowerControl(priv->gpt_handler, CSK_POWER_OFF);
+        HAL_GPT_Uninitialize(priv->gpt_handler);
+    }
+
+    if (priv->mutex) {
+        lisa_mutex_delete(priv->mutex);
+    }
+
+    memset(&venusa_gpt_timer_priv, 0, sizeof(venusa_gpt_timer_priv));
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_PM
 /**
  * @brief PM 空闲检查
  *
- * 任一 GPT timer channel 正在运行时阻止系统自动进入轻睡，避免计数被关断。
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型，故不再需要
+ * prepare_suspend / resume_restore；仅保留 check_idle：任一 GPT timer channel 正在
+ * 运行时阻止系统自动进入轻睡，避免计数被关断。
  *
  * @param ctx GPT timer 私有数据
  * @return 1 可睡眠
@@ -687,50 +717,10 @@ static int32_t venusa_gpt_timer_pm_check_idle(void *ctx)
     return 1;
 }
 
-/**
- * @brief PM suspend 前准备
- *
- * 关闭 GPT 电源并清除运行态；保留 callback/frequency/count/mode 等应用配置。
- *
- * @param ctx GPT timer 私有数据
- * @return 0 成功
- */
-static int32_t venusa_gpt_timer_pm_prepare_suspend(void *ctx)
-{
-    venusa_gpt_timer_data_t *priv = (venusa_gpt_timer_data_t *)ctx;
-    if (priv == NULL || priv->gpt_handler == NULL) {
-        return 0;
-    }
-
-    HAL_GPT_PowerControl(priv->gpt_handler, CSK_POWER_OFF);
-
-    for (uint32_t i = 0; i < VENUSA_GPT_TIMER_CHANNEL_COUNT; i++) {
-        priv->channels[i].is_running = false;
-    }
-
-    return 0;
-}
-
-/**
- * @brief PM resume 后恢复 GPT HAL
- *
- * @param ctx GPT timer 私有数据
- * @return 0 成功
- * @return -1 参数无效或恢复失败
- */
-static int32_t venusa_gpt_timer_pm_resume_restore(void *ctx)
-{
-    venusa_gpt_timer_data_t *priv = (venusa_gpt_timer_data_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return venusa_gpt_timer_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t venusa_gpt_timer_pm_ops = {
     .check_idle = venusa_gpt_timer_pm_check_idle,
-    .prepare_suspend = venusa_gpt_timer_pm_prepare_suspend,
-    .resume_restore = venusa_gpt_timer_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore = NULL,
 };
 #endif /* CONFIG_LISA_PM */
 
@@ -741,13 +731,14 @@ static const lisa_pm_system_ops_t venusa_gpt_timer_pm_ops = {
 #endif
 
 // clang-format off
-LISA_DEVICE_REGISTER_PM(gpt_timer,                    /* 设备名称 */
-                        &venusa_gpt_timer_api,        /* API指针 */
-                        &venusa_gpt_timer_priv,       /* 私有数据指针 */
-                        NULL,                         /* 用户数据 */
-                        venusa_gpt_timer_init,        /* 初始化函数 */
-                        LISA_DEVICE_LEVEL_NORMAL,     /* 级别 */
-                        LISA_DEVICE_PRIORITY_NORMAL,  /* 优先级 */
-                        VENUSA_GPT_TIMER_PM_OPS_PTR,  /* system PM ops */
-                        NULL);                        /* wakeup ops */
+LISA_DEVICE_REGISTER_PM_DEINIT(gpt_timer,                    /* 设备名称 */
+                               &venusa_gpt_timer_api,        /* API指针 */
+                               &venusa_gpt_timer_priv,       /* 私有数据指针 */
+                               NULL,                         /* 用户数据 */
+                               venusa_gpt_timer_init,        /* 初始化函数 */
+                               venusa_gpt_timer_deinit,      /* 反初始化函数 */
+                               LISA_DEVICE_LEVEL_NORMAL,     /* 级别 */
+                               LISA_DEVICE_PRIORITY_NORMAL,  /* 优先级 */
+                               VENUSA_GPT_TIMER_PM_OPS_PTR,  /* system PM ops */
+                               NULL);                        /* wakeup ops */
 // clang-format on

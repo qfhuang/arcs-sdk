@@ -243,6 +243,91 @@ bool lisa_device_ready(const lisa_device_t *dev)
     return true;
 }
 
+/**
+ * @brief 在注册段中查找设备对应的注册条目
+ * @note 注册段在编译期生成、运行期只读，无需加锁
+ */
+static lisa_device_registry_entry_t *find_registry_entry(const lisa_device_t *dev)
+{
+    lisa_device_registry_entry_t *entry_start = __lisa_device_registry_start;
+    lisa_device_registry_entry_t *entry_end = __lisa_device_registry_end;
+
+    for (lisa_device_registry_entry_t *entry = entry_start; entry < entry_end; ++entry) {
+        if (entry->device == dev) {
+            return entry;
+        }
+    }
+
+    return NULL;
+}
+
+void lisa_device_destroy(lisa_device_t *dev)
+{
+    if (!is_device_valid(dev)) {
+        return;
+    }
+
+    /* 已处于上电初始状态：幂等空操作，避免对驱动重复执行 deinit */
+    if (dev->state == LISA_DEVICE_STATE_UNINITIALIZED) {
+        return;
+    }
+
+#if CONFIG_LISA_PM
+    /* 若该设备当前作为活跃唤醒源，先撤销硬件唤醒配置与框架状态记录 */
+    if (lisa_device_wakeup_is_enabled(dev)) {
+        lisa_device_wakeup_enable(dev, false);
+    }
+#endif
+
+    /* 调用驱动自定义 deinit，释放软硬件资源、恢复芯片上电初始状态。
+     * 与 init_fn 一致，不持有 device_mutex，避免驱动 deinit 内部访问设备框架时死锁。 */
+    lisa_device_registry_entry_t *entry = find_registry_entry(dev);
+    if (entry && entry->deinit_fn) {
+        int deinit_ret = entry->deinit_fn();
+        if (deinit_ret != 0) {
+            LISA_LOGW(LOG_TAG, "device %s deinit returned %d", dev->name, deinit_ret);
+        }
+    }
+
+    /* 复位框架状态：保留注册条目，仅回到未初始化状态并清空统计信息 */
+    dev->state = LISA_DEVICE_STATE_UNINITIALIZED;
+    memset(&dev->stats, 0, sizeof(dev->stats));
+}
+
+int lisa_device_reinit(lisa_device_t *dev)
+{
+    if (!is_device_valid(dev)) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    /* 已初始化：幂等返回，避免对已建资源二次 init 导致泄漏 */
+    if (dev->state == LISA_DEVICE_STATE_INITIALIZED) {
+        return LISA_DEVICE_OK;
+    }
+
+    lisa_device_registry_entry_t *entry = find_registry_entry(dev);
+    if (entry == NULL || entry->init_fn == NULL) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+
+    /* 与 init_fn 一致：不持有 device_mutex，避免驱动 init 内部访问设备框架时死锁 */
+    uint64_t start_time = lisa_os_get_tick_ms();
+    int init_ret = entry->init_fn();
+    uint64_t end_time = lisa_os_get_tick_ms();
+
+    dev->stats.init_timestamp = (uint32_t)end_time;
+    dev->stats.init_time = (uint32_t)(end_time - start_time);
+    dev->stats.init_result = init_ret;
+
+    if (init_ret == 0) {
+        dev->state = LISA_DEVICE_STATE_INITIALIZED;
+        return LISA_DEVICE_OK;
+    }
+
+    dev->state = LISA_DEVICE_STATE_ERROR;
+    return LISA_DEVICE_ERR_INIT_FAIL;
+}
+
 /* ========================================================================
  * 查询接口实现
  * ======================================================================== */

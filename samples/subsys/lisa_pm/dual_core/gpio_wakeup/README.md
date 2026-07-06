@@ -29,13 +29,17 @@
 
 | 配置 | 说明 |
 |------|------|
-| `CONFIG_LISA_PM=y` | AP/CP 两侧都启用 lisa_pm 框架 |
+| `CONFIG_LISA_PM=y` | AP/CP 两侧都启用 lisa_pm 框架，并自动选择 HAL PM/VRTC 模块 |
+| `CONFIG_LISA_PM_CORE_PRIMARY=y` | CP 侧作为 PM primary，lisa_pm CMake 自动导出 `PM_CORE_PRIMARY=1` 与 `CFG_VRTC=1` |
+| `CONFIG_LISA_PM_CORE_PRIMARY=n` | AP 侧作为 PM peer/proxy，lisa_pm CMake 自动导出 `PM_CORE_PRIMARY=0` 与 `CFG_VRTC_PROXY=1` |
 | `CONFIG_LISA_PM_DUAL_CORE=y` | CP 侧声明 AP/CP runtime 双核 PM 模式 |
-| `CONFIG_ARCS_HAL_IPC=y` | AP/CP 都启用 IPC，使 PM 底层进入双核路径 |
+| `CONFIG_ARCS_HAL_IPC=y` | AP/CP 都启用 IPC，使 PM 底层进入双核路径；IPC master/slave 角色由 Kconfig choice 自动选择，本示例不再显式配置 |
 | `CONFIG_LISA_DEVICE=y` | 启用 lisa_device 框架 |
 | `CONFIG_LISA_GPIO_DEVICE=y` | 启用 lisa_gpio 设备驱动 |
 | `CONFIG_LISA_GPIOB=y` | 启用 GPIOB 设备与 GPIOB wakeup_ops |
 | `CONFIG_ARCS_HAL_PM_CLOSE_AP=n` | 双核模式 AP 是运行中对端核心，不能睡眠前关闭 AP 子系统 |
+| `CONFIG_ARCS_HAL_WCND_WIFI_PS_LDOCORE_TUNE=n` | WiFi PS 初始化阶段不覆盖 LDOCORE tune，避免套用 VDDCORE BUCK 场景参数 |
+| `CONFIG_ARCS_HAL_WCND_WIFI_PS_LDOVMEM_TUNE=y` | WiFi PS 初始化阶段覆盖 LDOVMEM tune，匹配当前硬件供电配置 |
 
 ## 编译
 
@@ -110,8 +114,8 @@ fault
 ## 核心 API
 
 ```c
-lisa_gpio_configure(gpiob, 6, LISA_GPIO_INPUT | LISA_GPIO_PULL_UP);
-lisa_gpio_configure_wakeup(gpiob, 6, LISA_GPIO_WAKEUP_LEVEL_LOW);
+lisa_gpio_configure(gpiob, 7, LISA_GPIO_INPUT | LISA_GPIO_PULL_UP);
+lisa_gpio_configure_wakeup(gpiob, 7, LISA_GPIO_WAKEUP_LEVEL_LOW);
 lisa_device_wakeup_enable(gpiob, true);
 ```
 

@@ -71,13 +71,6 @@ static volatile uint32_t g_cp_counter;
 static volatile uint32_t g_cp_checksum;
 static volatile uint32_t g_cp_failed;
 
-/* board 默认 lisa_uart1_pinmux 只配了 UART1 TX，控制台收发需要 TX/RX 都上。 */
-void lisa_uart1_pinmux(void)
-{
-    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 4, CSK_IOMUX_FUNC_ALTER3);
-    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 5, CSK_IOMUX_FUNC_ALTER3);
-}
-
 static const char *wakeup_cause_str(lisa_pm_wakeup_cause_t cause)
 {
     switch (cause) {

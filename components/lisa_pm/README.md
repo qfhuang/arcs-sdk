@@ -19,25 +19,27 @@
 
 ### AP 侧 remote 固件
 
-AP 侧是 IPC master，在当前 HAL CMake 规则下对应 `PM_CORE_PRIMARY=0`。AP 需要初始化 IPC 和 `lisa_pm`，但不需要设置 `CONFIG_LISA_PM_DUAL_CORE`。
+AP 侧是 IPC master，lisa_pm 默认配置为 HAL PM 非 primary 核（`CONFIG_LISA_PM_CORE_PRIMARY=n`，对应 `PM_CORE_PRIMARY=0`）。AP 需要初始化 IPC 和 `lisa_pm`，但不需要设置 `CONFIG_LISA_PM_DUAL_CORE`。
 
 ```ini
 CONFIG_ARCS_AP_CORE=y
 CONFIG_ARCS_HAL_IPC=y
 CONFIG_ARCS_HAL_IPC_MASTER=y
 CONFIG_LISA_PM=y
+CONFIG_LISA_PM_CORE_PRIMARY=n
 CONFIG_ARCS_HAL_PM_DEBUG=y
 ```
 
 ### CP 侧主固件
 
-CP 侧是 IPC slave，在当前 HAL CMake 规则下对应 `PM_CORE_PRIMARY=1`。CP 必须打开 `CONFIG_LISA_PM_DUAL_CORE`，避免 `CONFIG_LISA_PM` 在 CP 工程中选择 `CONFIG_ARCS_HAL_PM_CLOSE_AP`。
+CP 侧是 IPC slave，lisa_pm 默认配置为 HAL PM primary 核（`CONFIG_LISA_PM_CORE_PRIMARY=y`，对应 `PM_CORE_PRIMARY=1`）。CP 必须打开 `CONFIG_LISA_PM_DUAL_CORE`，避免 `CONFIG_LISA_PM` 在 CP 工程中选择 `CONFIG_ARCS_HAL_PM_CLOSE_AP`。
 
 ```ini
 CONFIG_ARCS_CP_CORE=y
 CONFIG_ARCS_HAL_IPC=y
 CONFIG_ARCS_HAL_IPC_SLAVE=y
 CONFIG_LISA_PM=y
+CONFIG_LISA_PM_CORE_PRIMARY=y
 CONFIG_LISA_PM_DUAL_CORE=y
 CONFIG_ARCS_HAL_PM_DEBUG=y
 ```
@@ -51,6 +53,8 @@ CONFIG_ARCS_HAL_PM_DEBUG=y
 | `CONFIG_LISA_PM_DUAL_CORE` | CP 侧打开；声明 AP 是运行中的 PM 对端核心 |
 | `CONFIG_ARCS_HAL_PM_CLOSE_AP` | 双核模式保持关闭；不能在睡眠前关闭 AP 子系统 |
 | `CONFIG_PM_SNAPSHOT_PSRAM_SIZE` | 预留 HAL snapshot 区；ILM/DLM/SRAM 用量增加时需同步放大 |
+| `CONFIG_LISA_PM_SNAPSHOT_DEFAULT_ILM_DLM` | 默认开启；存在 ILM 时自动注册 ILM/DLM snapshot |
+| `CONFIG_LISA_PM_SNAPSHOT_DEFAULT_SRAM` | 默认开启；存在 ILM 时自动注册非 AON SRAM `0x20050000..0x200C0000` snapshot |
 
 ## 初始化路径
 
@@ -58,12 +62,14 @@ CONFIG_ARCS_HAL_PM_DEBUG=y
 
 1. 创建并获取 `lisa_pm` 内部状态锁。
 2. 调用 ARCS porting init：先 `vrtc_init()`，再 `pm_init()`。
-3. 自动注册默认 ILM/DLM snapshot 区域（`CONFIG_LISA_PM_SNAPSHOT_DEFAULT_ILM_DLM=y` 且存在 ILM 时）。
+3. 当 `CONFIG_MEM_ILM_SIZE > 0` 时进入默认 snapshot 注册函数；函数内分别按 `CONFIG_LISA_PM_SNAPSHOT_DEFAULT_ILM_DLM` 和 `CONFIG_LISA_PM_SNAPSHOT_DEFAULT_SRAM` 注册 ILM/DLM 与 SRAM 区域。
 4. 将当前 `lisa_pm` 策略下发到 HAL PM，默认是 `ACTIVE`。
 5. 注册统计 hook（`CONFIG_LISA_PM_STATS` 时，占用 `PM_HOOK_ID_0`）。
 6. 注册框架 hook（占用 `PM_HOOK_ID_1`）。
 7. 注册一个 HAL 受管设备入口（`PM_DEV_ID_UART`），用于承载 `lisa_pm` 的 system PM 分发。
 8. 扫描 `lisa_device` 中带 `system_ops` 的设备，并复制 `(name, ops, ctx)` 到 `lisa_pm` 内部表。
+
+ARCS SRAM 地址空间从 `0x20000000` 开始，总大小 `0xC0000` 字节。其中前 `320 KiB`（`0x20000000..0x20050000`）属于 AON 域，睡眠后保持供电；默认 SRAM snapshot 只覆盖后段非 AON 区域 `0x20050000..0x200C0000`。
 
 双核共享状态来自 `amp_shared_info.pm_data`：
 
@@ -106,7 +112,7 @@ AON/保留资源按当前实现理解为：
 
 ## 双核睡眠/唤醒协同
 
-当前 `dual_core` 示例中，AP remote 固件是 IPC master，对应 HAL PM 的非 primary 核（`PM_CORE_PRIMARY=0`）；CP 主固件是 IPC slave，对应 HAL PM 的 primary 核（`PM_CORE_PRIMARY=1`）。这里的 primary 是 HAL PM 角色，不等同于 AP/CP 名称：primary 核负责最终配置 AON/PMU 并触发硬件睡眠，非 primary 核负责先进入 idle 并通过 shared state 放行 primary 核。
+当前 `dual_core` 示例中，AP remote 固件通过 `CONFIG_LISA_PM_CORE_PRIMARY=n` 对应 HAL PM 的非 primary 核（`PM_CORE_PRIMARY=0`）；CP 主固件通过 `CONFIG_LISA_PM_CORE_PRIMARY=y` 对应 HAL PM 的 primary 核（`PM_CORE_PRIMARY=1`）。这里的 primary 是 HAL PM 角色，不等同于 AP/CP 名称：primary 核负责最终配置 AON/PMU 并触发硬件睡眠，非 primary 核负责先进入 idle 并通过 shared state 放行 primary 核。
 
 ### 睡眠准入条件
 

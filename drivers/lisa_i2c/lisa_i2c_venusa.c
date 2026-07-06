@@ -516,12 +516,11 @@ static int venusa_i2c_init_resources(lisa_i2c_priv_t *priv)
 /**
  * @brief 幂等的 HAL 硬件初始化
  *
- * 启动期 _init 与唤醒后 resume_restore 共用此函数；只动 HAL / pinmux，
- * 不分配 mutex / sem / 堆内存，可在 PM 临界区调用。
+ * 由 _init 调用；只动 HAL / pinmux，不分配 mutex / sem / 堆内存。
  *
- * HAL `I2C_Initialize` 本身在重复调用前由 `prepare_suspend` 调
- * `I2C_PowerControl(OFF) + I2C_Uninitialize` 清掉状态；启动期首次调用时
- * HAL 内部状态为零，重复 Initialize 无副作用。
+ * 唤醒后经 reinit 重新走 _init 路径时，destroy 阶段已先
+ * `I2C_PowerControl(OFF) + I2C_Uninitialize` 清掉 HAL 状态；启动期首次调用时
+ * HAL 内部状态为零，重复 Initialize 无副作用，故本函数保持幂等。
  */
 static int venusa_i2c_init_hw(lisa_i2c_priv_t *priv, int instance)
 {
@@ -635,26 +634,66 @@ static int venusa_i2c1_init(void)
 }
 #endif
 
+/* ===== 设备反初始化函数 ===== */
+
+/**
+ * @brief 停止并释放单个 I2C 实例的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 经各实例 deinit 包装调用。释放顺序与 _init 申请相反：
+ *   1) HAL 下电：先 I2C_PowerControl(OFF) 再 I2C_Uninitialize（PowerControl(OFF)
+ *      内部会读 INITIALIZED 状态，反向调用会失败，故顺序固定）；
+ *   2) 释放 OS 资源 xfer_sem / mutex；
+ *   3) memset 整个 priv，回到 _init 之前的零初值。
+ *
+ * 约定：调用方需保证此时无传输在途、无并发业务在使用本设备。
+ */
+static int venusa_i2c_deinit_instance(lisa_i2c_priv_t *priv)
+{
+    if (priv == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    if (priv->hal_handler) {
+        I2C_PowerControl(priv->hal_handler, CSK_POWER_OFF);
+        I2C_Uninitialize(priv->hal_handler);
+    }
+
+    if (priv->xfer_sem) {
+        vSemaphoreDelete(priv->xfer_sem);
+    }
+    if (priv->mutex) {
+        lisa_mutex_delete(priv->mutex);
+    }
+
+    memset(priv, 0, sizeof(*priv));
+    return LISA_DEVICE_OK;
+}
+
+#if CONFIG_LISA_I2C0
+static int venusa_i2c0_deinit(void)
+{
+    return venusa_i2c_deinit_instance(&i2c0_priv);
+}
+#endif
+
+#if CONFIG_LISA_I2C1
+static int venusa_i2c1_deinit(void)
+{
+    return venusa_i2c_deinit_instance(&i2c1_priv);
+}
+#endif
+
 #if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== System PM 回调 =====
  *
- * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
- * - check_idle 只读 priv->xfer_in_flight；为 true 时占用总线，禁止 AUTO_LIGHT_SLEEP。
- *   不取 mutex / 不读 HAL，避免在 PM 临界区阻塞或递归。
- * - prepare_suspend 调 I2C_PowerControl(OFF) + I2C_Uninitialize 清 HAL 时钟门 / IRQ / 注册回调；
- *   priv->mutex / priv->xfer_sem 跨睡眠保留（PM 临界区禁中断，绝不在此销毁 OS 句柄）。
- *   priv->config 清零，强制应用 wake 后重新 configure()；priv->event_flags 一并清零。
- * - resume_restore 复用 _init_hw，把 HAL 拉回 _init 出口形态。
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(i2cN) 释放全部软硬件资源（HAL 下电 + mutex/sem），唤醒后在
+ * PM after_wake 回调中调 lisa_device_reinit(i2cN) 重建到 _init 后的状态，并由业务
+ * 重新 configure()。因此 prepare_suspend / resume_restore 不再需要（原先它们只做
+ * HAL 拆卸 / 字段清零，已被 destroy/reinit 覆盖，且二者运行于 PM 临界区无法做重活）。
  *
- * Red-line check（spec §5）：
- *   1) _init_hw 不调 lisa_mutex_create / sem_create / 堆分配     ✓
- *   2) prepare_suspend 不释放 mutex / sem                          ✓
- *   3) prepare_suspend 不调 lisa_mem_free（本驱动无堆 buffer）     ✓
- *   4) prepare_suspend memset 只清 config / event_flags 业务字段   ✓
- *   5) resume_restore 不重建 OS 资源                                ✓
- *   6) check_idle 只读 priv，无 lock / HAL / log                    ✓
- *   7) _init_hw 幂等：suspend 已先 PowerControl(OFF)+Uninitialize；
- *      启动期首次调用 HAL 状态本就为零                              ✓
+ * 仅保留 check_idle：只读 priv->xfer_in_flight，为 true 时占用总线，禁止
+ * AUTO_LIGHT_SLEEP。不取 mutex / 不读 HAL，避免在 PM 临界区阻塞或递归。
  */
 static int32_t venusa_i2c_pm_check_idle(void *ctx)
 {
@@ -665,57 +704,19 @@ static int32_t venusa_i2c_pm_check_idle(void *ctx)
     return priv->xfer_in_flight ? 0 : 1;
 }
 
-static int32_t venusa_i2c_pm_prepare_suspend(void *ctx)
-{
-    lisa_i2c_priv_t *priv = (lisa_i2c_priv_t *)ctx;
-    if (priv == NULL || priv->hal_handler == NULL) {
-        return 0;
-    }
-
-    /* 顺序：先 PowerControl(OFF) 再 Uninitialize（与 lisa_uart 同；
-     * PowerControl(OFF) 内部会读 INITIALIZED 状态，反向调用会失败）*/
-    I2C_PowerControl(priv->hal_handler, CSK_POWER_OFF);
-    I2C_Uninitialize(priv->hal_handler);
-
-    /* 仅清业务字段；mutex / xfer_sem / hal_handler 保留 */
-    memset(&priv->config, 0, sizeof(priv->config));
-    priv->event_flags = 0;
-    /* xfer_in_flight 此时已为 false（check_idle 刚返回 1） */
-
-    return 0;
-}
-
 #if CONFIG_LISA_I2C0
-static int32_t venusa_i2c0_pm_resume_restore(void *ctx)
-{
-    lisa_i2c_priv_t *priv = (lisa_i2c_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return venusa_i2c_init_hw(priv, 0);
-}
-
 static const lisa_pm_system_ops_t venusa_i2c0_pm_ops = {
     .check_idle      = venusa_i2c_pm_check_idle,
-    .prepare_suspend = venusa_i2c_pm_prepare_suspend,
-    .resume_restore  = venusa_i2c0_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif
 
 #if CONFIG_LISA_I2C1
-static int32_t venusa_i2c1_pm_resume_restore(void *ctx)
-{
-    lisa_i2c_priv_t *priv = (lisa_i2c_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return venusa_i2c_init_hw(priv, 1);
-}
-
 static const lisa_pm_system_ops_t venusa_i2c1_pm_ops = {
     .check_idle      = venusa_i2c_pm_check_idle,
-    .prepare_suspend = venusa_i2c_pm_prepare_suspend,
-    .resume_restore  = venusa_i2c1_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif
 #endif /* CONFIG_LISA_PM */
@@ -735,25 +736,27 @@ static const lisa_pm_system_ops_t venusa_i2c1_pm_ops = {
 #endif
 
 #if CONFIG_LISA_I2C0
-LISA_DEVICE_REGISTER_PM(i2c0,                        /* 设备名称 */
-                        &venusa_i2c_api,               /* API指针 */
-                        &i2c0_priv,                  /* 私有数据指针 */
-                        NULL,                        /* 用户数据 */
-                        venusa_i2c0_init,              /* 初始化函数 */
-                        LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                        LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
-                        VENUSA_I2C0_PM_OPS_PTR,        /* system PM ops */
-                        NULL);                       /* wakeup ops */
+LISA_DEVICE_REGISTER_PM_DEINIT(i2c0,                        /* 设备名称 */
+                               &venusa_i2c_api,             /* API指针 */
+                               &i2c0_priv,                  /* 私有数据指针 */
+                               NULL,                        /* 用户数据 */
+                               venusa_i2c0_init,            /* 初始化函数 */
+                               venusa_i2c0_deinit,          /* 反初始化函数 */
+                               LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
+                               LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
+                               VENUSA_I2C0_PM_OPS_PTR,      /* system PM ops */
+                               NULL);                       /* wakeup ops */
 #endif
 
 #if CONFIG_LISA_I2C1
-LISA_DEVICE_REGISTER_PM(i2c1,                        /* 设备名称 */
-                        &venusa_i2c_api,               /* API指针 */
-                        &i2c1_priv,                  /* 私有数据指针 */
-                        NULL,                        /* 用户数据 */
-                        venusa_i2c1_init,              /* 初始化函数 */
-                        LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                        LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
-                        VENUSA_I2C1_PM_OPS_PTR,        /* system PM ops */
-                        NULL);                       /* wakeup ops */
+LISA_DEVICE_REGISTER_PM_DEINIT(i2c1,                        /* 设备名称 */
+                               &venusa_i2c_api,             /* API指针 */
+                               &i2c1_priv,                  /* 私有数据指针 */
+                               NULL,                        /* 用户数据 */
+                               venusa_i2c1_init,            /* 初始化函数 */
+                               venusa_i2c1_deinit,          /* 反初始化函数 */
+                               LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
+                               LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
+                               VENUSA_I2C1_PM_OPS_PTR,      /* system PM ops */
+                               NULL);                       /* wakeup ops */
 #endif

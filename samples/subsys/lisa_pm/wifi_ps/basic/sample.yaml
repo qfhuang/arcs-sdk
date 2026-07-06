@@ -1,3 +1,0 @@
-tests:
-  samples.subsys.lisa_pm.wifi_ps.basic:
-    build_only: true

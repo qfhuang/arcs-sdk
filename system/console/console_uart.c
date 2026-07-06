@@ -76,23 +76,22 @@ static int console_uart_init(void)
 SYS_INIT(console_uart_init, SYS_INIT_LEVEL_PRE_SYSTEM_INIT, SYS_INIT_SUB_PRIORITY_LAST);
 
 #if CONFIG_LISA_PM
-/* ===== console UART 在 AUTO_LIGHT_SLEEP 唤醒后的重新 configure =====
+/* ===== console UART 跨 AUTO_LIGHT_SLEEP 的 destroy / reinit =====
  *
- * 背景：lisa_uart 在 prepare_suspend 中按 spec 契约把 configure() 状态清空，
- * 应用必须在 wake 后再次 configure() 才能继续 IO。console 后端在系统启动阶段
- * 通过 SYS_INIT 一次性配置 UART，自身没有"应用循环"来在 wake 后重新配置，
- * 这里通过一个仅用于 PM 的合成 lisa_device，把 console 的 reconfigure 挂回
- * lisa_pm resume_restore 分发链。
+ * lisa_uart 采用“睡前 destroy / 唤醒后 reinit”模型，且 UART 控制器在睡眠时会掉电、
+ * HAL 寄存器状态丢失，唤醒后必须重新 init + configure 才能继续输出。console 后端在
+ * 系统启动阶段通过 SYS_INIT 一次性 configure UART，自身没有“应用循环”来在睡眠前后
+ * 管理设备，这里通过一个仅用于 PM 的合成 lisa_device 承担这个职责：
+ *   - prepare_suspend：先 flush 待发日志，再 lisa_device_destroy(uart) 释放全部
+ *     软硬件资源（HAL 下电 + OS 资源），让 UART 干净地进入掉电；
+ *   - resume_restore：lisa_device_reinit(uart) 把 HAL 拉回 _init 出口形态
+ *     （Initialize + PowerControl + pinmux），再 lisa_uart_configure 恢复 console
+ *     的波特率等配置，使唤醒后的日志输出立即可用。
  *
- * 顺序保证：合成设备优先级使用 LISA_DEVICE_PRIORITY_LOWEST，UART 设备
- * （CRITICAL/NORMAL）会先于本设备被插入 device list，因此在
- * lisa_pm_register_discovered_devices 复制后，UART 的 resume_restore 一定
- * 排在本设备之前调度，console reconfigure 看到的是已经 UART_Initialize +
- * PowerControl(FULL) + restore_pinmux 完毕的 HAL，再调用 lisa_uart_configure
- * 是安全的。
- *
- * spec §7 把 console PM 行为列为 non-goal，本实现是"console 输出在
- * AUTO_LIGHT_SLEEP 下保持可见"的最小补丁，不改变其它非 console 用户的行为。
+ * 顺序保证：合成设备使用 LISA_DEVICE_PRIORITY_LOWEST，按 lisa_pm 分发顺序，其
+ * prepare_suspend 在其它设备之后执行（待它们的睡前日志都 flush 完再 destroy），
+ * resume_restore 在其它设备之后执行。destroy / reinit 都作用在 console 自己通过
+ * lisa_device_get() 持有的 UART 设备上。
  */
 
 static int console_uart_pm_init(void)
@@ -109,18 +108,28 @@ static int32_t console_uart_pm_check_idle(void *ctx)
 static int32_t console_uart_pm_prepare_suspend(void *ctx)
 {
     (void)ctx;
-    /* 在外设掉电前把待发日志冲到串口，避免最后一句话丢失 */
-    if (console_uart_dev != NULL && lisa_device_ready(console_uart_dev)) {
+    if (console_uart_dev == NULL) {
+        return 0;
+    }
+    /* 进入掉电前把待发日志冲到串口，避免最后一句话丢失 */
+    if (lisa_device_ready(console_uart_dev)) {
         lisa_uart_flush(console_uart_dev);
     }
+    /* UART 睡眠掉电：销毁设备，释放全部软硬件资源 */
+    lisa_device_destroy(console_uart_dev);
     return 0;
 }
 
 static int32_t console_uart_pm_resume_restore(void *ctx)
 {
     (void)ctx;
-    if (console_uart_dev == NULL || !lisa_device_ready(console_uart_dev)) {
+    if (console_uart_dev == NULL) {
         return 0;
+    }
+    /* 唤醒后重建 UART 设备（HAL 重新上电）并恢复 console 配置 */
+    int ret = lisa_device_reinit(console_uart_dev);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
     }
     return lisa_uart_configure(console_uart_dev, &s_console_uart_config);
 }

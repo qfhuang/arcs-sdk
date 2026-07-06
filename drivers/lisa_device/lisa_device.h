@@ -186,10 +186,11 @@ typedef struct lisa_device {
  * @brief 设备注册条目结构
  */
 typedef struct {
-    lisa_device_t *device; /* 设备指针 */
-    int (*init_fn)(void);  /* 可选的初始化函数 */
-    uint8_t init_level;    /* 初始化级别 (LISA_DEVICE_LEVEL_EARLY/NORMAL) */
-    uint32_t priority;     /* 同级别内子优先级 (数字越小越先初始化，0-99) */
+    lisa_device_t *device;  /* 设备指针 */
+    int (*init_fn)(void);   /* 可选的初始化函数 */
+    int (*deinit_fn)(void); /* 可选的反初始化函数：停止并释放驱动软硬件资源，恢复芯片上电初始状态 */
+    uint8_t init_level;     /* 初始化级别 (LISA_DEVICE_LEVEL_EARLY/NORMAL) */
+    uint32_t priority;      /* 同级别内子优先级 (数字越小越先初始化，0-99) */
 } lisa_device_registry_entry_t;
 
 /* ===== 段属性定义 ===== */
@@ -201,7 +202,7 @@ typedef struct {
 #define LISA_DEVICE_PM_INIT(_pm_ptr)
 #endif
 
-#define LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, _pm_ptr) \
+#define LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, _pm_ptr, _deinit_fn) \
     typedef char __priority_range_check_##_name                                                                        \
         [((_priority) >= LISA_DEVICE_PRIORITY_CRITICAL && (_priority) <= LISA_DEVICE_PRIORITY_LOWEST) ? 1 : -1];       \
     static lisa_device_t __lisa_device_instance_##_name = {                                                            \
@@ -217,12 +218,18 @@ typedef struct {
     static const lisa_device_registry_entry_t __lisa_device_registry_##_name LISA_DEVICE_SECTION(_priority) = {        \
         .device = &__lisa_device_instance_##_name,                                                                     \
         .init_fn = (_init_fn),                                                                                         \
+        .deinit_fn = (_deinit_fn),                                                                                     \
         .init_level = (_level),                                                                                        \
         .priority = (_priority),                                                                                       \
     }
 
 #define LISA_DEVICE_REGISTER(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority)             \
-    LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, NULL)
+    LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, NULL, NULL)
+
+/* 带 deinit_fn 的注册：deinit_fn 由 lisa_device_destroy() 调用，负责停止并释放该设备
+ * 驱动的软硬件资源，使其恢复到芯片上电初始状态。参数顺序为 init_fn 后紧跟 deinit_fn。 */
+#define LISA_DEVICE_REGISTER_DEINIT(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _deinit_fn, _level, _priority) \
+    LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, NULL, _deinit_fn)
 
 #if CONFIG_LISA_PM
 #define LISA_DEVICE_REGISTER_PM(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority,           \
@@ -232,11 +239,24 @@ typedef struct {
         .wakeup_ops = (_wakeup_ops),                                                                                   \
         .ctx        = (_priv_data_ptr),                                                                                \
     };                                                                                                                 \
-    LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, &__lisa_device_pm_##_name)
+    LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, &__lisa_device_pm_##_name, NULL)
+
+#define LISA_DEVICE_REGISTER_PM_DEINIT(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _deinit_fn, _level,   \
+                                       _priority, _system_ops, _wakeup_ops)                                            \
+    static const lisa_device_pm_t __lisa_device_pm_##_name = {                                                         \
+        .system_ops = (_system_ops),                                                                                   \
+        .wakeup_ops = (_wakeup_ops),                                                                                   \
+        .ctx        = (_priv_data_ptr),                                                                                \
+    };                                                                                                                 \
+    LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, &__lisa_device_pm_##_name, _deinit_fn)
 #else
 #define LISA_DEVICE_REGISTER_PM(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority,           \
                                 _system_ops, _wakeup_ops)                                                              \
     LISA_DEVICE_REGISTER(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority)
+
+#define LISA_DEVICE_REGISTER_PM_DEINIT(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _deinit_fn, _level,   \
+                                       _priority, _system_ops, _wakeup_ops)                                            \
+    LISA_DEVICE_REGISTER_DEINIT(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _deinit_fn, _level, _priority)
 #endif
 
 /* ===== 设备操作辅助函数 ===== */
@@ -318,6 +338,56 @@ lisa_device_t *lisa_device_get(const char *name);
  * @note 推荐在使用设备前调用此接口进行检查
  */
 bool lisa_device_ready(const lisa_device_t *dev);
+
+/**
+ * @brief 销毁设备：停止并释放该设备驱动的软硬件资源，恢复芯片上电初始状态
+ *
+ * 这是设备框架的通用运行期生命周期接口，不依赖 CONFIG_LISA_PM。它可用于
+ * 低功耗场景，也可用于普通运行期的设备热释放、错误恢复或资源重建。
+ *
+ * 调用设备注册时提供的 deinit_fn（通过 LISA_DEVICE_REGISTER_DEINIT /
+ * LISA_DEVICE_REGISTER_PM_DEINIT 挂载），由驱动负责关闭外设时钟、注销中断、
+ * 释放运行期申请的软件资源等，使硬件回到上电初始态。
+ *
+ * 框架侧行为：
+ * - CONFIG_LISA_PM=y 且设备当前作为活跃唤醒源时，先撤销唤醒配置与状态记录；
+ * - 调用 deinit_fn（若驱动未提供则仅复位框架状态）；
+ * - 将设备状态复位为 LISA_DEVICE_STATE_UNINITIALIZED 并清空统计信息；
+ * - 设备仍保留在管理器注册表中，后续可重新初始化。
+ *
+ * 幂等：设备已处于 UNINITIALIZED 状态时调用为空操作。
+ *
+ * @param dev 设备指针；为 NULL 或无效时为空操作
+ * @note deinit_fn 在不持有设备管理锁的情况下调用，约束与 init_fn 一致。
+ */
+void lisa_device_destroy(lisa_device_t *dev);
+
+/**
+ * @brief 重新初始化设备：再次调用注册时的 init_fn，恢复到 init_fn 执行后的状态
+ *
+ * 与 lisa_device_destroy() 对称，用于设备被 destroy 后的通用运行期重建。重新执行驱动注册时
+ * 提供的 init_fn（重新分配 OS 资源、重配硬件等），并把框架状态恢复为
+ * LISA_DEVICE_STATE_INITIALIZED。
+ *
+ * 典型用法（与 PM 配合）：应用在“正常任务上下文”中睡眠前调用
+ * lisa_device_destroy() 释放设备资源；唤醒后在 PM after_wake 回调（同样是正常任务
+ * 上下文，例如 lisa_pm 的 after_wake 任务）中调用本接口完成重建。
+ *
+ * @warning 严禁在关中断 / 调度器停摆的上下文（如 PM system_ops 的
+ *          prepare_suspend / resume_restore，二者运行于 HAL __disable_irq() 临界区）
+ *          中调用本接口或 lisa_device_destroy()：init_fn / deinit_fn 通常会创建或删除
+ *          FreeRTOS 对象与堆内存，在该上下文中会触发断言或死机。
+ *
+ * 幂等：设备已处于 INITIALIZED 状态时直接返回成功，不重复执行 init_fn。
+ *
+ * @param dev 设备指针
+ *
+ * @retval LISA_DEVICE_OK 重新初始化成功（含已初始化的幂等返回）
+ * @retval LISA_DEVICE_ERR_INVALID dev 为 NULL 或无效
+ * @retval LISA_DEVICE_ERR_NOT_SUPPORT 未找到注册条目或未提供 init_fn
+ * @retval LISA_DEVICE_ERR_INIT_FAIL init_fn 返回非 0
+ */
+int lisa_device_reinit(lisa_device_t *dev);
 
 /* ========================================================================
  * 查询接口

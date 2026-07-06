@@ -16,7 +16,6 @@
 #include "IOMuxManager.h"
 #include "ic_lock.h"
 #include "ipc.h"
-#include "ipc_slave.h"
 #include "lisa_log.h"
 #include "lisa_wifi.h"
 #include "ls_err.h"

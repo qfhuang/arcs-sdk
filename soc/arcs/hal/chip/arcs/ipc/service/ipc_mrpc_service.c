@@ -103,7 +103,9 @@ int32_t ipc_mrpc_register_slave_services(struct mrpc_server_env *server)
 #ifdef CFG_AMP_IPC_MRPC_SERVER_UTILS_M2S
     ret |= IPC_MRPC_REGISTER_SERVICE(server, UTILS_M2S, utils_m2s);
 #endif
-
+#ifdef CFG_AMP_IPC_MRPC_SERVER_LUNA
+    ret |= IPC_MRPC_REGISTER_SERVICE(server, LUNA, luna);
+#endif
     return ret;
 }
 

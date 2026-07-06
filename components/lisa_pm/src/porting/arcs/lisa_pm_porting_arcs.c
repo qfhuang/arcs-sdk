@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <assert.h>
+#include <stdint.h>
 
 #include "PowerManager.h"
 #include "vrtc.h"
@@ -21,37 +22,47 @@ int32_t lisa_pm_porting_arcs_remote_lock_release(void);
 int32_t lisa_pm_porting_arcs_remote_lock_get_state(lisa_pm_remote_lock_state_t *state);
 #endif
 
-#if defined(CONFIG_LISA_PM_SNAPSHOT_DEFAULT_ILM_DLM) && (CONFIG_MEM_ILM_SIZE > 0)
+#if CONFIG_MEM_ILM_SIZE > 0
 
+#if CONFIG_LISA_PM_SNAPSHOT_DEFAULT_ILM_DLM
 extern char _itcm_code_start[];
 extern char _itcm_code_end[];
 extern char _dtcm_data_start[];
 extern char _dtcm_bss_end[];
+#endif
+
+#define LISA_PM_ARCS_SRAM_SNAPSHOT_START 0x20050000U
+#define LISA_PM_ARCS_SRAM_SNAPSHOT_END   0x200BFFFFU
+
+static void lisa_pm_porting_arcs_register_snapshot_region(uintptr_t start, uintptr_t end)
+{
+    if (end <= start) {
+        return;
+    }
+
+    int32_t ret = pm_register_snapshot_region(
+        (uint32_t)start, (uint32_t)(end - start),
+        PM_SNAPSHOT_REGION_VALID | PM_SNAPSHOT_REGION_RESTORE_EN);
+    /* 默认 snapshot 区域是 SoC 基础恢复路径，注册失败属于配置 bug：
+     * PSRAM 快照区误配 / 槽位被异常占用 / region 重叠等，
+     * 静默吞错会让深度睡眠唤醒后内存损坏，必须早暴露。 */
+    assert(ret == PM_SNAPSHOT_OK);
+    (void)ret;  /* NDEBUG 下 assert 会被编出去，避免 unused 警告 */
+}
 
 static void lisa_pm_porting_arcs_register_default_snapshots(void)
 {
-    const struct {
-        uintptr_t   start;
-        uintptr_t   end;
-    } regs[] = {
-        { (uintptr_t)_itcm_code_start, (uintptr_t)_itcm_code_end },
-        { (uintptr_t)_dtcm_data_start, (uintptr_t)_dtcm_bss_end },
-    };
+#if CONFIG_LISA_PM_SNAPSHOT_DEFAULT_ILM_DLM
+    lisa_pm_porting_arcs_register_snapshot_region((uintptr_t)_itcm_code_start,
+                                                  (uintptr_t)_itcm_code_end);
+    lisa_pm_porting_arcs_register_snapshot_region((uintptr_t)_dtcm_data_start,
+                                                  (uintptr_t)_dtcm_bss_end);
+#endif
 
-    for (size_t i = 0; i < sizeof(regs) / sizeof(regs[0]); ++i) {
-        size_t size = regs[i].end - regs[i].start;
-        if (size == 0) {
-            continue;
-        }
-        int32_t ret = pm_register_snapshot_region(
-            (uint32_t)regs[i].start, (uint32_t)size,
-            PM_SNAPSHOT_REGION_VALID | PM_SNAPSHOT_REGION_RESTORE_EN);
-        /* ILM/DLM 是 SoC 基础区域，注册失败属于配置 bug：
-         * PSRAM 快照区误配 / 槽位被异常占用 / region 重叠等，
-         * 静默吞错会让深度睡眠唤醒后内存损坏，必须早暴露。 */
-        assert(ret == PM_SNAPSHOT_OK);
-        (void)ret;  /* NDEBUG 下 assert 会被编出去，避免 unused 警告 */
-    }
+#if CONFIG_LISA_PM_SNAPSHOT_DEFAULT_SRAM
+    lisa_pm_porting_arcs_register_snapshot_region(LISA_PM_ARCS_SRAM_SNAPSHOT_START,
+                                                  LISA_PM_ARCS_SRAM_SNAPSHOT_END);
+#endif
 }
 
 #endif
@@ -127,9 +138,7 @@ static int32_t lisa_pm_porting_arcs_init(void)
         return ret;
     }
 
-#if defined(CONFIG_LISA_PM_SNAPSHOT_DEFAULT_ILM_DLM) && (CONFIG_MEM_ILM_SIZE > 0)
     lisa_pm_porting_arcs_register_default_snapshots();
-#endif
 
 #if CONFIG_LISA_PM_REMOTE_LOCK_SERVER
     ret = lisa_pm_porting_arcs_remote_lock_server_init();

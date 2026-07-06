@@ -386,27 +386,64 @@ static int audio_init(void)
     return arcs_audio_init_hw(&audio_priv);
 }
 
+/**
+ * @brief 停止并释放 audio0 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。释放顺序与 arcs_audio_init_resources 申请顺序相反：
+ *   1) 先删除 dispatch 线程，避免其在队列被删除后继续访问已释放资源；
+ *   2) 反初始化 play / record 子模块（HAL 下电 + 运行期 OS/堆资源释放）；
+ *   3) 删除顶层 record_queue / echo_queue / mutex；
+ *   4) memset 整个顶层 priv，回到 audio_init 之前的零初值。
+ *
+ * 约定：调用方需保证此时录/放已停止、无并发业务在使用本设备（与初始化路径一致）。
+ */
+static int audio_deinit(void)
+{
+    lisa_audio_priv_t *priv = &audio_priv;
+
+    /* 1) 先删 dispatch 线程，停止对 record_queue / echo_queue 的访问 */
+    if (priv->dispatch_task) {
+        vTaskDelete(priv->dispatch_task);
+        priv->dispatch_task = NULL;
+    }
+
+    /* 2) 反初始化子模块（内部完成 HAL 下电与运行期资源释放） */
+    arcs_audio_play_deinit(&priv->play);
+    arcs_audio_record_deinit(&priv->record);
+
+    /* 3) 删除顶层 OS 资源 */
+    if (priv->record_queue) {
+        vQueueDelete(priv->record_queue);
+        priv->record_queue = NULL;
+    }
+#if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
+    if (priv->echo_queue) {
+        vQueueDelete(priv->echo_queue);
+        priv->echo_queue = NULL;
+    }
+#endif
+    if (priv->mutex) {
+        lisa_mutex_delete(priv->mutex);
+        priv->mutex = NULL;
+    }
+
+    /* 4) 清空顶层状态，回到上电初始态 */
+    memset(&audio_priv, 0, sizeof(audio_priv));
+
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== System PM 回调 =====
  *
- * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
- * - check_idle：record_running / play_running 任一为真即阻塞睡眠，避免睡眠
- *   过程中 DMA / DAC / ADC 继续搬运数据。只读 priv 标记，不取 mutex / 不读 HAL。
- * - prepare_suspend：本驱动无直接 HAL 句柄，子模块的 codec / DMA 由应用层
- *   after_wake 负责重配置（spec 备注：codec 掉电后需 I2C 重配置）。本函数仅
- *   做防御性的运行标记清零；dispatch_task / record_queue / echo_queue /
- *   mutex / observers[] / 子模块 sub-priv 中的 OS 资源全部跨睡眠保留。
- * - resume_restore：复用 arcs_audio_init_hw，把驱动层的运行/同步字段拉回
- *   出口形态。HAL 层不在此处恢复，由应用层 after_wake 完成。
+ * 本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在正常任务上下文中睡眠前调
+ * lisa_device_destroy(audio0) 释放全部软硬件资源，唤醒后在 PM after_wake 回调中调
+ * lisa_device_reinit(audio0) 重建到 audio_init 后的状态。因此 prepare_suspend /
+ * resume_restore 不再需要（原先它们只做字段清零 / arcs_audio_init_hw，已被
+ * destroy/reinit 覆盖，且二者运行于 HAL __disable_irq() 临界区无法做重活）。
  *
- * Red-line check（spec §5）：
- *   1) _init_hw 不调 lisa_mutex_create / queue_create / xTaskCreate          ✓
- *   2) prepare_suspend 不释放 mutex / 不 vQueueDelete / 不 vTaskDelete       ✓
- *   3) prepare_suspend 不调 lisa_mem_free（无堆 buffer）                       ✓
- *   4) prepare_suspend 仅清运行/同步业务字段，不 memset 整 priv，OS 句柄保留 ✓
- *   5) resume_restore 不重建 OS 资源                                          ✓
- *   6) check_idle 只读 priv->record_running / play_running，无 lock / HAL    ✓
- *   7) _init_hw 幂等：纯字段赋值，重复调用无副作用                            ✓
+ * 仅保留 check_idle：在 AUTO_LIGHT_SLEEP 策略下，录/放运行中（DMA 搬运 DAC/ADC）
+ * 阻止系统自动进入轻睡眠。只读 priv 运行标记，不取 mutex / 不读 HAL。
  */
 static int32_t arcs_audio_pm_check_idle(void *ctx)
 {
@@ -425,37 +462,10 @@ static int32_t arcs_audio_pm_check_idle(void *ctx)
     return 1;
 }
 
-static int32_t arcs_audio_pm_prepare_suspend(void *ctx)
-{
-    lisa_audio_priv_t *priv = (lisa_audio_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-
-    /* check_idle 已拦截 running，这里再清一次防 stop→suspend 之间的窄竞态。
-     * 不删除 dispatch_task / record_queue / echo_queue / mutex 等 OS 资源，
-     * 也不 memset observers[] 数组、phase_comp 等业务配置（用户配置跨睡眠
-     * 保留，可避免应用 after_wake 重新 register_callback / 重设相位）。 */
-    priv->record_running = false;
-#if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
-    priv->play_running = false;
-#endif
-    return 0;
-}
-
-static int32_t arcs_audio_pm_resume_restore(void *ctx)
-{
-    lisa_audio_priv_t *priv = (lisa_audio_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return arcs_audio_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t arcs_audio_pm_ops = {
     .check_idle      = arcs_audio_pm_check_idle,
-    .prepare_suspend = arcs_audio_pm_prepare_suspend,
-    .resume_restore  = arcs_audio_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif /* CONFIG_LISA_PM */
 
@@ -513,12 +523,13 @@ static void audio_dispatch_thread(void *arg)
     }
 }
 
-LISA_DEVICE_REGISTER_PM(audio0,
-                        &audio_api,
-                        &audio_priv,
-                        NULL,
-                        audio_init,
-                        LISA_DEVICE_LEVEL_NORMAL,
-                        CONFIG_LISA_AUDIO_INIT_PRIORITY,
-                        ARCS_AUDIO0_PM_OPS_PTR,
-                        NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(audio0,
+                               &audio_api,
+                               &audio_priv,
+                               NULL,
+                               audio_init,
+                               audio_deinit,
+                               LISA_DEVICE_LEVEL_NORMAL,
+                               CONFIG_LISA_AUDIO_INIT_PRIORITY,
+                               ARCS_AUDIO0_PM_OPS_PTR,
+                               NULL);

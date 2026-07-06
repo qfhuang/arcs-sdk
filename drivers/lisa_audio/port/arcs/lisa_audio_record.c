@@ -511,3 +511,29 @@ int arcs_audio_record_init(lisa_audio_record_priv_t *priv)
 
     return LISA_DEVICE_OK;
 }
+
+int arcs_audio_record_deinit(lisa_audio_record_priv_t *priv)
+{
+    if (priv == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    /* 停止采集并释放运行期 buffer（record_stop_locked 内部按 is_running 判定，
+     * 会 ADC_PDM_Abort 并 lisa_mem_free 掉 buffers 数组与各 buffer） */
+    record_stop_locked(priv);
+
+    /* 关闭 ADC PDM：先 PowerControl(OFF) 再 Uninitialize，使硬件回到上电初始态 */
+    if (priv->hdrv) {
+        ADC_PDM_PowerControl(priv->hdrv, CSK_POWER_OFF);
+        ADC_PDM_Uninitialize(priv->hdrv);
+    }
+
+    priv->status = LISA_AUDIO_STATUS_IDLE;
+    priv->is_running = false;
+    priv->adc_initialized = false;
+    priv->initialized = false;
+
+    LOGI("LISA Audio Record deinitialized");
+
+    return LISA_DEVICE_OK;
+}

@@ -422,10 +422,9 @@ static int arcs_spi_init_resources(lisa_spi_priv_t *priv)
 /**
  * @brief 幂等的 SPI0 HAL 硬件初始化
  *
- * 启动期 _init 与唤醒后 resume_restore 共用；只动 HAL / pinmux，
- * 不分配 mutex / 堆内存。suspend 路径已先调
- * SPI_PowerControl(OFF) + SPI_Uninitialize，HAL 状态被清零，
- * 重复 Initialize 无副作用。
+ * 由 _init 调用；只动 HAL / pinmux，不分配 mutex / 堆内存。唤醒后经 reinit
+ * 重新走 _init 路径时，destroy 阶段已先 SPI_PowerControl(OFF) + SPI_Uninitialize
+ * 清零 HAL 状态；启动期首次调用时 HAL 状态本就为零，重复 Initialize 无副作用。
  */
 static int arcs_spi0_init_hw(lisa_spi_priv_t *priv)
 {
@@ -565,28 +564,75 @@ static int arcs_spi2_init(void)
     .register_callback = arcs_spi_register_callback,
  };
 
+/* ===== 设备反初始化函数 ===== */
+
+/**
+ * @brief 停止并释放单个 SPI 实例的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 经各实例 deinit 包装调用。释放顺序与 _init 申请相反：
+ *   1) HAL 下电：先 SPI_PowerControl(OFF) 再 SPI_Uninitialize（PowerControl(OFF)
+ *      内部会读 INITIALIZED 状态，反向调用会失败，故顺序固定）；
+ *   2) 释放 OS 资源 transfer_mutex / config_mutex；
+ *   3) memset 整个 priv，回到 _init 之前的零初值（current_config / rx 缓冲指针 /
+ *      应用回调随之清零，强制唤醒后业务侧重新 configure() 与 register_callback()）。
+ *
+ * 约定：调用方需保证此时无传输在途、无并发业务在使用本设备。
+ */
+static int arcs_spi_deinit_instance(lisa_spi_priv_t *priv)
+{
+    if (priv == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    if (priv->hal_handler) {
+        SPI_PowerControl(priv->hal_handler, CSK_POWER_OFF);
+        SPI_Uninitialize(priv->hal_handler);
+    }
+
+    if (priv->transfer_mutex) {
+        lisa_mutex_delete(priv->transfer_mutex);
+    }
+    if (priv->config_mutex) {
+        lisa_mutex_delete(priv->config_mutex);
+    }
+
+    memset(priv, 0, sizeof(*priv));
+    return LISA_DEVICE_OK;
+}
+
+#ifdef CONFIG_LISA_SPI0
+static int arcs_spi0_deinit(void)
+{
+    return arcs_spi_deinit_instance(&spi0_priv);
+}
+#endif
+
+#ifdef CONFIG_LISA_SPI1
+static int arcs_spi1_deinit(void)
+{
+    return arcs_spi_deinit_instance(&spi1_priv);
+}
+#endif
+
+#ifdef CONFIG_LISA_SPI2
+static int arcs_spi2_deinit(void)
+{
+    return arcs_spi_deinit_instance(&spi2_priv);
+}
+#endif
+
 #if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== System PM 回调 =====
  *
- * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
- * - check_idle 只读 priv->tx_in_flight / rx_in_flight；任一为 true 即占用总线，
- *   禁止 AUTO_LIGHT_SLEEP。不取 mutex / 不读 HAL，避免在 PM 临界区阻塞或递归。
- * - prepare_suspend 调 SPI_PowerControl(OFF) + SPI_Uninitialize 清 HAL 时钟门 /
- *   IRQ / 注册回调；priv->config_mutex / priv->transfer_mutex 跨睡眠保留
- *   （PM 临界区禁中断，绝不在此销毁 OS 句柄）。current_config / rx 缓冲
- *   指针 / 应用回调一并清零，强制应用 wake 后重新 configure() 与
- *   register_callback()。
- * - resume_restore 复用 arcs_spi{N}_init_hw，把 HAL 拉回 _init 出口形态。
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(spiN) 释放全部软硬件资源（HAL 下电 + config_mutex /
+ * transfer_mutex），唤醒后在 PM after_wake 回调中调 lisa_device_reinit(spiN) 重建到
+ * _init 后的状态，并由业务重新 configure() 与 register_callback()。因此
+ * prepare_suspend / resume_restore 不再需要（原先它们只做 HAL 拆卸 / 业务字段清零，
+ * 已被 destroy/reinit 覆盖，且二者运行于 PM 临界区无法做重活）。
  *
- * Red-line check（spec §5）：
- *   1) _init_hw 不调 lisa_mutex_create / sem_create / 堆分配          ✓
- *   2) prepare_suspend 不释放 config_mutex / transfer_mutex            ✓
- *   3) prepare_suspend 不调 lisa_mem_free（本驱动无堆 buffer）          ✓
- *   4) prepare_suspend memset 只清 current_config 业务字段              ✓
- *   5) resume_restore 不重建 OS 资源                                    ✓
- *   6) check_idle 只读 priv，无 lock / HAL / log                        ✓
- *   7) _init_hw 幂等：suspend 已先 PowerControl(OFF) + Uninitialize；
- *      启动期首次调用 HAL 状态本就为零                                  ✓
+ * 仅保留 check_idle：只读 priv->tx_in_flight / rx_in_flight，任一为 true 即占用总线，
+ * 禁止 AUTO_LIGHT_SLEEP。不取 mutex / 不读 HAL。各实例共用本 check_idle。
  */
 static int32_t arcs_spi_pm_check_idle(void *ctx)
 {
@@ -603,77 +649,27 @@ static int32_t arcs_spi_pm_check_idle(void *ctx)
     return 1;
 }
 
-static int32_t arcs_spi_pm_prepare_suspend(void *ctx)
-{
-    lisa_spi_priv_t *priv = (lisa_spi_priv_t *)ctx;
-    if (priv == NULL || priv->hal_handler == NULL) {
-        return 0;
-    }
-
-    /* 顺序：先 PowerControl(OFF) 再 Uninitialize（PowerControl(OFF) 内部
-     * 会读 INITIALIZED 状态，反向调用会失败）*/
-    SPI_PowerControl(priv->hal_handler, CSK_POWER_OFF);
-    SPI_Uninitialize(priv->hal_handler);
-
-    /* 仅清业务字段；config_mutex / transfer_mutex / hal_handler 保留 */
-    memset(&priv->current_config, 0, sizeof(priv->current_config));
-    priv->rx_buf_addr = 0;
-    priv->rx_size     = 0;
-    priv->callback    = NULL;
-    priv->user_data   = NULL;
-    /* tx_in_flight / rx_in_flight 此时已为 false（check_idle 刚返回 1） */
-
-    return 0;
-}
-
 #ifdef CONFIG_LISA_SPI0
-static int32_t arcs_spi0_pm_resume_restore(void *ctx)
-{
-    lisa_spi_priv_t *priv = (lisa_spi_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return arcs_spi0_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t arcs_spi0_pm_ops = {
     .check_idle      = arcs_spi_pm_check_idle,
-    .prepare_suspend = arcs_spi_pm_prepare_suspend,
-    .resume_restore  = arcs_spi0_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif
 
 #ifdef CONFIG_LISA_SPI1
-static int32_t arcs_spi1_pm_resume_restore(void *ctx)
-{
-    lisa_spi_priv_t *priv = (lisa_spi_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return arcs_spi1_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t arcs_spi1_pm_ops = {
     .check_idle      = arcs_spi_pm_check_idle,
-    .prepare_suspend = arcs_spi_pm_prepare_suspend,
-    .resume_restore  = arcs_spi1_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif
 
 #ifdef CONFIG_LISA_SPI2
-static int32_t arcs_spi2_pm_resume_restore(void *ctx)
-{
-    lisa_spi_priv_t *priv = (lisa_spi_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return arcs_spi2_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t arcs_spi2_pm_ops = {
     .check_idle      = arcs_spi_pm_check_idle,
-    .prepare_suspend = arcs_spi_pm_prepare_suspend,
-    .resume_restore  = arcs_spi2_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif
 #endif /* CONFIG_LISA_PM */
@@ -699,17 +695,20 @@ static const lisa_pm_system_ops_t arcs_spi2_pm_ops = {
 #endif
 
 #ifdef CONFIG_LISA_SPI0
-LISA_DEVICE_REGISTER_PM(spi0, &arcs_spi_api, &spi0_priv, NULL, arcs_spi0_init,
-                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                        ARCS_SPI0_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(spi0, &arcs_spi_api, &spi0_priv, NULL, arcs_spi0_init,
+                               arcs_spi0_deinit,
+                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                               ARCS_SPI0_PM_OPS_PTR, NULL);
 #endif
 #ifdef CONFIG_LISA_SPI1
-LISA_DEVICE_REGISTER_PM(spi1, &arcs_spi_api, &spi1_priv, NULL, arcs_spi1_init,
-                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                        ARCS_SPI1_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(spi1, &arcs_spi_api, &spi1_priv, NULL, arcs_spi1_init,
+                               arcs_spi1_deinit,
+                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                               ARCS_SPI1_PM_OPS_PTR, NULL);
 #endif
 #ifdef CONFIG_LISA_SPI2
-LISA_DEVICE_REGISTER_PM(spi2, &arcs_spi_api, &spi2_priv, NULL, arcs_spi2_init,
-                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                        ARCS_SPI2_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(spi2, &arcs_spi_api, &spi2_priv, NULL, arcs_spi2_init,
+                               arcs_spi2_deinit,
+                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                               ARCS_SPI2_PM_OPS_PTR, NULL);
 #endif

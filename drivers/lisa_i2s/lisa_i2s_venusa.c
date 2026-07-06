@@ -1307,9 +1307,9 @@ static int venusa_i2s_trigger(lisa_device_t *dev, lisa_i2s_direction_t dir, lisa
 /**
  * @brief 幂等的 I2S0 HAL 硬件初始化
  *
- * 启动期 _init 与唤醒后 resume_restore 共用；只配置 hal_dev / id 与 pinmux，
- * I2S_Initialize / I2S_PowerControl 由 configure() 阶段按业务参数完成。
- * 不分配 mutex / 堆内存。
+ * 由 _init 调用；只配置 hal_dev / id 与 pinmux，I2S_Initialize / I2S_PowerControl
+ * 由 configure() 阶段按业务参数完成。不分配 mutex / 堆内存。唤醒后经 reinit 重新
+ * 走本路径。
  */
 static int venusa_i2s0_init_hw(lisa_i2s_priv_t *priv)
 {
@@ -1367,28 +1367,81 @@ static const lisa_i2s_api_t venusa_i2s_api = {
     .trigger = venusa_i2s_trigger,
 };
 
+/* ===== 设备反初始化函数 ===== */
+
+/**
+ * @brief 停止并释放单个 I2S 实例的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 经各实例 deinit 包装调用。释放顺序与 configure() 分配相反
+ * （与 configure() 内 reconfigure 清理路径一致）：
+ *   1) HAL 下电（仅在已 hardware_init 时）：先 I2S_PowerControl(OFF) 再
+ *      I2S_Uninitialize，停 DMA / IRQ；
+ *   2) 释放 configure() 阶段分配的软件资源 mutex / tx&rx queue / tx&rx fifo[]
+ *      （psram_free）；
+ *   3) memset 整个 priv，回到 _init 之前的零初值（config / stream.state 随之清零，
+ *      强制唤醒后业务侧重新 configure()）。
+ *
+ * 约定：调用方需保证此时录/放已停止、无并发业务在使用本设备。
+ */
+static int venusa_i2s_deinit_instance(lisa_i2s_priv_t *priv)
+{
+    if (priv == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    if (priv->state >= LISA_I2S_STATE_HARDWARE_INIT && priv->hal_dev) {
+        I2S_PowerControl(priv->hal_dev, CSK_POWER_OFF);
+        I2S_Uninitialize(priv->hal_dev);
+    }
+
+    if (priv->mutex) {
+        vSemaphoreDelete(priv->mutex);
+    }
+    if (priv->tx_stream.queue) {
+        vQueueDelete(priv->tx_stream.queue);
+    }
+    if (priv->rx_stream.queue) {
+        vQueueDelete(priv->rx_stream.queue);
+    }
+    for (int i = 0; i < CONFIG_LISA_I2S_BLOCK_COUNT; i++) {
+        if (priv->tx_stream.fifo[i]) {
+            psram_free(priv->tx_stream.fifo[i]);
+        }
+        if (priv->rx_stream.fifo[i]) {
+            psram_free(priv->rx_stream.fifo[i]);
+        }
+    }
+
+    memset(priv, 0, sizeof(*priv));
+    return LISA_DEVICE_OK;
+}
+
+#ifdef CONFIG_LISA_I2S0
+static int venusa_i2s0_deinit(void)
+{
+    return venusa_i2s_deinit_instance(&i2s0_priv);
+}
+#endif
+
+#ifdef CONFIG_LISA_I2S1
+static int venusa_i2s1_deinit(void)
+{
+    return venusa_i2s_deinit_instance(&i2s1_priv);
+}
+#endif
+
 #if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== System PM 回调 =====
  *
- * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.10）：
- * - check_idle 只读 tx_stream.state / rx_stream.state；任一非 IDLE 即视为占用
- *   总线、阻塞 AUTO_LIGHT_SLEEP。不取 mutex、不访问 HAL，避免 PM 临界区阻塞。
- * - prepare_suspend 调 I2S_PowerControl(OFF) + I2S_Uninitialize 清 HAL 时钟门 /
- *   DMA / IRQ；清 priv->config 业务字段并将 stream.state 复位为 IDLE，
- *   强制应用唤醒后重新 configure()。stream queue / fifo / mutex 等 OS / 堆
- *   资源跨睡眠保留（由 configure() 自身的 reconfigure 路径回收）。
- * - resume_restore 复用 venusa_i2s{0,1}_init_hw，把 HAL 拉回 _init 出口形态；
- *   不重建 OS 资源。
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(i2sN) 释放全部软硬件资源（HAL 下电 + mutex / queue / fifo），
+ * 唤醒后在 PM after_wake 回调中调 lisa_device_reinit(i2sN) 重建到 _init 后的状态，并由
+ * 业务重新 configure()。因此 prepare_suspend / resume_restore 不再需要（原先它们只做
+ * HAL 拆卸 / 业务字段清零并刻意保留 queue / fifo，已被 destroy/reinit 覆盖，且二者
+ * 运行于 PM 临界区无法做重活）。
  *
- * Red-line check（spec §5）：
- *   1) _init_hw 不调 lisa_mutex_create / xQueueCreate / psram_calloc        ✓
- *   2) prepare_suspend 不释放 mutex / stream.queue                          ✓
- *   3) prepare_suspend 不调 psram_free（fifo 等堆资源保留）                  ✓
- *   4) prepare_suspend memset 只清 priv->config；不动 mutex / queue / fifo  ✓
- *   5) resume_restore 不重建 OS 资源                                        ✓
- *   6) check_idle 只读 priv，无 lock / HAL / log                            ✓
- *   7) _init_hw 幂等：suspend 已先 PowerControl(OFF) + Uninitialize；
- *      _init_hw 内不调 HAL Initialize，仅写 hal_dev/id/pinmux                ✓
+ * 仅保留 check_idle：只读 tx_stream.state / rx_stream.state，任一非 IDLE 即视为占用
+ * 总线、阻塞 AUTO_LIGHT_SLEEP。不取 mutex、不访问 HAL。各实例共用本 check_idle。
  */
 static int32_t venusa_i2s_pm_check_idle(void *ctx)
 {
@@ -1405,56 +1458,19 @@ static int32_t venusa_i2s_pm_check_idle(void *ctx)
     return 1;
 }
 
-static int32_t venusa_i2s_pm_prepare_suspend(void *ctx)
-{
-    lisa_i2s_priv_t *priv = (lisa_i2s_priv_t *)ctx;
-    if (priv == NULL || priv->hal_dev == NULL) {
-        return 0;
-    }
-
-    /* 顺序：先 PowerControl(OFF) 再 Uninitialize */
-    I2S_PowerControl(priv->hal_dev, CSK_POWER_OFF);
-    I2S_Uninitialize(priv->hal_dev);
-
-    /* 仅清业务字段；mutex / tx_stream.queue / rx_stream.queue / fifo[] 保留 */
-    priv->tx_stream.state = LISA_I2S_STREAM_STATE_IDLE;
-    priv->rx_stream.state = LISA_I2S_STREAM_STATE_IDLE;
-    memset(&priv->config, 0, sizeof(priv->config));
-
-    return 0;
-}
-
 #ifdef CONFIG_LISA_I2S0
-static int32_t venusa_i2s0_pm_resume_restore(void *ctx)
-{
-    lisa_i2s_priv_t *priv = (lisa_i2s_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return venusa_i2s0_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t venusa_i2s0_pm_ops = {
     .check_idle      = venusa_i2s_pm_check_idle,
-    .prepare_suspend = venusa_i2s_pm_prepare_suspend,
-    .resume_restore  = venusa_i2s0_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif
 
 #ifdef CONFIG_LISA_I2S1
-static int32_t venusa_i2s1_pm_resume_restore(void *ctx)
-{
-    lisa_i2s_priv_t *priv = (lisa_i2s_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return venusa_i2s1_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t venusa_i2s1_pm_ops = {
     .check_idle      = venusa_i2s_pm_check_idle,
-    .prepare_suspend = venusa_i2s_pm_prepare_suspend,
-    .resume_restore  = venusa_i2s1_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif
 #endif /* CONFIG_LISA_PM */
@@ -1474,13 +1490,15 @@ static const lisa_pm_system_ops_t venusa_i2s1_pm_ops = {
 #endif
 
 #ifdef CONFIG_LISA_I2S0
-LISA_DEVICE_REGISTER_PM(i2s0, &venusa_i2s_api, &i2s0_priv, NULL, venusa_i2s0_init,
-                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                        VENUSA_I2S0_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(i2s0, &venusa_i2s_api, &i2s0_priv, NULL, venusa_i2s0_init,
+                               venusa_i2s0_deinit,
+                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                               VENUSA_I2S0_PM_OPS_PTR, NULL);
 #endif
 
 #ifdef CONFIG_LISA_I2S1
-LISA_DEVICE_REGISTER_PM(i2s1, &venusa_i2s_api, &i2s1_priv, NULL, venusa_i2s1_init,
-                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                        VENUSA_I2S1_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(i2s1, &venusa_i2s_api, &i2s1_priv, NULL, venusa_i2s1_init,
+                               venusa_i2s1_deinit,
+                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                               VENUSA_I2S1_PM_OPS_PTR, NULL);
 #endif

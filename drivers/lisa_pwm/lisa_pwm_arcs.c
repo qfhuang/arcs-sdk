@@ -1028,9 +1028,9 @@ static int arcs_pwm_init_resources(lisa_pwm_priv_t *priv)
 /**
  * @brief 幂等的 PWM0 HAL 硬件初始化
  *
- * 启动期 _init 与唤醒后 resume_restore 共用；只动 HAL / pinmux，
- * 不分配 mutex / 堆内存。suspend 路径已先调
- * HAL_GPT_PWMPowerControl(OFF) + HAL_GPT_PWMUninitialize，HAL 状态被清零，
+ * 由 _init 调用；只动 HAL / pinmux，不分配 mutex / 堆内存。唤醒后经 reinit
+ * 重新走 _init 路径时，destroy 阶段已先 HAL_GPT_PWMPowerControl(OFF) +
+ * HAL_GPT_PWMUninitialize 清零 HAL 状态；启动期首次调用时 HAL 状态本就为零，
  * 重复 Initialize 无副作用。
  */
 static int arcs_pwm0_init_hw(lisa_pwm_priv_t *priv)
@@ -1104,28 +1104,55 @@ static int arcs_pwm0_init(void)
     return LISA_DEVICE_OK;
 }
 
+/* ===== 设备反初始化函数 ===== */
+
+/**
+ * @brief 停止并释放 PWM0 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。释放顺序与 arcs_pwm0_init 申请相反：
+ *   1) 逐通道 DisablePWM 停波形，再 HAL_GPT_PWMPowerControl(OFF) +
+ *      HAL_GPT_PWMUninitialize（PowerControl(OFF) 内部会读 INITIALIZED 状态，
+ *      故顺序固定）；
+ *   2) 释放 OS 资源 mutex；
+ *   3) memset 整个 priv，回到 _init 之前的零初值（通道逻辑标志随之清零，
+ *      强制唤醒后业务侧重新 configure() + set()）。
+ *
+ * 约定：调用方需保证此时无并发业务在使用本设备。
+ */
+static int arcs_pwm0_deinit(void)
+{
+    lisa_pwm_priv_t *priv = &pwm0_priv;
+
+    if (priv->hal_handler) {
+        for (uint32_t i = 0; i < priv->max_channels; i++) {
+            if (priv->channels[i].configured) {
+                HAL_GPT_DisablePWM(priv->hal_handler, channel_to_hal_channel(i));
+            }
+        }
+        HAL_GPT_PWMPowerControl(priv->hal_handler, CSK_POWER_OFF);
+        HAL_GPT_PWMUninitialize(priv->hal_handler);
+    }
+
+    if (priv->mutex) {
+        lisa_mutex_delete(priv->mutex);
+    }
+
+    memset(&pwm0_priv, 0, sizeof(lisa_pwm_priv_t));
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== System PM 回调 =====
  *
- * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
- * - check_idle 只读 priv->channels[i].enabled；任一通道 enabled 即代表应用要求
- *   PWM 输出（含 0%/100% 边界态——逻辑上仍 enabled），禁止 AUTO_LIGHT_SLEEP。
- *   不取 mutex / 不读 HAL，避免在 PM 临界区阻塞或递归。
- * - prepare_suspend 调 HAL_GPT_PWMPowerControl(OFF) + HAL_GPT_PWMUninitialize 清
- *   HAL 时钟门 / 寄存器；priv->mutex 跨睡眠保留（PM 临界区禁中断，绝不在此
- *   销毁 OS 句柄）。每通道 configured / enabled 清零，强制应用 wake 后重新
- *   configure() + set()。
- * - resume_restore 复用 arcs_pwm0_init_hw，把 HAL 拉回 _init 出口形态。
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(pwm0) 释放全部软硬件资源（HAL 下电 + mutex），唤醒后在
+ * PM after_wake 回调中调 lisa_device_reinit(pwm0) 重建到 _init 后的状态，并由业务
+ * 重新 configure() + set()。因此 prepare_suspend / resume_restore 不再需要（原先它们
+ * 只做 HAL 拆卸 / 通道字段清零，已被 destroy/reinit 覆盖，且二者运行于 PM 临界区
+ * 无法做重活）。
  *
- * Red-line check（spec §5）：
- *   1) _init_hw 不调 lisa_mutex_create / sem_create / 堆分配          ✓
- *   2) prepare_suspend 不释放 mutex                                    ✓
- *   3) prepare_suspend 不调 lisa_mem_free（本驱动无堆 buffer）          ✓
- *   4) prepare_suspend memset 只清通道业务字段，priv->mutex 保留        ✓
- *   5) resume_restore 不重建 OS 资源                                    ✓
- *   6) check_idle 只读 priv，无 lock / HAL / log                        ✓
- *   7) _init_hw 幂等：suspend 已先 PowerControl(OFF) + Uninitialize；
- *      启动期首次调用 HAL 状态本就为零                                  ✓
+ * 仅保留 check_idle：任一通道 enabled 即代表应用要求 PWM 输出（含 0%/100% 边界态），
+ * 禁止 AUTO_LIGHT_SLEEP。只读 priv，不取 mutex / 不读 HAL。
  */
 static int32_t arcs_pwm_pm_check_idle(void *ctx)
 {
@@ -1141,48 +1168,10 @@ static int32_t arcs_pwm_pm_check_idle(void *ctx)
     return 1;
 }
 
-static int32_t arcs_pwm_pm_prepare_suspend(void *ctx)
-{
-    lisa_pwm_priv_t *priv = (lisa_pwm_priv_t *)ctx;
-    if (priv == NULL || priv->hal_handler == NULL) {
-        return 0;
-    }
-
-    /* 逐通道下电：先 DisablePWM 兜底（check_idle 已确保此处 enabled 全 false，
-     * 但若被 prepare 强行调用，仍要保证 HAL 不留波形）；再清逻辑标志 */
-    for (uint32_t i = 0; i < priv->max_channels; i++) {
-        if (priv->channels[i].configured) {
-            HAL_GPT_DisablePWM(priv->hal_handler, channel_to_hal_channel(i));
-        }
-        priv->channels[i].configured = false;
-        priv->channels[i].enabled = false;
-        priv->channels[i].frequency_hz = 0;
-        priv->channels[i].duty_cycle_percent = 0;
-        priv->channels[i].clk_div_shift = 0;
-        priv->channels[i].polarity = LISA_PWM_POLARITY_NORMAL;
-    }
-
-    /* 顺序：先 PowerControl(OFF) 再 Uninitialize（与 lisa_uart / lisa_i2c 同；
-     * PowerControl(OFF) 内部会读 INITIALIZED 状态，反向调用会失败）*/
-    HAL_GPT_PWMPowerControl(priv->hal_handler, CSK_POWER_OFF);
-    HAL_GPT_PWMUninitialize(priv->hal_handler);
-
-    return 0;
-}
-
-static int32_t arcs_pwm_pm_resume_restore(void *ctx)
-{
-    lisa_pwm_priv_t *priv = (lisa_pwm_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return arcs_pwm0_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t arcs_pwm0_pm_ops = {
     .check_idle      = arcs_pwm_pm_check_idle,
-    .prepare_suspend = arcs_pwm_pm_prepare_suspend,
-    .resume_restore  = arcs_pwm_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif /* CONFIG_LISA_PM */
 
@@ -1194,13 +1183,14 @@ static const lisa_pm_system_ops_t arcs_pwm0_pm_ops = {
 #define ARCS_PWM0_PM_OPS_PTR NULL
 #endif
 
-LISA_DEVICE_REGISTER_PM(pwm0,                        /* 设备名称 */
-                        &arcs_pwm_api,               /* API指针 */
-                        &pwm0_priv,                  /* 私有数据指针 */
-                        NULL,                        /* 用户数据 */
-                        arcs_pwm0_init,              /* 初始化函数 */
-                        LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                        LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
-                        ARCS_PWM0_PM_OPS_PTR,        /* system PM ops */
-                        NULL);                       /* wakeup ops */
+LISA_DEVICE_REGISTER_PM_DEINIT(pwm0,                        /* 设备名称 */
+                               &arcs_pwm_api,               /* API指针 */
+                               &pwm0_priv,                  /* 私有数据指针 */
+                               NULL,                        /* 用户数据 */
+                               arcs_pwm0_init,              /* 初始化函数 */
+                               arcs_pwm0_deinit,            /* 反初始化函数 */
+                               LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
+                               LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
+                               ARCS_PWM0_PM_OPS_PTR,        /* system PM ops */
+                               NULL);                       /* wakeup ops */
 

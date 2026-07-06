@@ -418,8 +418,8 @@ static const lisa_gpio_api_t venusa_gpio_api = {
 /* ===== 设备初始化函数 ===== */
 
 /* HAL 层 GPIO 复位：GPIO_Initialize + pinmux 回写。
- * 启动期 _init_fn 和唤醒后 resume_restore 共用此函数；只写 HAL 寄存器，
- * 不分配 mutex / sem / 堆内存，可在 __disable_irq() 上下文调用。 */
+ * 由 _init_fn 调用（唤醒后经 reinit 重新走 _init_fn 路径）；只写 HAL 寄存器，
+ * 不分配 mutex / sem / 堆内存。 */
 static int venusa_gpio_init_hw(lisa_gpio_priv_t *priv)
 {
     if (GPIO_Initialize(priv->hal_handler, gpio_hal_irq_callback, priv) != 0) {
@@ -486,17 +486,60 @@ static int venusa_gpiob_init(void)
 }
 #endif
 
-#if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== 设备反初始化函数 ===== */
+
+/**
+ * @brief 停止并释放单个 GPIO 实例的全部软硬件资源，恢复芯片上电初始状态
  *
- * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
- * - GPIO 无传输概念，check_idle 永远返回 1（不阻塞 AUTO_LIGHT_SLEEP）。
- * - prepare_suspend 只调 GPIO_Uninitialize（关时钟门 / disable IRQ / 清 cb_event / 注销 ISR）。
- *   priv->mutex / priv->irq_info[] 跨睡眠保留：mutex 句柄绝不在 IRQ 禁用的 PM 临界区销毁；
- *   irq_info[] 中的 callback 指针只是数据，HAL 状态丢失后应用必须重新 configure_irq 才能再次接收中断，
- *   保留它们不会带来副作用。
- * - resume_restore 复用 _init_hw：GPIO_Initialize + pinmux 回写。
- *   应用层负责在唤醒后再次调 configure / configure_irq 才能恢复业务 IO。
+ * 由 lisa_device_destroy() 经各实例 deinit 包装调用：
+ *   1) GPIO_Uninitialize：关时钟门 / disable IRQ / 清 cb_event / 注销 ISR；
+ *   2) 释放 OS 资源 mutex；
+ *   3) memset 整个 priv（含 hal_handler / irq_info[] / max_pins），回到 _init 之前
+ *      的零初值。
+ *
+ * 约定：调用方需保证此时无并发业务在使用本设备。
+ */
+static int venusa_gpio_deinit_instance(lisa_gpio_priv_t *priv)
+{
+    if (priv == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    if (priv->hal_handler) {
+        GPIO_Uninitialize(priv->hal_handler);
+    }
+    if (priv->mutex) {
+        lisa_mutex_delete(priv->mutex);
+    }
+
+    memset(priv, 0, sizeof(*priv));
+    return LISA_DEVICE_OK;
+}
+
+#if CONFIG_LISA_GPIOA
+static int venusa_gpioa_deinit(void)
+{
+    return venusa_gpio_deinit_instance(&gpioa_priv);
+}
+#endif
+
+#if CONFIG_LISA_GPIOB
+static int venusa_gpiob_deinit(void)
+{
+    return venusa_gpio_deinit_instance(&gpiob_priv);
+}
+#endif
+
+#if CONFIG_LISA_PM
+/* ===== System PM 回调 =====
+ *
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(gpioX) 释放全部软硬件资源（GPIO_Uninitialize + mutex），
+ * 唤醒后调 lisa_device_reinit(gpioX) 重建到 _init 后的状态，并由业务重新 configure /
+ * configure_irq 恢复业务 IO。因此 prepare_suspend / resume_restore 不再需要（原先
+ * 它们只做 GPIO_Uninitialize / _init_hw，已被 destroy/reinit 覆盖）。
+ *
+ * check_idle：GPIO 无传输概念，永远返回 1（不阻塞 AUTO_LIGHT_SLEEP）。
  */
 static int32_t lisa_gpio_pm_check_idle(void *ctx)
 {
@@ -504,29 +547,10 @@ static int32_t lisa_gpio_pm_check_idle(void *ctx)
     return 1;
 }
 
-static int32_t lisa_gpio_pm_prepare_suspend(void *ctx)
-{
-    lisa_gpio_priv_t *priv = (lisa_gpio_priv_t *)ctx;
-    if (priv == NULL || priv->hal_handler == NULL) {
-        return 0;
-    }
-    GPIO_Uninitialize(priv->hal_handler);
-    return 0;
-}
-
-static int32_t lisa_gpio_pm_resume_restore(void *ctx)
-{
-    lisa_gpio_priv_t *priv = (lisa_gpio_priv_t *)ctx;
-    if (priv == NULL || priv->hal_handler == NULL) {
-        return 0;
-    }
-    return venusa_gpio_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t venusa_gpio_pm_ops = {
     .check_idle = lisa_gpio_pm_check_idle,
-    .prepare_suspend = lisa_gpio_pm_prepare_suspend,
-    .resume_restore = lisa_gpio_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore = NULL,
 };
 #endif /* CONFIG_LISA_PM */
 
@@ -539,13 +563,13 @@ static const lisa_pm_system_ops_t venusa_gpio_pm_ops = {
 #endif
 
 #if CONFIG_LISA_GPIOA
-LISA_DEVICE_REGISTER_PM(gpioa, &venusa_gpio_api, &gpioa_priv, NULL, venusa_gpioa_init,
-                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                        VENUSA_GPIO_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(gpioa, &venusa_gpio_api, &gpioa_priv, NULL, venusa_gpioa_init,
+                               venusa_gpioa_deinit, LISA_DEVICE_LEVEL_NORMAL,
+                               LISA_DEVICE_PRIORITY_NORMAL, VENUSA_GPIO_PM_OPS_PTR, NULL);
 #endif
 
 #if CONFIG_LISA_GPIOB
-LISA_DEVICE_REGISTER_PM(gpiob, &venusa_gpio_api, &gpiob_priv, NULL, venusa_gpiob_init,
-                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                        VENUSA_GPIO_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(gpiob, &venusa_gpio_api, &gpiob_priv, NULL, venusa_gpiob_init,
+                               venusa_gpiob_deinit, LISA_DEVICE_LEVEL_NORMAL,
+                               LISA_DEVICE_PRIORITY_NORMAL, VENUSA_GPIO_PM_OPS_PTR, NULL);
 #endif

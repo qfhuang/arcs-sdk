@@ -26,6 +26,7 @@
 #ifdef CFG_IPC_TEST_CASE
 #include "ipc_test.h"
 #endif
+#include "vrtc.h"
 
 static struct ipc_master_env_tag ipc_master_env;
 struct ipc_shared_env_tag ipc_shared_env __SHAREDRAM_AMP_IPC_ENV;
@@ -86,9 +87,23 @@ static int32_t ipc_master_signal_handler(void *ccb, void *signal)
 #endif
 
 #if CONFIG_PM
+#if defined(CFG_VRTC_PROXY) && CFG_VRTC_PROXY
     if (sig_code & IPC_SIG_VRTC_ALERT)
     {
         amp_app_status_set(AMP_APP_STATUS_VRTC_ALERT);
+    }
+#endif
+
+#if defined(CFG_VRTC) && CFG_VRTC
+    if (sig_code & IPC_SIG_VRTC_SET)
+    {
+        vrtc_set_timer_from_ipc();
+    }
+#endif
+
+    if (sig_code & IPC_SIG_ENTER_IDLE)
+    {
+        ;
     }
 #endif
     return 0;

@@ -408,15 +408,46 @@ static int arcs_aon_timer_init(void)
     return arcs_aon_timer_init_hw(&arcs_aon_timer_priv);
 }
 
+/* ===== 设备反初始化函数 ===== */
+
+/**
+ * @brief 停止并释放 AON Timer 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。释放顺序与 _init 申请相反：
+ *   1) HAL 下电：先 AON_TIMER_PowerControl(OFF) 再 AON_TIMER_Uninitialize；
+ *   2) 释放 OS 资源 mutex；
+ *   3) memset 整个 priv，回到 _init 之前的零初值。
+ *
+ * 注意：AON Timer 位于 always-on 域，PM 自动轻睡眠路径下 check_idle 恒返 1、绝不销毁
+ * 本设备（否则会破坏唤醒源 / 心跳语义）；本 deinit 仅服务于业务显式 lisa_device_destroy()。
+ * 约定：调用方需保证此时无并发业务在使用本设备。
+ */
+static int arcs_aon_timer_deinit(void)
+{
+    arcs_aon_timer_priv_data_t *priv = &arcs_aon_timer_priv;
+
+    if (priv->aon_timer_handler) {
+        AON_TIMER_PowerControl(priv->aon_timer_handler, CSK_POWER_OFF);
+        AON_TIMER_Uninitialize(priv->aon_timer_handler);
+    }
+
+    if (priv->mutex) {
+        lisa_mutex_delete(priv->mutex);
+    }
+
+    memset(&arcs_aon_timer_priv, 0, sizeof(arcs_aon_timer_priv));
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== System PM 回调 =====
  *
- * AON Timer 位于 always-on 域，硬件 retention，跨 sleep 不掉电；因此：
- * - check_idle 恒返 1（始终允许睡眠），不读 is_running——AON 的常见用法就是
- *   作为唤醒源 / 长周期心跳，禁睡眠会破坏其设计语义。
- * - prepare_suspend / resume_restore 最小占位（空实现），无需触碰 HAL。
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：业务可显式调
+ * lisa_device_destroy(aon_timer) 释放资源、唤醒后 lisa_device_reinit(aon_timer) 重建。
+ * 因此 prepare_suspend / resume_restore 不再需要（原为空占位，已被 destroy/reinit 覆盖）。
  *
- * Red-line check（spec §5）：所有项天然满足，因为本驱动 PM 路径无副作用。
+ * 仅保留 check_idle：AON Timer 位于 always-on 域、硬件 retention，且常作为唤醒源 /
+ * 长周期心跳，故恒返 1（始终允许自动轻睡眠、绝不因其阻塞整机，也不在 PM 路径销毁）。
  */
 static int32_t arcs_aon_timer_pm_check_idle(void *ctx)
 {
@@ -424,22 +455,10 @@ static int32_t arcs_aon_timer_pm_check_idle(void *ctx)
     return 1;
 }
 
-static int32_t arcs_aon_timer_pm_prepare_suspend(void *ctx)
-{
-    (void)ctx;
-    return 0;
-}
-
-static int32_t arcs_aon_timer_pm_resume_restore(void *ctx)
-{
-    (void)ctx;
-    return 0;
-}
-
 static const lisa_pm_system_ops_t arcs_aon_timer_pm_ops = {
     .check_idle      = arcs_aon_timer_pm_check_idle,
-    .prepare_suspend = arcs_aon_timer_pm_prepare_suspend,
-    .resume_restore  = arcs_aon_timer_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif /* CONFIG_LISA_PM */
 
@@ -449,12 +468,13 @@ static const lisa_pm_system_ops_t arcs_aon_timer_pm_ops = {
 #define ARCS_AON_TIMER_PM_OPS_PTR NULL
 #endif
 
-LISA_DEVICE_REGISTER_PM(aon_timer,                   /* 设备名称 */
-                        &arcs_aon_timer_api,         /* API指针 */
-                        &arcs_aon_timer_priv,        /* 私有数据指针 */
-                        NULL,                        /* 用户数据 */
-                        arcs_aon_timer_init,         /* 初始化函数 */
-                        LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                        LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
-                        ARCS_AON_TIMER_PM_OPS_PTR,   /* system PM ops */
-                        NULL);                       /* wakeup ops */
+LISA_DEVICE_REGISTER_PM_DEINIT(aon_timer,                   /* 设备名称 */
+                               &arcs_aon_timer_api,         /* API指针 */
+                               &arcs_aon_timer_priv,        /* 私有数据指针 */
+                               NULL,                        /* 用户数据 */
+                               arcs_aon_timer_init,         /* 初始化函数 */
+                               arcs_aon_timer_deinit,       /* 反初始化函数 */
+                               LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
+                               LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
+                               ARCS_AON_TIMER_PM_OPS_PTR,   /* system PM ops */
+                               NULL);                       /* wakeup ops */

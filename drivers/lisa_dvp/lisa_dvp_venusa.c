@@ -1171,12 +1171,45 @@ static int venusa_dvp_init(void)
     return LISA_DEVICE_OK;
 }
 
-#if CONFIG_LISA_PM
 /**
- * @brief System PM 检查 DVP 是否空闲。
+ * @brief 停止并释放 DVP 设备的全部软硬件资源，恢复芯片上电初始状态。
  *
- * @param ctx DVP 私有上下文。
- * @return 1 表示空闲可睡眠，0 表示忙碌需阻止睡眠。
+ * 由 lisa_device_destroy() 调用。释放顺序与 venusa_dvp_init 申请顺序相反：
+ *   1) 取 lock，复用 venusa_dvp_release_locked 完成 HAL 拆卸（必要时先 DVP_Stop +
+ *      DMA2D_Stop、关闭 clockout，再 DVP_Uninitialize）并清业务字段；
+ *   2) 释放并删除 mutex；
+ *   3) memset 整个 priv，回到 venusa_dvp_init 之前的零初值。
+ *
+ * 约定：调用方需保证此时采集已停止、无并发业务在使用本设备。
+ */
+static int venusa_dvp_deinit(void)
+{
+    lisa_dvp_priv_t *priv = &dvp_priv;
+
+    if (priv->lock) {
+        lisa_mutex_lock(priv->lock, -1);
+        venusa_dvp_release_locked();
+        lisa_mutex_unlock(priv->lock);
+        lisa_mutex_delete(priv->lock);
+    } else {
+        venusa_dvp_release_locked();
+    }
+
+    memset(&dvp_priv, 0, sizeof(dvp_priv));
+    return LISA_DEVICE_OK;
+}
+
+#if CONFIG_LISA_PM
+/* ===== System PM 回调 =====
+ *
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(dvp0) 释放全部软硬件资源（含 DVP/DMA2D HAL 拆卸与 mutex），
+ * 唤醒后在 PM after_wake 回调中调 lisa_device_reinit(dvp0) 重建到 venusa_dvp_init 后
+ * 的状态，并由业务重新 lisa_dvp_setup。因此 prepare_suspend / resume_restore 不再
+ * 需要（已被 destroy/reinit 覆盖，且二者运行于 PM 临界区无法做重活）。
+ *
+ * 仅保留 check_idle：采集运行中（DVP + DMA2D 持续搬运帧数据）阻止系统自动进入轻
+ * 睡眠。只读 priv 运行标记，不取 mutex / 不访问 HAL。
  */
 static int32_t venusa_dvp_pm_check_idle(void *ctx)
 {
@@ -1188,65 +1221,12 @@ static int32_t venusa_dvp_pm_check_idle(void *ctx)
 }
 
 /**
- * @brief System PM 进入睡眠前释放 DVP/DMA 硬件状态。
- *
- * @param ctx DVP 私有上下文。
- * @return 0 成功，负数表示失败。
- */
-static int32_t venusa_dvp_pm_prepare_suspend(void *ctx)
-{
-    lisa_dvp_priv_t *priv = (lisa_dvp_priv_t *)ctx;
-    if (!priv) {
-        return -1;
-    }
-
-    if (!priv->initialized) {
-        priv->stop_flag = true;
-        return 0;
-    }
-
-    if (!priv->stop_flag) {
-        DVP_Stop(priv->hal_handler);
-        venusa_dvp_dma_stop(true);
-    }
-
-    if (priv->clockout_enabled) {
-        DVP_DisableClockout();
-    }
-
-    DVP_Uninitialize(priv->hal_handler);
-#if CONFIG_LISA_DVP_VENUSA_USE_CMNDMA
-    if (priv->cmndma_reserved) {
-        dma_channel_unreserve(priv->dma_ch);
-    }
-#endif
-    return venusa_dvp_init_hw(priv);
-}
-
-/**
- * @brief System PM 唤醒后恢复 DVP 私有状态。
- *
- * @param ctx DVP 私有上下文。
- * @return 0 成功，负数表示失败。
- *
- * @note 唤醒后业务侧需要重新调用 lisa_dvp_setup() 完成 HAL 配置。
- */
-static int32_t venusa_dvp_pm_resume_restore(void *ctx)
-{
-    lisa_dvp_priv_t *priv = (lisa_dvp_priv_t *)ctx;
-    if (!priv) {
-        return -1;
-    }
-    return venusa_dvp_init_hw(priv);
-}
-
-/**
  * @brief Venusa DVP System PM 操作集合。
  */
 static const lisa_pm_system_ops_t venusa_dvp_pm_ops = {
     .check_idle = venusa_dvp_pm_check_idle,
-    .prepare_suspend = venusa_dvp_pm_prepare_suspend,
-    .resume_restore = venusa_dvp_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore = NULL,
 };
 #endif
 
@@ -1257,13 +1237,14 @@ static const lisa_pm_system_ops_t venusa_dvp_pm_ops = {
 #endif
 
 // clang-format off
-LISA_DEVICE_REGISTER_PM(dvp0,
-                        &venusa_dvp_api,
-                        &dvp_priv,
-                        NULL,
-                        venusa_dvp_init,
-                        LISA_DEVICE_LEVEL_NORMAL,
-                        LISA_DEVICE_PRIORITY_NORMAL,
-                        VENUSA_DVP0_PM_OPS_PTR,
-                        NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(dvp0,
+                               &venusa_dvp_api,
+                               &dvp_priv,
+                               NULL,
+                               venusa_dvp_init,
+                               venusa_dvp_deinit,
+                               LISA_DEVICE_LEVEL_NORMAL,
+                               LISA_DEVICE_PRIORITY_NORMAL,
+                               VENUSA_DVP0_PM_OPS_PTR,
+                               NULL);
 // clang-format on

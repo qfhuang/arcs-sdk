@@ -307,7 +307,40 @@ static int venusa_sdmmc0_init(void)
     return LISA_DEVICE_OK;
 }
 
+/**
+ * @brief 停止并释放 SDMMC0 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。释放顺序与 venusa_sdmmc0_init 申请相反：
+ *   1) sdmmc_platform_reset() 复位平台电源/时钟（唤醒后 reinit 会重做 platform_init）；
+ *   2) 释放 OS 资源 mutex；
+ *   3) memset 整个 priv，回到 _init 之前的零初值（initialized / xfer_in_flight
+ *      随之清零，强制唤醒后业务侧重新 probe 探卡）。
+ *
+ * 约定：调用方需保证此时无扇区读写在途、无并发业务在使用本设备。
+ */
+static int venusa_sdmmc0_deinit(void)
+{
+    venusa_sdmmc_priv_t *priv = &sdmmc0_priv;
+
+    sdmmc_platform_reset();
+
+    if (priv->mutex) {
+        lisa_mutex_delete(priv->mutex);
+    }
+
+    memset(&sdmmc0_priv, 0, sizeof(sdmmc0_priv));
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_PM
+/* ===== System PM 回调 =====
+ *
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(sdmmc0) 释放全部软硬件资源（platform_reset + mutex），唤醒后
+ * 经 lisa_device_reinit(sdmmc0) 重建（重做 platform_init），probe 由业务侧唤醒后按需
+ * 重新触发。因此 prepare_suspend / resume_restore 不再需要，仅保留 check_idle：只读
+ * priv->xfer_in_flight，不取 mutex、不访问 HAL。
+ */
 static int32_t venusa_sdmmc_pm_check_idle(void *ctx)
 {
     venusa_sdmmc_priv_t *priv = (venusa_sdmmc_priv_t *)ctx;
@@ -317,43 +350,23 @@ static int32_t venusa_sdmmc_pm_check_idle(void *ctx)
     return priv->xfer_in_flight ? 0 : 1;
 }
 
-static int32_t venusa_sdmmc_pm_prepare_suspend(void *ctx)
-{
-    venusa_sdmmc_priv_t *priv = (venusa_sdmmc_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-
-    sdmmc_platform_reset();
-    priv->initialized = false;
-    return 0;
-}
-
-static int32_t venusa_sdmmc_pm_resume_restore(void *ctx)
-{
-    if (ctx == NULL) {
-        return -1;
-    }
-
-    return (sdmmc_platform_init() == 0) ? 0 : -1;
-}
-
 static const lisa_pm_system_ops_t venusa_sdmmc_pm_ops = {
     .check_idle      = venusa_sdmmc_pm_check_idle,
-    .prepare_suspend = venusa_sdmmc_pm_prepare_suspend,
-    .resume_restore  = venusa_sdmmc_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #define VENUSA_SDMMC0_PM_OPS_PTR (&venusa_sdmmc_pm_ops)
 #else
 #define VENUSA_SDMMC0_PM_OPS_PTR NULL
 #endif
 
-LISA_DEVICE_REGISTER_PM(sdmmc0,
-                        &venusa_sdmmc_api,
-                        &sdmmc0_priv,
-                        NULL,
-                        venusa_sdmmc0_init,
-                        LISA_DEVICE_LEVEL_NORMAL,
-                        CONFIG_LISA_SDMMC_INIT_PRIORITY,
-                        VENUSA_SDMMC0_PM_OPS_PTR,
-                        NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(sdmmc0,
+                               &venusa_sdmmc_api,
+                               &sdmmc0_priv,
+                               NULL,
+                               venusa_sdmmc0_init,
+                               venusa_sdmmc0_deinit,
+                               LISA_DEVICE_LEVEL_NORMAL,
+                               CONFIG_LISA_SDMMC_INIT_PRIORITY,
+                               VENUSA_SDMMC0_PM_OPS_PTR,
+                               NULL);

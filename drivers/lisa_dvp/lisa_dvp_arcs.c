@@ -385,10 +385,9 @@ static const lisa_dvp_api_t arcs_dvp_api = {
 };
 
 /**
- * @brief 创建 DVP 设备 OS 资源（仅启动期调用一次）
+ * @brief 创建 DVP 设备 OS 资源（启动期 arcs_dvp_init / 唤醒后 reinit 调用）
  *
- * 仅创建跨 suspend/resume 必须保留的 mutex。resume_restore 不会调用本函数，
- * 避免对已存在 OS 句柄的二次创建/泄漏。
+ * 仅创建 mutex；由 arcs_dvp_deinit 在 destroy 时配对删除。
  */
 static int arcs_dvp_init_resources(lisa_dvp_priv_t *priv)
 {
@@ -403,9 +402,9 @@ static int arcs_dvp_init_resources(lisa_dvp_priv_t *priv)
 /**
  * @brief 幂等的 DVP HAL 硬件初始化
  *
- * 启动期 _init 与唤醒后 resume_restore 共用。DVP HAL 的 Initialize / GPDMA
- * 配置依赖业务侧 lisa_dvp_config_t（frame size / format 等），由 arcs_dvp_setup
- * 完成；这里仅保证 priv 处于 “未配置 / stop” 形态。不分配 mutex / 堆内存。
+ * 由 arcs_dvp_init 调用，将 priv 拉到 “未配置 / stop” 形态。DVP HAL 的
+ * Initialize / GPDMA 配置依赖业务侧 lisa_dvp_config_t（frame size / format 等），
+ * 由 arcs_dvp_setup 完成；本函数不分配 mutex / 堆内存。
  */
 static int arcs_dvp_init_hw(lisa_dvp_priv_t *priv)
 {
@@ -436,30 +435,50 @@ static int arcs_dvp_init(void)
     return LISA_DEVICE_OK;
 }
 
+/**
+ * @brief 停止并释放 DVP 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。释放顺序与 arcs_dvp_init 申请顺序相反：
+ *   1) 取 lock，复用 arcs_dvp_release_locked 完成 HAL 拆卸（必要时先 DVP_Stop +
+ *      GPDMA_Stop，再 GPDMA_Uninitialize + DVP_Uninitialize）并清业务字段；
+ *   2) 释放并删除 mutex；
+ *   3) memset 整个 priv，回到 arcs_dvp_init 之前的零初值。
+ *
+ * 注：GPDMA 在 rgb / qspilcd 等驱动间共享，本批未做 refcount，依赖 HAL
+ *     GPDMA_Initialize / GPDMA_Uninitialize 自身的幂等性；refcount 留作 follow-up。
+ *
+ * 约定：调用方需保证此时采集已停止、无并发业务在使用本设备。
+ */
+static int arcs_dvp_deinit(void)
+{
+    lisa_dvp_priv_t *priv = &dvp_priv;
+
+    if (priv->lock) {
+        lisa_mutex_lock(priv->lock, -1);
+        arcs_dvp_release_locked();
+        lisa_mutex_unlock(priv->lock);
+        lisa_mutex_delete(priv->lock);
+    } else {
+        arcs_dvp_release_locked();
+    }
+
+    memset(&dvp_priv, 0, sizeof(dvp_priv));
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== System PM 回调 =====
  *
- * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.10）：
- * - check_idle 只读 priv->initialized / priv->stop_flag；
- *   busy = initialized && !stop_flag（stop_flag 为 inverted-logic running 标记）。
- *   不取 mutex、不访问 HAL，避免 PM 临界区阻塞。
- * - prepare_suspend 复用 arcs_dvp_release_locked 等价路径：
- *   若仍在运行先 DVP_Stop + GPDMA_Stop，再 GPDMA_Uninitialize + DVP_Uninitialize；
- *   清 hal_handler / callback / user_data / gpdma_ch 与 initialized=false /
- *   stop_flag=true。lock（mutex）跨睡眠保留。
- *   注：GPDMA 在 rgb / qspilcd 等驱动间共享，本批未做 refcount，依赖 HAL
- *   GPDMA_Initialize / GPDMA_Uninitialize 自身的幂等性；refcount 留作 follow-up。
- * - resume_restore 复用 arcs_dvp_init_hw，把 priv 拉回 “未配置 / stop” 形态；
- *   实际 HAL Initialize 需要业务配置，由唤醒后 lisa_dvp_setup 重新发起。
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(dvp0) 释放全部软硬件资源（含 DVP/GPDMA HAL 拆卸与 mutex），
+ * 唤醒后在 PM after_wake 回调中调 lisa_device_reinit(dvp0) 重建到 arcs_dvp_init 后的
+ * 状态，并由业务重新 lisa_dvp_setup。因此 prepare_suspend / resume_restore 不再需要
+ * （原先它们只做 HAL 拆卸 / 字段清零，已被 destroy/reinit 覆盖，且二者运行于 PM
+ * 临界区无法做重活）。
  *
- * Red-line check（spec §5）：
- *   1) _init_hw 不调 lisa_mutex_create / xQueueCreate / 任何堆分配           ✓
- *   2) prepare_suspend 不释放 priv->lock                                    ✓
- *   3) prepare_suspend 不调任何 free（应用 DMA 缓冲由 busy 阻塞睡眠保护）    ✓
- *   4) prepare_suspend 仅清业务字段；不动 priv->lock                        ✓
- *   5) resume_restore 不重建 OS 资源                                        ✓
- *   6) check_idle 只读 priv，无 lock / HAL / log                            ✓
- *   7) _init_hw 幂等：suspend 已先 DVP_Uninitialize；_init_hw 内不调 HAL    ✓
+ * 仅保留 check_idle：在 AUTO_LIGHT_SLEEP 策略下，采集运行中（DVP + GPDMA 持续搬运
+ * 帧数据）阻止系统自动进入轻睡眠。只读 priv 运行标记，不取 mutex / 不访问 HAL。
+ * busy = initialized && !stop_flag（stop_flag 为 inverted-logic running 标记）。
  */
 static int32_t arcs_dvp_pm_check_idle(void *ctx)
 {
@@ -471,52 +490,10 @@ static int32_t arcs_dvp_pm_check_idle(void *ctx)
     return (priv->initialized && !priv->stop_flag) ? 0 : 1;
 }
 
-static int32_t arcs_dvp_pm_prepare_suspend(void *ctx)
-{
-    lisa_dvp_priv_t *priv = (lisa_dvp_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-
-    if (!priv->initialized) {
-        /* 已处于未配置形态，无需 HAL 拆卸 */
-        priv->stop_flag = true;
-        return 0;
-    }
-
-    /* 若仍在采集，先停 DVP + GPDMA */
-    if (!priv->stop_flag) {
-        DVP_Stop(priv->hal_handler);
-        GPDMA_Stop(priv->gpdma_ch);
-    }
-
-    /* GPDMA 共享：依赖 HAL 幂等，refcount 留作 follow-up */
-    GPDMA_Uninitialize();
-    DVP_Uninitialize(priv->hal_handler);
-
-    priv->hal_handler = NULL;
-    priv->callback    = NULL;
-    priv->user_data   = NULL;
-    priv->gpdma_ch    = 0;
-    priv->initialized = false;
-    priv->stop_flag   = true;
-
-    return 0;
-}
-
-static int32_t arcs_dvp_pm_resume_restore(void *ctx)
-{
-    lisa_dvp_priv_t *priv = (lisa_dvp_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return arcs_dvp_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t arcs_dvp_pm_ops = {
     .check_idle      = arcs_dvp_pm_check_idle,
-    .prepare_suspend = arcs_dvp_pm_prepare_suspend,
-    .resume_restore  = arcs_dvp_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif /* CONFIG_LISA_PM */
 
@@ -527,6 +504,6 @@ static const lisa_pm_system_ops_t arcs_dvp_pm_ops = {
 #define ARCS_DVP0_PM_OPS_PTR NULL
 #endif
 
-LISA_DEVICE_REGISTER_PM(dvp0, &arcs_dvp_api, &dvp_priv, NULL, arcs_dvp_init,
-                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                        ARCS_DVP0_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(dvp0, &arcs_dvp_api, &dvp_priv, NULL, arcs_dvp_init,
+                               arcs_dvp_deinit, LISA_DEVICE_LEVEL_NORMAL,
+                               LISA_DEVICE_PRIORITY_NORMAL, ARCS_DVP0_PM_OPS_PTR, NULL);

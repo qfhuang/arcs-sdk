@@ -610,11 +610,10 @@ static int lisa_rgb_init_resources(lisa_rgb_priv_t *priv)
 /**
  * @brief 幂等的 RGB HAL 硬件初始化
  *
- * 启动期 _init 与唤醒后 resume_restore 共用。pinmux 与 hal handle / GPDMA
- * 通道号在此设置；RGB_Initialize / GPDMA_Config 依赖业务侧 setup() 提供的
- * 时序与帧格式，不在此处调用，由唤醒后业务侧 setup() 重新发起。本函数
- * 不分配 mutex / 堆内存，并将运行态字段（is_running / swap_pending /
- * display_idx / write_idx / bounce_pos）复位为初始状态。
+ * 由 _init 调用。pinmux 与 hal handle / GPDMA 通道号在此设置；RGB_Initialize /
+ * GPDMA_Config 依赖业务侧 setup() 提供的时序与帧格式，不在此处调用，由唤醒后
+ * 业务侧 setup() 重新发起。本函数不分配 mutex / 堆内存，并将运行态字段
+ * （is_running / swap_pending / display_idx / write_idx / bounce_pos）复位为初始状态。
  */
 static int lisa_rgb_init_hw(lisa_rgb_priv_t *priv)
 {
@@ -644,34 +643,71 @@ int lisa_rgb0_init(void)
     return lisa_rgb_init_hw(&rgb_priv);
 }
 
+/**
+ * @brief 停止并释放 RGB0 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。释放顺序与 setup + _init 申请相反：
+ *   1) 若仍在运行先 RGB_Stop + GPDMA_Stop；再 GPDMA_Uninitialize +
+ *      RGB_DisableClockout + RGB_Uninitialize（GPDMA 在 dvp / qspilcd 等驱动间
+ *      共享，未做 refcount，依赖 HAL 幂等性，refcount 留作 follow-up）；
+ *   2) 释放业务侧 setup() 分配的堆缓冲 fb_buf[]（lisa_mem_free）/
+ *      bounce_buffer[]（inram_free）——这是与旧 prepare_suspend 的关键区别：
+ *      destroy 语义要求彻底回收，而非跨睡眠保留；
+ *   3) 释放 OS 资源 write_sem / done_sem / lock；
+ *   4) memset 整个 priv，回到 _init 之前的零初值。
+ *
+ * 约定：调用方需保证此时无并发业务在使用本设备。
+ */
+static int lisa_rgb0_deinit(void)
+{
+    lisa_rgb_priv_t *priv = &rgb_priv;
+
+    if (priv->is_running && priv->hal_rgb) {
+        RGB_Stop(priv->hal_rgb);
+        GPDMA_Stop(priv->gpdma_ch);
+    }
+
+    GPDMA_Uninitialize();
+    if (priv->hal_rgb) {
+        RGB_DisableClockout();
+        RGB_Uninitialize(priv->hal_rgb);
+    }
+
+    for (int i = 0; i < 2; i++) {
+        if (priv->fb_buf[i]) {
+            lisa_mem_free(priv->fb_buf[i]);
+        }
+        if (priv->bounce_buffer[i]) {
+            inram_free(priv->bounce_buffer[i]);
+        }
+    }
+
+    if (priv->write_sem) {
+        lisa_semaphore_delete(priv->write_sem);
+    }
+    if (priv->done_sem) {
+        lisa_semaphore_delete(priv->done_sem);
+    }
+    if (priv->lock) {
+        lisa_mutex_delete(priv->lock);
+    }
+
+    memset(&rgb_priv, 0, sizeof(rgb_priv));
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== System PM 回调 =====
  *
- * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.12）：
- * - check_idle 只读 priv->is_running；不取 mutex、不访问 HAL，避免 PM
- *   临界区阻塞。is_running 在 arcs_rgb_start 成功后置 1、arcs_rgb_stop
- *   清 0，覆盖整个 DMA 运行区间。
- * - prepare_suspend：若仍在运行先 RGB_Stop + GPDMA_Stop，再 GPDMA_Uninitialize
- *   + RGB_Uninitialize / RGB_DisableClockout；清 is_running / swap_pending /
- *   display_idx / write_idx / bounce_pos 业务字段。
- *   fb_buf[] / bounce_buffer[] 等堆缓冲跨睡眠保留，由业务侧 setup()
- *   生命周期管理，PM 路径不做 free，避免再分配抖动与失败风险。
- *   lock / done_sem / write_sem 跨睡眠保留，不释放、不重建。
- *   GPDMA 在 dvp / qspilcd 等驱动间共享，未做 refcount，依赖 HAL 幂等性，
- *   refcount 留作 follow-up。
- * - resume_restore 复用 arcs_rgb_init_hw，把 priv 拉回未配置形态；
- *   实际 RGB_Initialize / GPDMA_Config 需要业务时序配置，由唤醒后
- *   lisa_rgb_setup 重新发起。
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(rgb0) 释放全部软硬件资源（HAL 下电 + fb_buf / bounce_buffer
+ * 堆缓冲 + lock / sem），唤醒后在 PM after_wake 回调中调 lisa_device_reinit(rgb0)
+ * 重建到 _init 后的状态，并由业务重新 setup()。因此 prepare_suspend / resume_restore
+ * 不再需要（原先它们只做 HAL 拆卸 / 业务字段清零并刻意保留堆缓冲，已被 destroy/reinit
+ * 覆盖，且二者运行于 PM 临界区无法做重活）。
  *
- * Red-line check（spec §5）：
- *   1) _init_hw 不调 lisa_mutex_create / lisa_semaphore_create / 堆分配     ✓
- *   2) prepare_suspend 不释放 priv->lock / done_sem / write_sem            ✓
- *   3) prepare_suspend 不调 lisa_mem_free / inram_free（buffer 跨睡眠保留）  ✓
- *   4) prepare_suspend 仅清业务字段；不 memset 整个 priv，不动 lock / sem /
- *      fb_buf / bounce_buffer / fb_size / bb_size                          ✓
- *   5) resume_restore 不重建 OS 资源                                       ✓
- *   6) check_idle 只读 priv，无 lock / HAL / log                           ✓
- *   7) _init_hw 幂等：suspend 已先 RGB_Uninitialize；_init_hw 内不调 HAL    ✓
+ * 仅保留 check_idle：只读 priv->is_running（arcs_rgb_start 成功后置 1、arcs_rgb_stop
+ * 清 0，覆盖整个 DMA 运行区间），不取 mutex / 不访问 HAL。
  */
 static int32_t lisa_rgb_pm_check_idle(void *ctx)
 {
@@ -682,51 +718,10 @@ static int32_t lisa_rgb_pm_check_idle(void *ctx)
     return priv->is_running ? 0 : 1;
 }
 
-static int32_t lisa_rgb_pm_prepare_suspend(void *ctx)
-{
-    lisa_rgb_priv_t *priv = (lisa_rgb_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-
-    /* 若仍在运行先停 RGB + GPDMA。check_idle 阻塞 is_running 的睡眠，
-     * 但 PM 框架仍可能在 force-suspend 路径下进入此处，这里做兜底。 */
-    if (priv->is_running && priv->hal_rgb) {
-        RGB_Stop(priv->hal_rgb);
-        GPDMA_Stop(priv->gpdma_ch);
-    }
-
-    /* GPDMA 共享：依赖 HAL 幂等，refcount 留作 follow-up */
-    GPDMA_Uninitialize();
-    if (priv->hal_rgb) {
-        RGB_DisableClockout();
-        RGB_Uninitialize(priv->hal_rgb);
-    }
-
-    /* 仅复位业务字段；NEVER memset 整个 priv（会清掉 lock / sem / 堆缓冲指针），
-     * NEVER free fb_buf / bounce_buffer（跨睡眠保留）。 */
-    priv->is_running   = false;
-    priv->swap_pending = 0;
-    priv->display_idx  = 0;
-    priv->write_idx    = 0;
-    priv->bounce_pos   = 0;
-
-    return 0;
-}
-
-static int32_t lisa_rgb_pm_resume_restore(void *ctx)
-{
-    lisa_rgb_priv_t *priv = (lisa_rgb_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return lisa_rgb_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t arcs_rgb_pm_ops = {
     .check_idle      = lisa_rgb_pm_check_idle,
-    .prepare_suspend = lisa_rgb_pm_prepare_suspend,
-    .resume_restore  = lisa_rgb_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif /* CONFIG_LISA_PM */
 
@@ -736,6 +731,7 @@ static const lisa_pm_system_ops_t arcs_rgb_pm_ops = {
 #define ARCS_RGB0_PM_OPS_PTR NULL
 #endif
 
-LISA_DEVICE_REGISTER_PM(rgb0, &arcs_rgb_api, &rgb_priv, NULL, lisa_rgb0_init,
-                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                        ARCS_RGB0_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(rgb0, &arcs_rgb_api, &rgb_priv, NULL, lisa_rgb0_init,
+                               lisa_rgb0_deinit,
+                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                               ARCS_RGB0_PM_OPS_PTR, NULL);

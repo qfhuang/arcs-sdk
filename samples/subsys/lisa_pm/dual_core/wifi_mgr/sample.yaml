@@ -1,3 +1,0 @@
-tests:
-  samples.subsys.lisa_pm.dual_core.wifi_mgr:
-    build_only: true

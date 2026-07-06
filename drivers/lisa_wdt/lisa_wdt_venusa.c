@@ -576,9 +576,10 @@ static int venusa_wdt_init_resources(lisa_wdt_priv_t *priv)
 /**
  * @brief 幂等的 WDT0 HAL 硬件初始化
  *
- * 启动期 _init 与唤醒后 resume_restore 共用；只动 HAL，不分配
- * mutex / 堆内存。suspend 路径已先调 WDT_Disable + WDT_PowerControl(OFF) +
- * WDT_Uninitialize，重新 Initialize + PowerControl(FULL) 即可把 HAL 拉回出口形态。
+ * 由 _init 调用；只动 HAL，不分配 mutex / 堆内存。唤醒后经 reinit 重新走 _init
+ * 路径时，destroy 阶段已先 WDT_Disable + WDT_PowerControl(OFF) + WDT_Uninitialize；
+ * 启动期首次调用时 HAL 状态本就为零，重新 Initialize + PowerControl(FULL) 即可把
+ * HAL 拉回出口形态。
  */
 static int venusa_wdt0_init_hw(lisa_wdt_priv_t *priv)
 {
@@ -630,28 +631,48 @@ static int venusa_wdt0_init(void)
     return LISA_DEVICE_OK;
 }
 
+/* ===== 设备反初始化函数 ===== */
+
+/**
+ * @brief 停止并释放 WDT0 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。释放顺序与 venusa_wdt0_init 申请相反：
+ *   1) HAL 下电：WDT_Disable 停计数 → WDT_PowerControl(OFF) → WDT_Uninitialize；
+ *   2) 释放 OS 资源 mutex；
+ *   3) memset 整个 priv，回到 _init 之前的零初值（含 state / config /
+ *      configured_timeout_ms 归零，强制唤醒后业务侧重新 setup() + start()）。
+ *
+ * 约定：调用方需保证此时无并发业务在使用本设备。
+ */
+static int venusa_wdt0_deinit(void)
+{
+    lisa_wdt_priv_t *priv = &wdt0_priv;
+
+    if (priv->hal_handler) {
+        WDT_Disable(priv->hal_handler);
+        WDT_PowerControl(priv->hal_handler, CSK_POWER_OFF);
+        WDT_Uninitialize(priv->hal_handler);
+    }
+
+    if (priv->mutex) {
+        lisa_mutex_delete(priv->mutex);
+    }
+
+    memset(&wdt0_priv, 0, sizeof(lisa_wdt_priv_t));
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== System PM 回调 =====
  *
- * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
- * - check_idle 只读 priv->state；WDT 正在运行（RUNNING）时阻塞睡眠，避免
- *   睡眠期间硬件继续倒计时触发误 reset。不取 mutex / 不读 HAL。
- * - prepare_suspend 防御式先 WDT_Disable 再 WDT_PowerControl(OFF)，即使
- *   check_idle 已拦截 RUNNING，也在 PM 临界区前再补一刀防住 setup→start
- *   与 suspend 之间的极窄竞态。随后清 config / state / configured_timeout_ms
- *   等业务字段，priv->mutex 跨睡眠保留。
- * - resume_restore 复用 venusa_wdt0_init_hw，重新 Initialize + PowerControl(FULL)，
- *   把 HAL 拉回 _init 出口形态。
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(wdt0) 释放全部软硬件资源（HAL 下电 + mutex），唤醒后在
+ * PM after_wake 回调中调 lisa_device_reinit(wdt0) 重建到 _init 后的状态，并由业务
+ * 重新 setup() + start()。因此 prepare_suspend / resume_restore 不再需要（原先它们只做
+ * HAL 拆卸 / 字段清零，已被 destroy/reinit 覆盖，且二者运行于 PM 临界区无法做重活）。
  *
- * Red-line check（spec §5）：
- *   1) _init_hw 不调 lisa_mutex_create / sem_create / 堆分配          ✓
- *   2) prepare_suspend 不释放 mutex                                    ✓
- *   3) prepare_suspend 不调 lisa_mem_free（本驱动无堆 buffer）          ✓
- *   4) prepare_suspend memset 只清 priv->config 业务字段，mutex 保留    ✓
- *   5) resume_restore 不重建 OS 资源                                    ✓
- *   6) check_idle 只读 priv->state，无 lock / HAL / log                 ✓
- *   7) _init_hw 幂等：suspend 已先 PowerControl(OFF)，启动期首次调用
- *      HAL 状态本就为零；resume 前已调用 WDT_Uninitialize              ✓
+ * 仅保留 check_idle：WDT 处于 RUNNING 时阻塞 AUTO_LIGHT_SLEEP，避免睡眠期间硬件继续
+ * 倒计时触发误 reset。只读 priv->state，不取 mutex / 不读 HAL。
  */
 static int32_t venusa_wdt_pm_check_idle(void *ctx)
 {
@@ -663,39 +684,10 @@ static int32_t venusa_wdt_pm_check_idle(void *ctx)
     return (priv->state == LISA_WDT_STATE_RUNNING) ? 0 : 1;
 }
 
-static int32_t venusa_wdt_pm_prepare_suspend(void *ctx)
-{
-    lisa_wdt_priv_t *priv = (lisa_wdt_priv_t *)ctx;
-    if (priv == NULL || priv->hal_handler == NULL) {
-        return 0;
-    }
-
-    /* check_idle 已拦截 RUNNING；这里再 Disable 一次防御 setup→start 与
-     * suspend 之间的窄竞态，确保进入低功耗前波形/计数器已停 */
-    WDT_Disable(priv->hal_handler);
-    WDT_PowerControl(priv->hal_handler, CSK_POWER_OFF);
-    WDT_Uninitialize(priv->hal_handler);
-
-    priv->state = LISA_WDT_STATE_IDLE;
-    memset(&priv->config, 0, sizeof(priv->config));
-    priv->configured_timeout_ms = 0;
-
-    return 0;
-}
-
-static int32_t venusa_wdt_pm_resume_restore(void *ctx)
-{
-    lisa_wdt_priv_t *priv = (lisa_wdt_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return venusa_wdt0_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t venusa_wdt0_pm_ops = {
     .check_idle      = venusa_wdt_pm_check_idle,
-    .prepare_suspend = venusa_wdt_pm_prepare_suspend,
-    .resume_restore  = venusa_wdt_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif /* CONFIG_LISA_PM */
 
@@ -707,12 +699,13 @@ static const lisa_pm_system_ops_t venusa_wdt0_pm_ops = {
 #define VENUSA_WDT0_PM_OPS_PTR NULL
 #endif
 
-LISA_DEVICE_REGISTER_PM(wdt0,                        /* 设备名称 */
-                        &venusa_wdt_api,               /* API指针 */
-                        &wdt0_priv,                  /* 私有数据指针 */
-                        NULL,                        /* 用户数据 */
-                        venusa_wdt0_init,              /* 初始化函数 */
-                        LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                        LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
-                        VENUSA_WDT0_PM_OPS_PTR,        /* system PM ops */
-                        NULL);                       /* wakeup ops */
+LISA_DEVICE_REGISTER_PM_DEINIT(wdt0,                        /* 设备名称 */
+                               &venusa_wdt_api,             /* API指针 */
+                               &wdt0_priv,                  /* 私有数据指针 */
+                               NULL,                        /* 用户数据 */
+                               venusa_wdt0_init,            /* 初始化函数 */
+                               venusa_wdt0_deinit,          /* 反初始化函数 */
+                               LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
+                               LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
+                               VENUSA_WDT0_PM_OPS_PTR,      /* system PM ops */
+                               NULL);                       /* wakeup ops */

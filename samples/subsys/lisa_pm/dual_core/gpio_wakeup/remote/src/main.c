@@ -25,7 +25,6 @@
 #include "arcs_ap.h"
 #include "ic_lock.h"
 #include "ipc.h"
-#include "ipc_master.h"
 #include "ipc_shared.h"
 #include "lisa_pm.h"
 #include "memap.h"

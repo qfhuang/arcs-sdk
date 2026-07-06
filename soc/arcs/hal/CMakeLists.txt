@@ -79,12 +79,4 @@ elseif(${CONFIG_HARTID} EQUAL 1)
     listenai_compile_definitions(MBX_CP_WORK=1)
 endif()
 
-if(CONFIG_ARCS_HAL_PM)
-    if(CONFIG_ARCS_HAL_IPC AND NOT CONFIG_ARCS_HAL_IPC_SLAVE)
-        listenai_compile_definitions(PM_CORE_PRIMARY=0)
-    else()
-        listenai_compile_definitions(PM_CORE_PRIMARY=1)
-    endif()
-endif()
-
 listenai_compile_definitions_ifdef(CONFIG_MODULE_FREERTOS CFG_RTOS=1 IC_USE_RTOS=1)

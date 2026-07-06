@@ -90,7 +90,7 @@
 // 0x3 1/8  (200Ω)
 #define PSRAM_MR0_DRIVE_STR_OFFSET          (0x0)
 #define PSRAM_MR0_DRIVE_STR_MASK            (0x3)
-#define PSRAM_MR0_DRIVE_STR                 (0x0)
+#define PSRAM_MR0_DRIVE_STR                 (0x1)
 
 // bit 2-4 MR0[5:2]
 // Read Latency Codes
@@ -1435,6 +1435,13 @@ void PSRAM_EnterSleepMode(_psram_sleep_mode_t sleep_mode){
 #if CONFIG_PM
 struct psram_cfg_reg
 {
+#if PSRAM_DRV_STR_EN
+    volatile uint32_t REG_PSRAMIO_CFG0;
+    volatile uint32_t REG_PSRAMIO_CFG1;
+#endif
+    volatile uint32_t REG_PSRAMIO_CFG3;
+    volatile uint32_t REG_PSRAMIO_CFG4;
+
     volatile uint32_t REG_SEQSEL;
     volatile uint32_t REG_TIMCFG;
     volatile uint32_t REG_RDWRCTRL;
@@ -1463,6 +1470,13 @@ static _PM_STARTUP_BSS struct psram_cfg_reg psram_cfg_reg_info;
 
 static void psram_cfg_restore_reg_stage1(void)
 {
+#if PSRAM_DRV_STR_EN
+    IP_CMN_SYS->REG_PSRAMIO_CFG0.all = psram_cfg_reg_info.REG_PSRAMIO_CFG0;
+    IP_CMN_SYS->REG_PSRAMIO_CFG1.all = psram_cfg_reg_info.REG_PSRAMIO_CFG1;
+#endif
+    IP_CMN_SYS->REG_PSRAMIO_CFG3.all = psram_cfg_reg_info.REG_PSRAMIO_CFG3;
+    IP_CMN_SYS->REG_PSRAMIO_CFG4.all = psram_cfg_reg_info.REG_PSRAMIO_CFG4;
+
     IP_PSRAM_CTRL->REG_SEQSEL.all = psram_cfg_reg_info.REG_SEQSEL;
     IP_PSRAM_CTRL->REG_TIMCFG.all = psram_cfg_reg_info.REG_TIMCFG;
     IP_PSRAM_CTRL->REG_S2LUT0.all = psram_cfg_reg_info.REG_S2LUT0;
@@ -1496,6 +1510,13 @@ static void psram_cfg_restore_reg_stage2(void)
 void psram_cfg_save_and_sleep(void)
 {
     volatile uint32_t mr_r_value = IP_PSRAM_CTRL->REG_MR4.all;
+
+#if PSRAM_DRV_STR_EN
+    psram_cfg_reg_info.REG_PSRAMIO_CFG0 = IP_CMN_SYS->REG_PSRAMIO_CFG0.all;
+    psram_cfg_reg_info.REG_PSRAMIO_CFG1 = IP_CMN_SYS->REG_PSRAMIO_CFG1.all;
+#endif
+    psram_cfg_reg_info.REG_PSRAMIO_CFG3 = IP_CMN_SYS->REG_PSRAMIO_CFG3.all;
+    psram_cfg_reg_info.REG_PSRAMIO_CFG4 = IP_CMN_SYS->REG_PSRAMIO_CFG4.all;
 
     psram_cfg_reg_info.REG_SEQSEL = IP_PSRAM_CTRL->REG_SEQSEL.all;
     psram_cfg_reg_info.REG_TIMCFG = IP_PSRAM_CTRL->REG_TIMCFG.all;

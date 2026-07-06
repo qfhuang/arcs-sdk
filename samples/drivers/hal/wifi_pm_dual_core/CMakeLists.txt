@@ -48,6 +48,8 @@ listenai_compile_definitions(
     EXPECTED_CP_PSRAM_SIZE=${CP_PSRAM_SIZE}
 )
 
+listenai_compile_definitions(PM_CORE_PRIMARY=1)
+listenai_compile_definitions(CFG_VRTC=1)
 add_subdirectory(src)
 
 listenai_add_executable(${PROJECT_NAME})

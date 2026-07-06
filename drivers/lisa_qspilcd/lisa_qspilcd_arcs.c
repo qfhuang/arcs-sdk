@@ -321,9 +321,9 @@ static int arcs_qspilcd_init_resources(lisa_qspilcd_priv_t *priv)
 /**
  * @brief 幂等的 QSPI LCD HAL 硬件初始化
  *
- * 启动期 _init 与唤醒后 resume_restore 共用。不分配 mutex / 堆内存。
- * GPDMA 在 dvp / rgb 等驱动间共享，依赖 HAL `GPDMA_Initialize` /
- * `GPDMA_Uninitialize` 自身的幂等性；refcount 留作 follow-up。
+ * 由 _init 调用。不分配 mutex / 堆内存。GPDMA 在 dvp / rgb 等驱动间共享，
+ * 依赖 HAL `GPDMA_Initialize` / `GPDMA_Uninitialize` 自身的幂等性；refcount
+ * 留作 follow-up。唤醒后经 reinit 重新走本路径。
  */
 static int arcs_qspilcd_init_hw(lisa_qspilcd_priv_t *priv)
 {
@@ -398,27 +398,51 @@ static int arcs_qspilcd_init(void)
     return arcs_qspilcd_init_hw(&qspilcd_priv);
 }
 
+/**
+ * @brief 停止并释放 QSPI LCD0 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。释放顺序与 _init 申请相反：
+ *   1) HAL 下电：QSPI_LCD_PowerControl(OFF) + QSPI_LCD_Uninitialize，再
+ *      GPDMA_Uninitialize（GPDMA 在 dvp / rgb 等驱动间共享，未做 refcount，
+ *      依赖 HAL 幂等性，refcount 留作 follow-up）；
+ *   2) 释放 OS 资源 dma_sem / lock；
+ *   3) memset 整个 priv，回到 _init 之前的零初值（config / hal_handler /
+ *      xfer_in_flight 随之清零，强制唤醒后业务侧重新发起配置）。
+ *
+ * 约定：调用方需保证此时无传输在途、无并发业务在使用本设备。
+ */
+static int arcs_qspilcd_deinit(void)
+{
+    lisa_qspilcd_priv_t *priv = &qspilcd_priv;
+
+    if (priv->hal_handler) {
+        QSPI_LCD_PowerControl(priv->hal_handler, CSK_POWER_OFF);
+        QSPI_LCD_Uninitialize(priv->hal_handler);
+    }
+    GPDMA_Uninitialize();
+
+    if (priv->dma_sem) {
+        lisa_semaphore_delete(priv->dma_sem);
+    }
+    if (priv->lock) {
+        lisa_mutex_delete(priv->lock);
+    }
+
+    memset(&qspilcd_priv, 0, sizeof(qspilcd_priv));
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== System PM 回调 =====
  *
- * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.11）：
- * - check_idle 只读 priv->xfer_in_flight；不取 mutex、不访问 HAL，避免 PM
- *   临界区阻塞。dma_sem 状态无法从 PM 临界区安全读取，故单独引入 volatile
- *   bool xfer_in_flight 作 busy 标记。
- * - prepare_suspend 调 QSPI_LCD_PowerControl(OFF) + QSPI_LCD_Uninitialize，
- *   并清 config / hal_handler / xfer_in_flight；lock / dma_sem 跨睡眠保留。
- *   GPDMA 在 dvp / rgb 等驱动间共享，未做 refcount，依赖 HAL 幂等性。
- * - resume_restore 复用 arcs_qspilcd_init_hw，把 priv 拉回未配置形态；
- *   业务侧 transfer 调用前需重新发起所需配置。
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(qspilcd0) 释放全部软硬件资源（HAL 下电 + lock / dma_sem），
+ * 唤醒后在 PM after_wake 回调中调 lisa_device_reinit(qspilcd0) 重建到 _init 后的状态，
+ * 并由业务重新发起配置。因此 prepare_suspend / resume_restore 不再需要（原先它们只做
+ * HAL 拆卸 / 业务字段清零，已被 destroy/reinit 覆盖，且二者运行于 PM 临界区无法做重活）。
  *
- * Red-line check（spec §5）：
- *   1) _init_hw 不调 lisa_mutex_create / lisa_semaphore_create / 堆分配     ✓
- *   2) prepare_suspend 不释放 priv->lock / priv->dma_sem                   ✓
- *   3) prepare_suspend 不调任何 free（应用 DMA 缓冲由 busy 阻塞睡眠保护）   ✓
- *   4) prepare_suspend 仅清业务字段（config / hal_handler / xfer_in_flight）✓
- *   5) resume_restore 不重建 OS 资源                                       ✓
- *   6) check_idle 只读 priv，无 lock / HAL / log                           ✓
- *   7) _init_hw 幂等：suspend 已先 QSPI_LCD_Uninitialize；GPDMA HAL 幂等   ✓
+ * 仅保留 check_idle：只读 priv->xfer_in_flight（dma_sem 状态无法从 PM 临界区安全读取，
+ * 故单独引入 volatile bool xfer_in_flight 作 busy 标记），不取 mutex / 不访问 HAL。
  */
 static int32_t arcs_qspilcd_pm_check_idle(void *ctx)
 {
@@ -429,38 +453,10 @@ static int32_t arcs_qspilcd_pm_check_idle(void *ctx)
     return priv->xfer_in_flight ? 0 : 1;
 }
 
-static int32_t arcs_qspilcd_pm_prepare_suspend(void *ctx)
-{
-    lisa_qspilcd_priv_t *priv = (lisa_qspilcd_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-
-    if (priv->hal_handler) {
-        QSPI_LCD_PowerControl(priv->hal_handler, CSK_POWER_OFF);
-        QSPI_LCD_Uninitialize(priv->hal_handler);
-    }
-
-    priv->hal_handler    = NULL;
-    priv->xfer_in_flight = false;
-    memset(&priv->config, 0, sizeof(priv->config));
-
-    return 0;
-}
-
-static int32_t arcs_qspilcd_pm_resume_restore(void *ctx)
-{
-    lisa_qspilcd_priv_t *priv = (lisa_qspilcd_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return arcs_qspilcd_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t arcs_qspilcd_pm_ops = {
     .check_idle      = arcs_qspilcd_pm_check_idle,
-    .prepare_suspend = arcs_qspilcd_pm_prepare_suspend,
-    .resume_restore  = arcs_qspilcd_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif /* CONFIG_LISA_PM */
 
@@ -470,6 +466,7 @@ static const lisa_pm_system_ops_t arcs_qspilcd_pm_ops = {
 #define ARCS_QSPILCD0_PM_OPS_PTR NULL
 #endif
 
-LISA_DEVICE_REGISTER_PM(qspilcd0, &arcs_qspilcd_api, &qspilcd_priv, NULL, arcs_qspilcd_init,
-                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                        ARCS_QSPILCD0_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_PM_DEINIT(qspilcd0, &arcs_qspilcd_api, &qspilcd_priv, NULL, arcs_qspilcd_init,
+                               arcs_qspilcd_deinit,
+                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
+                               ARCS_QSPILCD0_PM_OPS_PTR, NULL);

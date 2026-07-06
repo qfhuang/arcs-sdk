@@ -2,6 +2,22 @@ if(CONFIG_LISA_PM)
 
 listenai_library_named(lisa_pm)
 
+if(CONFIG_LISA_PM_CORE_PRIMARY)
+    listenai_compile_definitions(
+        PM_CORE_PRIMARY=1
+        CFG_VRTC=1
+    )
+else()
+    if(NOT CONFIG_ARCS_HAL_IPC)
+        message(FATAL_ERROR "lisa_pm: non-primary PM core requires CONFIG_ARCS_HAL_IPC")
+    endif()
+
+    listenai_compile_definitions(
+        PM_CORE_PRIMARY=0
+        CFG_VRTC_PROXY=1
+    )
+endif()
+
 listenai_library_sources(
     src/lisa_pm_core.c
     src/lisa_pm_device.c

@@ -24,6 +24,10 @@
 #include <lisa_time.h>
 #include <lisa_typedef.h>
 
+#if CONFIG_LISA_PM
+#include "lisa_pm.h"
+#endif
+
 
 #if CONFIG_LISA_CAMERA_SENSOR_GC032A
 #include "gc032a.h"
@@ -1659,4 +1663,64 @@ static int lisa_camera_device_init(void)
     return LISA_DEVICE_OK;
 }
 
-LISA_DEVICE_REGISTER(camera, &camera_api, &camera_priv, NULL, lisa_camera_device_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+/**
+ * @brief 停止并释放 camera 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。camera 的运行期资源（sensor / bus / 帧缓冲 /
+ * 队列）都在应用层调用 setup_ops 时按需申请，因此这里直接复用
+ * lisa_camera_release_runtime() 完成停采集、停 sensor、释放帧缓冲与队列；随后
+ * 整体清零 camera_priv，回到 lisa_camera_device_init 之前的上电初值。
+ *
+ * 约定：调用方需保证此时采集已停止、无并发业务在使用本设备。
+ */
+static int lisa_camera_device_deinit(void)
+{
+    lisa_camera_release_runtime(&camera_priv);
+    memset(&camera_priv, 0, sizeof(camera_priv));
+    return LISA_DEVICE_OK;
+}
+
+#if CONFIG_LISA_PM
+/* ===== System PM 回调 =====
+ *
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(camera) 释放全部软硬件资源，唤醒后在 PM after_wake 回调中
+ * 调 lisa_device_reinit(camera) 并重新 setup。因此 prepare_suspend / resume_restore
+ * 不需要（二者运行于 HAL 临界区无法做重活，能力已被 destroy/reinit 覆盖）。
+ *
+ * 仅保留 check_idle：在 AUTO_LIGHT_SLEEP 策略下，采集运行中（DVP/SPI DMA 持续搬运
+ * 帧数据）阻止系统自动进入轻睡眠。只读 priv 运行标记，不取锁 / 不读 HAL。
+ */
+static int32_t lisa_camera_pm_check_idle(void *ctx)
+{
+    camera_priv_t *priv = (camera_priv_t *)ctx;
+    if (priv == NULL) {
+        return 1; /* 上下文异常时允许睡眠，不阻塞整机 */
+    }
+    if (priv->is_started) {
+        return 0;
+    }
+    return 1;
+}
+
+static const lisa_pm_system_ops_t lisa_camera_pm_ops = {
+    .check_idle      = lisa_camera_pm_check_idle,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
+};
+
+#define LISA_CAMERA_PM_OPS_PTR (&lisa_camera_pm_ops)
+#else
+#define LISA_CAMERA_PM_OPS_PTR NULL
+#endif /* CONFIG_LISA_PM */
+
+LISA_DEVICE_REGISTER_PM_DEINIT(camera,
+                               &camera_api,
+                               &camera_priv,
+                               NULL,
+                               lisa_camera_device_init,
+                               lisa_camera_device_deinit,
+                               LISA_DEVICE_LEVEL_NORMAL,
+                               LISA_DEVICE_PRIORITY_NORMAL,
+                               LISA_CAMERA_PM_OPS_PTR,
+                               NULL);

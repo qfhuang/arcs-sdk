@@ -68,7 +68,18 @@
                             IP_AON_CTRL->REG_BT_RC_CALI.bit.RCCAL_START = 0x1;\
                           } while(0)
 
-#if !defined(CFG_AMP_IPC) || defined(CFG_AMP_IPC_SLAVE)
+/* Builds that never touch lisa_pm (no CFG_VRTC/CFG_VRTC_PROXY defined at
+ * all) previously fell back to owning the hardware directly; preserve
+ * that default now that CFG_VRTC is an explicit role macro. */
+#ifndef CFG_VRTC
+#if defined(CFG_VRTC_PROXY) && CFG_VRTC_PROXY
+#define CFG_VRTC 0
+#else
+#define CFG_VRTC 1
+#endif
+#endif
+
+#if CFG_VRTC
 
 struct vrtc_timer
 {
@@ -166,7 +177,7 @@ uint32_t vrtc_get_freq(void)
 static volatile uint32_t start_time, raw_time, timer_begin;
 #endif
 
-#if !defined(CFG_AMP_IPC) || defined(CFG_AMP_IPC_SLAVE)
+#if CFG_VRTC
 int32_t vrtc_is_allow_sleep(uint16_t auto_mode)
 {
     if (!IRQ_enabled(IRQ_RCCAL_DONE_VECTOR))
@@ -317,7 +328,7 @@ PERM_TIMER:
     vrtc_dbg("delta: %d %d\n\n", time_l, (time_now - raw_time));
 #endif
 }
-#if defined(CFG_AMP_IPC_SLAVE)
+#if defined(CFG_AMP_IPC)
 static void vrtc_isr_ipc_cb(void)
 {
     ipc_send_signal(IPC_SIG_VRTC_ALERT);
@@ -432,7 +443,7 @@ int32_t vrtc_set_timer(int32_t timer_idx, uint32_t duration_us, void (*handler) 
 
     return 0;
 }
-#if defined(CFG_AMP_IPC_SLAVE)
+#if defined(CFG_AMP_IPC)
 int32_t vrtc_set_timer_from_ipc(void)
 {
     vrtc_set_timer(VRTC_TIMER_IDX_IPC, vrtc_reg->timeout_req, vrtc_isr_ipc_cb);
@@ -455,7 +466,7 @@ int32_t vrtc_init(void)
     if (s_vrtc_initialized)
         return 0;
 
-#if !defined(CFG_AMP_IPC) || defined(CFG_AMP_IPC_SLAVE)
+#if CFG_VRTC
     int32_t i;
     volatile struct vrtc_timer *timer;
 #endif
@@ -466,7 +477,7 @@ int32_t vrtc_init(void)
     vrtc_reg = &(amp_shared_get()->vrtc_reg);
 #endif
 
-#if !defined(CFG_AMP_IPC) || defined(CFG_AMP_IPC_SLAVE)
+#if CFG_VRTC
     for (i = 0; i < VRTC_TIMER_IDX_MAX; i++)
     {
         timer = &vrtc_timer_pool[i];

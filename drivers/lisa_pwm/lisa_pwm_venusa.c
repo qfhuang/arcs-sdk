@@ -1418,12 +1418,47 @@ static int venusa_pwm0_init(void)
     return LISA_DEVICE_OK;
 }
 
+/**
+ * @brief 停止并释放 PWM0 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。释放顺序与 venusa_pwm0_init 申请相反：
+ *   1) 关闭两个 GPT channel 的全部 PWM port，随后 HAL_GPT_PowerControl(OFF) +
+ *      HAL_GPT_Uninitialize；
+ *   2) 释放 OS 资源 mutex；
+ *   3) memset 整个 priv，回到 _init 之前的零初值（通道逻辑标志随之清零，
+ *      强制唤醒后业务侧重新 configure() + set()）。
+ *
+ * 约定：调用方需保证此时无并发业务在使用本设备。
+ */
+static int venusa_pwm0_deinit(void)
+{
+    lisa_pwm_priv_t *priv = &pwm0_priv;
+
+    if (priv->hal_handler) {
+        for (uint32_t i = 0; i < VENUSA_PWM_GROUP_COUNT; i++) {
+            HAL_GPT_DisablePWM(priv->hal_handler, (GPT_Channel_Num_t)i, VENUSA_PWM_ALL_PORT_MASK);
+        }
+        HAL_GPT_PowerControl(priv->hal_handler, CSK_POWER_OFF);
+        HAL_GPT_Uninitialize(priv->hal_handler);
+    }
+
+    if (priv->mutex) {
+        lisa_mutex_delete(priv->mutex);
+    }
+
+    memset(&pwm0_priv, 0, sizeof(pwm0_priv));
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_PM
 
 /**
  * @brief 检查 PWM0 是否允许系统进入低功耗
  *
- * 只要任一通道逻辑 enabled，就认为 PWM 仍在使用中并阻止系统 suspend。
+ * 与 lisa_audio 一致，本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在睡眠前
+ * 调 lisa_device_destroy(pwm0) 释放全部软硬件资源，唤醒后经 lisa_device_reinit(pwm0)
+ * 重建，业务再重新 configure() + set()。因此 prepare_suspend / resume_restore 不再需要，
+ * 仅保留 check_idle：只要任一通道逻辑 enabled，就认为 PWM 仍在使用中并阻止系统 suspend。
  *
  * @param ctx PWM 设备私有数据
  * @return int32_t 1 表示 idle 可睡眠，0 表示 busy 不可睡眠
@@ -1444,55 +1479,10 @@ static int32_t venusa_pwm_pm_check_idle(void *ctx)
     return 1;
 }
 
-/**
- * @brief 系统 suspend 前关闭 PWM0 硬件
- *
- * suspend 前关闭两个 GPT channel 的全部 PWM port，随后下电并反初始化 GPT，
- * 同时清空通道软件状态，resume 时重新初始化。
- *
- * @param ctx PWM 设备私有数据
- * @return int32_t 固定返回 0
- */
-static int32_t venusa_pwm_pm_prepare_suspend(void *ctx)
-{
-    lisa_pwm_priv_t *priv = (lisa_pwm_priv_t *)ctx;
-    if (!priv || !priv->hal_handler) {
-        return 0;
-    }
-
-    for (uint32_t i = 0; i < VENUSA_PWM_GROUP_COUNT; i++) {
-        HAL_GPT_DisablePWM(priv->hal_handler, (GPT_Channel_Num_t)i, VENUSA_PWM_ALL_PORT_MASK);
-    }
-
-    HAL_GPT_PowerControl(priv->hal_handler, CSK_POWER_OFF);
-    HAL_GPT_Uninitialize(priv->hal_handler);
-    venusa_pwm_reset_channels(priv);
-
-    return 0;
-}
-
-/**
- * @brief 系统 resume 后恢复 PWM0 硬件
- *
- * resume 时重新执行 PWM0 硬件初始化，恢复 GPT 上电、默认 group clock 和 pinmux。
- *
- * @param ctx PWM 设备私有数据
- * @return int32_t 0 表示恢复成功，负值表示失败
- */
-static int32_t venusa_pwm_pm_resume_restore(void *ctx)
-{
-    lisa_pwm_priv_t *priv = (lisa_pwm_priv_t *)ctx;
-    if (!priv) {
-        return -1;
-    }
-
-    return venusa_pwm0_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t venusa_pwm0_pm_ops = {
     .check_idle = venusa_pwm_pm_check_idle,
-    .prepare_suspend = venusa_pwm_pm_prepare_suspend,
-    .resume_restore = venusa_pwm_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore = NULL,
 };
 #endif
 
@@ -1503,14 +1493,15 @@ static const lisa_pm_system_ops_t venusa_pwm0_pm_ops = {
 #endif
 
 // clang-format off
-LISA_DEVICE_REGISTER_PM(pwm0,                        /* 设备名称 */
-                        &venusa_pwm_api,             /* API指针 */
-                        &pwm0_priv,                  /* 私有数据指针 */
-                        NULL,                        /* 用户数据 */
-                        venusa_pwm0_init,            /* 初始化函数 */
-                        LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                        LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
-                        VENUSA_PWM0_PM_OPS_PTR,      /* system PM ops */
-                        NULL);                       /* wakeup ops */
+LISA_DEVICE_REGISTER_PM_DEINIT(pwm0,                        /* 设备名称 */
+                               &venusa_pwm_api,             /* API指针 */
+                               &pwm0_priv,                  /* 私有数据指针 */
+                               NULL,                        /* 用户数据 */
+                               venusa_pwm0_init,            /* 初始化函数 */
+                               venusa_pwm0_deinit,          /* 反初始化函数 */
+                               LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
+                               LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
+                               VENUSA_PWM0_PM_OPS_PTR,      /* system PM ops */
+                               NULL);                       /* wakeup ops */
 
 // clang-format on
