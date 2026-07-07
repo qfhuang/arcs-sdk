@@ -53,7 +53,7 @@ config LISA_PM_DEVICE_RUNTIME
 
 config LISA_PM_SYSTEM_DEVICE_MAX
 	int "Maximum number of system PM devices"
-	default 8
+	default 16
 	help
 		Maximum number of devices that can be discovered from lisa_device
 		and copied into the internal lisa_pm system PM registry.

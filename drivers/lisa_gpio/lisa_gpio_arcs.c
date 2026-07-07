@@ -667,23 +667,19 @@ static const lisa_pm_wakeup_ops_t arcs_gpiob_wakeup_ops = {
 
 /* ===== 设备注册 ===== */
 
-#if CONFIG_LISA_PM
-#define ARCS_GPIO_PM_OPS_PTR        (&arcs_gpio_pm_ops)
-#define ARCS_GPIOB_WAKEUP_OPS_PTR   (&arcs_gpiob_wakeup_ops)
-#else
-#define ARCS_GPIO_PM_OPS_PTR        NULL
-#define ARCS_GPIOB_WAKEUP_OPS_PTR   NULL
-#endif
 
 #if CONFIG_LISA_GPIOA
-LISA_DEVICE_REGISTER_PM_DEINIT(gpioa, &arcs_gpio_api, &gpioa_priv, NULL, arcs_gpioa_init,
-                               arcs_gpioa_deinit, LISA_DEVICE_LEVEL_NORMAL,
-                               LISA_DEVICE_PRIORITY_NORMAL, ARCS_GPIO_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(gpioa, &arcs_gpio_api, &gpioa_priv, NULL, arcs_gpioa_init,
+                            arcs_gpioa_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(gpioa, &arcs_gpio_pm_ops, NULL, &gpioa_priv);
+#endif
 #endif
 
 #if CONFIG_LISA_GPIOB
-LISA_DEVICE_REGISTER_PM_DEINIT(gpiob, &arcs_gpio_api, &gpiob_priv, NULL, arcs_gpiob_init,
-                               arcs_gpiob_deinit, LISA_DEVICE_LEVEL_NORMAL,
-                               LISA_DEVICE_PRIORITY_NORMAL, ARCS_GPIO_PM_OPS_PTR,
-                               ARCS_GPIOB_WAKEUP_OPS_PTR);
+LISA_DEVICE_REGISTER_DEINIT(gpiob, &arcs_gpio_api, &gpiob_priv, NULL, arcs_gpiob_init,
+                            arcs_gpiob_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(gpiob, &arcs_gpio_pm_ops, &arcs_gpiob_wakeup_ops, &gpiob_priv);
+#endif
 #endif

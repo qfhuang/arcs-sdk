@@ -1477,28 +1477,19 @@ static const lisa_pm_system_ops_t venusa_i2s1_pm_ops = {
 
 /* ===== 设备注册 ===== */
 
-#if CONFIG_LISA_PM && defined(CONFIG_LISA_I2S0)
-#define VENUSA_I2S0_PM_OPS_PTR (&venusa_i2s0_pm_ops)
-#else
-#define VENUSA_I2S0_PM_OPS_PTR NULL
-#endif
-
-#if CONFIG_LISA_PM && defined(CONFIG_LISA_I2S1)
-#define VENUSA_I2S1_PM_OPS_PTR (&venusa_i2s1_pm_ops)
-#else
-#define VENUSA_I2S1_PM_OPS_PTR NULL
-#endif
 
 #ifdef CONFIG_LISA_I2S0
-LISA_DEVICE_REGISTER_PM_DEINIT(i2s0, &venusa_i2s_api, &i2s0_priv, NULL, venusa_i2s0_init,
-                               venusa_i2s0_deinit,
-                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                               VENUSA_I2S0_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(i2s0, &venusa_i2s_api, &i2s0_priv, NULL, venusa_i2s0_init,
+                            venusa_i2s0_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(i2s0, &venusa_i2s0_pm_ops, NULL, &i2s0_priv);
+#endif
 #endif
 
 #ifdef CONFIG_LISA_I2S1
-LISA_DEVICE_REGISTER_PM_DEINIT(i2s1, &venusa_i2s_api, &i2s1_priv, NULL, venusa_i2s1_init,
-                               venusa_i2s1_deinit,
-                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                               VENUSA_I2S1_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(i2s1, &venusa_i2s_api, &i2s1_priv, NULL, venusa_i2s1_init,
+                            venusa_i2s1_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(i2s1, &venusa_i2s1_pm_ops, NULL, &i2s1_priv);
+#endif
 #endif

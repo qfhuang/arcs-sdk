@@ -39,6 +39,7 @@ void run_stats_tests(void);
 void run_lock_blocks_sleep_tests(void);
 void run_errors_tests(void);
 void run_sleep_callback_tests(void);
+void run_device_pm_attach_tests(void);
 
 #ifdef __cplusplus
 }

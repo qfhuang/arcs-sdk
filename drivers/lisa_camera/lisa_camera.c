@@ -1032,7 +1032,6 @@ static int lisa_camera_select_sensor_pwdn(camera_priv_t *priv, lisa_camera_senso
 }
 
 
-
 /**
  * @brief 初始化时钟输出
  * TODO: 待优化, 考虑将XCLK相关的初始化，不依赖hal, 直接调用bus_api
@@ -1708,19 +1707,10 @@ static const lisa_pm_system_ops_t lisa_camera_pm_ops = {
     .prepare_suspend = NULL,
     .resume_restore  = NULL,
 };
-
-#define LISA_CAMERA_PM_OPS_PTR (&lisa_camera_pm_ops)
-#else
-#define LISA_CAMERA_PM_OPS_PTR NULL
 #endif /* CONFIG_LISA_PM */
 
-LISA_DEVICE_REGISTER_PM_DEINIT(camera,
-                               &camera_api,
-                               &camera_priv,
-                               NULL,
-                               lisa_camera_device_init,
-                               lisa_camera_device_deinit,
-                               LISA_DEVICE_LEVEL_NORMAL,
-                               LISA_DEVICE_PRIORITY_NORMAL,
-                               LISA_CAMERA_PM_OPS_PTR,
-                               NULL);
+LISA_DEVICE_REGISTER_DEINIT(camera, &camera_api, &camera_priv, NULL, lisa_camera_device_init,
+                            lisa_camera_device_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(camera, &lisa_camera_pm_ops, NULL, &camera_priv);
+#endif

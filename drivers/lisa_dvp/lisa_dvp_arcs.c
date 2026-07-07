@@ -498,12 +498,9 @@ static const lisa_pm_system_ops_t arcs_dvp_pm_ops = {
 #endif /* CONFIG_LISA_PM */
 
 /* 注册 DVP 设备 */
-#if CONFIG_LISA_PM
-#define ARCS_DVP0_PM_OPS_PTR (&arcs_dvp_pm_ops)
-#else
-#define ARCS_DVP0_PM_OPS_PTR NULL
-#endif
 
-LISA_DEVICE_REGISTER_PM_DEINIT(dvp0, &arcs_dvp_api, &dvp_priv, NULL, arcs_dvp_init,
-                               arcs_dvp_deinit, LISA_DEVICE_LEVEL_NORMAL,
-                               LISA_DEVICE_PRIORITY_NORMAL, ARCS_DVP0_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(dvp0, &arcs_dvp_api, &dvp_priv, NULL, arcs_dvp_init,
+                            arcs_dvp_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(dvp0, &arcs_dvp_pm_ops, NULL, &dvp_priv);
+#endif

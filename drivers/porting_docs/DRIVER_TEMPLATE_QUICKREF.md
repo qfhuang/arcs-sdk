@@ -82,12 +82,12 @@ LISA_DEVICE_REGISTER(xxx0, &arcs_xxx_api, &xxx0_priv, NULL,
                      arcs_xxx0_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
 ```
 
-如需接入 `lisa_pm` phase-1 system PM：
+如需接入 `lisa_pm` system PM：
 
 ```c
-LISA_DEVICE_REGISTER_PM(xxx0, &arcs_xxx_api, &xxx0_priv, NULL,
-                        arcs_xxx0_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                        &xxx_pm_ops, &xxx0_priv);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(xxx0, &xxx_pm_ops, NULL, &xxx0_priv);
+#endif
 ```
 
 ### `CMakeLists.txt`

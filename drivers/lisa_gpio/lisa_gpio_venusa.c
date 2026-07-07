@@ -556,20 +556,19 @@ static const lisa_pm_system_ops_t venusa_gpio_pm_ops = {
 
 /* ===== 设备注册 ===== */
 
-#if CONFIG_LISA_PM
-#define VENUSA_GPIO_PM_OPS_PTR        (&venusa_gpio_pm_ops)
-#else
-#define VENUSA_GPIO_PM_OPS_PTR        NULL
-#endif
 
 #if CONFIG_LISA_GPIOA
-LISA_DEVICE_REGISTER_PM_DEINIT(gpioa, &venusa_gpio_api, &gpioa_priv, NULL, venusa_gpioa_init,
-                               venusa_gpioa_deinit, LISA_DEVICE_LEVEL_NORMAL,
-                               LISA_DEVICE_PRIORITY_NORMAL, VENUSA_GPIO_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(gpioa, &venusa_gpio_api, &gpioa_priv, NULL, venusa_gpioa_init,
+                            venusa_gpioa_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(gpioa, &venusa_gpio_pm_ops, NULL, &gpioa_priv);
+#endif
 #endif
 
 #if CONFIG_LISA_GPIOB
-LISA_DEVICE_REGISTER_PM_DEINIT(gpiob, &venusa_gpio_api, &gpiob_priv, NULL, venusa_gpiob_init,
-                               venusa_gpiob_deinit, LISA_DEVICE_LEVEL_NORMAL,
-                               LISA_DEVICE_PRIORITY_NORMAL, VENUSA_GPIO_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(gpiob, &venusa_gpio_api, &gpiob_priv, NULL, venusa_gpiob_init,
+                            venusa_gpiob_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(gpiob, &venusa_gpio_pm_ops, NULL, &gpiob_priv);
+#endif
 #endif

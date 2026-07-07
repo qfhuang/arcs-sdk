@@ -21,6 +21,7 @@ target_sources(${PROJECT_NAME} PRIVATE
     test_lock_blocks_sleep.c # case：系统锁端到端抑制 sleep (case 7b)
     test_errors.c           # case：错误 / 边界路径 (case 3)
     test_sleep_callback.c   # case：应用睡眠回调 API 与 hook 顺序
+    test_device_pm_attach.c # case：独立 PM attach registry
     # 添加新 case：在此追加 test_<name>.c
 )
 

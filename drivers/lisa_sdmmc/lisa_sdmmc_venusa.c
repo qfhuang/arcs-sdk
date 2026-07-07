@@ -355,18 +355,10 @@ static const lisa_pm_system_ops_t venusa_sdmmc_pm_ops = {
     .prepare_suspend = NULL,
     .resume_restore  = NULL,
 };
-#define VENUSA_SDMMC0_PM_OPS_PTR (&venusa_sdmmc_pm_ops)
-#else
-#define VENUSA_SDMMC0_PM_OPS_PTR NULL
 #endif
 
-LISA_DEVICE_REGISTER_PM_DEINIT(sdmmc0,
-                               &venusa_sdmmc_api,
-                               &sdmmc0_priv,
-                               NULL,
-                               venusa_sdmmc0_init,
-                               venusa_sdmmc0_deinit,
-                               LISA_DEVICE_LEVEL_NORMAL,
-                               CONFIG_LISA_SDMMC_INIT_PRIORITY,
-                               VENUSA_SDMMC0_PM_OPS_PTR,
-                               NULL);
+LISA_DEVICE_REGISTER_DEINIT(sdmmc0, &venusa_sdmmc_api, &sdmmc0_priv, NULL, venusa_sdmmc0_init,
+                            venusa_sdmmc0_deinit, LISA_DEVICE_LEVEL_NORMAL, CONFIG_LISA_SDMMC_INIT_PRIORITY);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(sdmmc0, &venusa_sdmmc_pm_ops, NULL, &sdmmc0_priv);
+#endif

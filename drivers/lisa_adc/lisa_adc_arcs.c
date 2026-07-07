@@ -416,18 +416,8 @@ static const lisa_pm_system_ops_t arcs_adc_pm_ops = {
 
 /* ===== 设备注册 ===== */
 
-#if CONFIG_LISA_PM
-#define ARCS_ADC0_PM_OPS_PTR (&arcs_adc_pm_ops)
-#else
-#define ARCS_ADC0_PM_OPS_PTR NULL
-#endif
 
-LISA_DEVICE_REGISTER_PM(adc0,                        /* 设备名称 */
-                        &arcs_adc_api,               /* API指针 */
-                        &adc0_priv,                  /* 私有数据指针 */
-                        NULL,                        /* 用户数据 */
-                        arcs_adc0_init,              /* 初始化函数 */
-                        LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                        LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
-                        ARCS_ADC0_PM_OPS_PTR,        /* system PM ops */
-                        NULL);                       /* wakeup ops */
+LISA_DEVICE_REGISTER(adc0, &arcs_adc_api, &adc0_priv, NULL, arcs_adc0_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(adc0, &arcs_adc_pm_ops, NULL, &adc0_priv);
+#endif

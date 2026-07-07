@@ -181,21 +181,15 @@ LISA_DEVICE_REGISTER(xxx0,                       // 设备名称（生成"xxx0"�
 - 所有HAL错误转换为统一错误码
 - 设备名称通过宏自动生成字符串
 
-如果设备需要参与 `lisa_pm` 的 phase-1 system PM，可改用：
+如果设备需要参与 `lisa_pm` 的 system PM，保持普通设备注册不变，并在同一 C 文件中追加：
 
 ```c
-LISA_DEVICE_REGISTER_PM(xxx0,
-                        &arcs_xxx_api,
-                        &xxx0_priv,
-                        NULL,
-                        arcs_xxx0_init,
-                        LISA_DEVICE_LEVEL_NORMAL,
-                        LISA_DEVICE_PRIORITY_NORMAL,
-                        &xxx_pm_ops);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(xxx0, &xxx_pm_ops, NULL, &xxx0_priv);
+#endif
 ```
 
-其中 `xxx_pm_ops` 为 `const lisa_pm_system_ops_t`。三回调的 `ctx` 自动取注册宏中的
-`priv_data_ptr`（即 `&xxx0_priv`），驱动侧不需要单独再传一次。
+其中 `xxx_pm_ops` 为 `const lisa_pm_system_ops_t`。三回调的 `ctx` 由 attach 宏显式传入，通常填设备私有数据指针（即 `&xxx0_priv`）。
 
 > 写 PM 三回调有专门的红线（不能在 IRQ 禁用临界区里调 mutex / sem / 堆），统一实现模式
 > 与按外设类型的接入场景见 [`DRIVER_PM_OPS_GUIDE.md`](./DRIVER_PM_OPS_GUIDE.md)。

@@ -723,40 +723,19 @@ static const lisa_pm_system_ops_t venusa_i2c1_pm_ops = {
 
 /* ===== 设备注册 ===== */
 
-#if CONFIG_LISA_PM && CONFIG_LISA_I2C0
-#define VENUSA_I2C0_PM_OPS_PTR (&venusa_i2c0_pm_ops)
-#else
-#define VENUSA_I2C0_PM_OPS_PTR NULL
-#endif
-
-#if CONFIG_LISA_PM && CONFIG_LISA_I2C1
-#define VENUSA_I2C1_PM_OPS_PTR (&venusa_i2c1_pm_ops)
-#else
-#define VENUSA_I2C1_PM_OPS_PTR NULL
-#endif
 
 #if CONFIG_LISA_I2C0
-LISA_DEVICE_REGISTER_PM_DEINIT(i2c0,                        /* 设备名称 */
-                               &venusa_i2c_api,             /* API指针 */
-                               &i2c0_priv,                  /* 私有数据指针 */
-                               NULL,                        /* 用户数据 */
-                               venusa_i2c0_init,            /* 初始化函数 */
-                               venusa_i2c0_deinit,          /* 反初始化函数 */
-                               LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                               LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
-                               VENUSA_I2C0_PM_OPS_PTR,      /* system PM ops */
-                               NULL);                       /* wakeup ops */
+LISA_DEVICE_REGISTER_DEINIT(i2c0, &venusa_i2c_api, &i2c0_priv, NULL, venusa_i2c0_init,
+                            venusa_i2c0_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(i2c0, &venusa_i2c0_pm_ops, NULL, &i2c0_priv);
+#endif
 #endif
 
 #if CONFIG_LISA_I2C1
-LISA_DEVICE_REGISTER_PM_DEINIT(i2c1,                        /* 设备名称 */
-                               &venusa_i2c_api,             /* API指针 */
-                               &i2c1_priv,                  /* 私有数据指针 */
-                               NULL,                        /* 用户数据 */
-                               venusa_i2c1_init,            /* 初始化函数 */
-                               venusa_i2c1_deinit,          /* 反初始化函数 */
-                               LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                               LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
-                               VENUSA_I2C1_PM_OPS_PTR,      /* system PM ops */
-                               NULL);                       /* wakeup ops */
+LISA_DEVICE_REGISTER_DEINIT(i2c1, &venusa_i2c_api, &i2c1_priv, NULL, venusa_i2c1_init,
+                            venusa_i2c1_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(i2c1, &venusa_i2c1_pm_ops, NULL, &i2c1_priv);
+#endif
 #endif

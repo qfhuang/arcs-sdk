@@ -21,6 +21,10 @@
 /* ===== 链接器符号声明 ===== */
 extern lisa_device_registry_entry_t __lisa_device_registry_start[];
 extern lisa_device_registry_entry_t __lisa_device_registry_end[];
+#if CONFIG_LISA_PM
+extern lisa_device_pm_registry_entry_t __lisa_device_pm_registry_start[];
+extern lisa_device_pm_registry_entry_t __lisa_device_pm_registry_end[];
+#endif
 
 /* ===== 全局变量 ===== */
 static lisa_device_t *device_list_head = NULL;
@@ -389,6 +393,31 @@ int lisa_device_foreach(lisa_device_iterator_cb callback, void *user_data)
 }
 
 #if CONFIG_LISA_PM
+int lisa_device_pm_foreach(lisa_device_pm_iterator_cb callback, void *user_data)
+{
+    if (callback == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    lisa_device_pm_registry_entry_t *entry_start = __lisa_device_pm_registry_start;
+    lisa_device_pm_registry_entry_t *entry_end = __lisa_device_pm_registry_end;
+    int count = 0;
+
+    for (lisa_device_pm_registry_entry_t *entry = entry_start; entry < entry_end; ++entry) {
+        if (entry->device == NULL ||
+            (entry->pm.system_ops == NULL && entry->pm.wakeup_ops == NULL)) {
+            continue;
+        }
+
+        count++;
+        if (callback(entry->device, &entry->pm, user_data) != 0) {
+            break;
+        }
+    }
+
+    return count;
+}
+
 /* ========================================================================
  * Device-side wakeup-source 实现
  *

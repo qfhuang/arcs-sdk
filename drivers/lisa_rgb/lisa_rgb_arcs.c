@@ -725,13 +725,9 @@ static const lisa_pm_system_ops_t arcs_rgb_pm_ops = {
 };
 #endif /* CONFIG_LISA_PM */
 
-#if CONFIG_LISA_PM
-#define ARCS_RGB0_PM_OPS_PTR (&arcs_rgb_pm_ops)
-#else
-#define ARCS_RGB0_PM_OPS_PTR NULL
-#endif
 
-LISA_DEVICE_REGISTER_PM_DEINIT(rgb0, &arcs_rgb_api, &rgb_priv, NULL, lisa_rgb0_init,
-                               lisa_rgb0_deinit,
-                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                               ARCS_RGB0_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(rgb0, &arcs_rgb_api, &rgb_priv, NULL, lisa_rgb0_init,
+                            lisa_rgb0_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(rgb0, &arcs_rgb_pm_ops, NULL, &rgb_priv);
+#endif

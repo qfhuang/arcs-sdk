@@ -635,34 +635,19 @@ static const lisa_pm_system_ops_t arcs_spi2_pm_ops = {
 
  /* ===== 设备注册 ===== */
 
-#if CONFIG_LISA_PM && defined(CONFIG_LISA_SPI0)
-#define ARCS_SPI0_PM_OPS_PTR (&arcs_spi0_pm_ops)
-#else
-#define ARCS_SPI0_PM_OPS_PTR NULL
-#endif
-
-#if CONFIG_LISA_PM && defined(CONFIG_LISA_SPI1)
-#define ARCS_SPI1_PM_OPS_PTR (&arcs_spi1_pm_ops)
-#else
-#define ARCS_SPI1_PM_OPS_PTR NULL
-#endif
-
-#if CONFIG_LISA_PM && defined(CONFIG_LISA_SPI2)
-#define ARCS_SPI2_PM_OPS_PTR (&arcs_spi2_pm_ops)
-#else
-#define ARCS_SPI2_PM_OPS_PTR NULL
-#endif
 
 #ifdef CONFIG_LISA_SPI0
-LISA_DEVICE_REGISTER_PM_DEINIT(spi0, &arcs_spi_api, &spi0_priv, NULL, arcs_spi0_init,
-                               arcs_spi0_deinit,
-                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                               ARCS_SPI0_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(spi0, &arcs_spi_api, &spi0_priv, NULL, arcs_spi0_init,
+                            arcs_spi0_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(spi0, &arcs_spi0_pm_ops, NULL, &spi0_priv);
+#endif
 #endif
 #ifdef CONFIG_LISA_SPI1
-LISA_DEVICE_REGISTER_PM_DEINIT(spi1, &arcs_spi_api, &spi1_priv, NULL, arcs_spi1_init,
-                               arcs_spi1_deinit,
-                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                               ARCS_SPI1_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(spi1, &arcs_spi_api, &spi1_priv, NULL, arcs_spi1_init,
+                            arcs_spi1_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(spi1, &arcs_spi1_pm_ops, NULL, &spi1_priv);
+#endif
 #endif
 

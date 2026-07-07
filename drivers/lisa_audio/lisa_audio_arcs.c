@@ -469,12 +469,6 @@ static const lisa_pm_system_ops_t arcs_audio_pm_ops = {
 };
 #endif /* CONFIG_LISA_PM */
 
-#if CONFIG_LISA_PM
-#define ARCS_AUDIO0_PM_OPS_PTR (&arcs_audio_pm_ops)
-#else
-#define ARCS_AUDIO0_PM_OPS_PTR NULL
-#endif
-
 static void audio_dispatch_thread(void *arg)
 {
     lisa_audio_priv_t *priv = (lisa_audio_priv_t *)arg;
@@ -523,13 +517,15 @@ static void audio_dispatch_thread(void *arg)
     }
 }
 
-LISA_DEVICE_REGISTER_PM_DEINIT(audio0,
-                               &audio_api,
-                               &audio_priv,
-                               NULL,
-                               audio_init,
-                               audio_deinit,
-                               LISA_DEVICE_LEVEL_NORMAL,
-                               CONFIG_LISA_AUDIO_INIT_PRIORITY,
-                               ARCS_AUDIO0_PM_OPS_PTR,
-                               NULL);
+LISA_DEVICE_REGISTER_DEINIT(audio0,
+                            &audio_api,
+                            &audio_priv,
+                            NULL,
+                            audio_init,
+                            audio_deinit,
+                            LISA_DEVICE_LEVEL_NORMAL,
+                            CONFIG_LISA_AUDIO_INIT_PRIORITY);
+
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(audio0, &arcs_audio_pm_ops, NULL, &audio_priv);
+#endif

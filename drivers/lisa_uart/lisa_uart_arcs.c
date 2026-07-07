@@ -1634,24 +1634,24 @@ static const lisa_uart_api_t arcs_uart_api = {
 #define UART_INIT_PRIO   LISA_DEVICE_PRIORITY_NORMAL
 #endif
 
-#if CONFIG_LISA_PM
-#define ARCS_UART_PM_OPS_PTR (&arcs_uart_pm_ops)
-#else
-#define ARCS_UART_PM_OPS_PTR NULL
-#endif
-
 #ifdef CONFIG_LISA_UART0
-LISA_DEVICE_REGISTER_PM_DEINIT(uart0, &arcs_uart_api, &uart0_priv, NULL, arcs_uart0_init,
-                               arcs_uart0_deinit, UART_INIT_LEVEL, UART_INIT_PRIO,
-                               ARCS_UART_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(uart0, &arcs_uart_api, &uart0_priv, NULL, arcs_uart0_init,
+                            arcs_uart0_deinit, UART_INIT_LEVEL, UART_INIT_PRIO);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(uart0, &arcs_uart_pm_ops, NULL, &uart0_priv);
+#endif
 #endif
 #ifdef CONFIG_LISA_UART1
-LISA_DEVICE_REGISTER_PM_DEINIT(uart1, &arcs_uart_api, &uart1_priv, NULL, arcs_uart1_init,
-                               arcs_uart1_deinit, UART_INIT_LEVEL, UART_INIT_PRIO,
-                               ARCS_UART_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(uart1, &arcs_uart_api, &uart1_priv, NULL, arcs_uart1_init,
+                            arcs_uart1_deinit, UART_INIT_LEVEL, UART_INIT_PRIO);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(uart1, &arcs_uart_pm_ops, NULL, &uart1_priv);
+#endif
 #endif
 #ifdef CONFIG_LISA_UART2
-LISA_DEVICE_REGISTER_PM_DEINIT(uart2, &arcs_uart_api, &uart2_priv, NULL, arcs_uart2_init,
-                               arcs_uart2_deinit, UART_INIT_LEVEL, UART_INIT_PRIO,
-                               ARCS_UART_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(uart2, &arcs_uart_api, &uart2_priv, NULL, arcs_uart2_init,
+                            arcs_uart2_deinit, UART_INIT_LEVEL, UART_INIT_PRIO);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(uart2, &arcs_uart_pm_ops, NULL, &uart2_priv);
+#endif
 #endif

@@ -460,13 +460,9 @@ static const lisa_pm_system_ops_t arcs_qspilcd_pm_ops = {
 };
 #endif /* CONFIG_LISA_PM */
 
-#if CONFIG_LISA_PM
-#define ARCS_QSPILCD0_PM_OPS_PTR (&arcs_qspilcd_pm_ops)
-#else
-#define ARCS_QSPILCD0_PM_OPS_PTR NULL
-#endif
 
-LISA_DEVICE_REGISTER_PM_DEINIT(qspilcd0, &arcs_qspilcd_api, &qspilcd_priv, NULL, arcs_qspilcd_init,
-                               arcs_qspilcd_deinit,
-                               LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                               ARCS_QSPILCD0_PM_OPS_PTR, NULL);
+LISA_DEVICE_REGISTER_DEINIT(qspilcd0, &arcs_qspilcd_api, &qspilcd_priv, NULL, arcs_qspilcd_init,
+                            arcs_qspilcd_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(qspilcd0, &arcs_qspilcd_pm_ops, NULL, &qspilcd_priv);
+#endif

@@ -4,8 +4,8 @@
 
 **前置阅读**：
 - [`DRIVER_DEVELOPMENT_GUIDE.md`](./DRIVER_DEVELOPMENT_GUIDE.md) §3.2 —— 普通 `LISA_DEVICE_REGISTER` 用法与 init_fn 规则
-- [`../../components/lisa_pm/docs/architecture.md`](../../components/lisa_pm/docs/architecture.md) §3.3 —— `lisa_pm_system_ops_t` 的契约与注册路径
-- [`../../components/lisa_pm/docs/internals.md`](../../components/lisa_pm/docs/internals.md) §2-3 —— PM 回调执行上下文与 IRQ 禁用临界区
+- [`../../components/lisa_pm/README.md`](../../components/lisa_pm/README.md) —— `lisa_pm_system_ops_t` 契约、注册路径、PM 回调顺序与上下文限制
+- [`../lisa_device/README.md`](../lisa_device/README.md) §5.5 —— `LISA_DEVICE_PM_ATTACH`、system PM 与 wakeup-source 能力
 
 本文不是 spec，是规则手册：列硬约束、给统一模式、按外设类型分场景。新驱动接入前请逐条对照 §3 红线和 §5 自检清单。
 
@@ -32,7 +32,7 @@
 
 ## 2 三回调语义快表
 
-详细语义见 `architecture.md` §3.3。驱动作者最常用的两点：
+详细语义见 `components/lisa_pm/README.md` 的 System PM 设备接入章节。驱动作者最常用的两点：
 
 | 回调 | 进入态 | 退出态 | 单句描述 |
 |---|---|---|---|
@@ -48,7 +48,7 @@
 
 ## 3 硬性约束（红线）
 
-PM 三回调在 SoC HAL `__disable_irq()` 临界区内执行（参见 `internals.md` §3）。在此上下文：
+PM 三回调在 SoC HAL light sleep enter/exit 关键路径中执行，期间可能处于关中断或调度受限状态。在此上下文：
 
 | 禁止 | 原因 |
 |---|---|
@@ -175,24 +175,26 @@ static const lisa_pm_system_ops_t arcs_xxx_pm_ops = {
 
 UART / I2C / SPI / SDMMC 等 ARM Driver-V2 风格的 HAL 都遵循这个 flag 状态机。GPIO HAL 形态略不同（无独立 PowerControl/POWERED flag），只调 `Initialize` / `Uninitialize` 即可。
 
-### 4.4 注册：`LISA_DEVICE_REGISTER_PM`
+### 4.4 注册：普通设备注册 + `LISA_DEVICE_PM_ATTACH`
 
-把原 `LISA_DEVICE_REGISTER` 换成 `LISA_DEVICE_REGISTER_PM`，多一个 PM ops 指针参数：
+推荐保持设备本体注册使用普通宏，PM 能力只在 `CONFIG_LISA_PM=y` 时单独声明：
 
 ```c
-#if CONFIG_LISA_PM
-#define ARCS_XXX_PM_OPS_PTR (&arcs_xxx_pm_ops)
-#else
-#define ARCS_XXX_PM_OPS_PTR NULL
-#endif
+LISA_DEVICE_REGISTER_DEINIT(xxx0, &arcs_xxx_api, &xxx0_priv, NULL,
+                            arcs_xxx0_init, arcs_xxx0_deinit,
+                            LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
 
-LISA_DEVICE_REGISTER_PM(xxx0, &arcs_xxx_api, &xxx0_priv, NULL, arcs_xxx0_init,
-                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL,
-                        ARCS_XXX_PM_OPS_PTR);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(xxx0, &arcs_xxx_pm_ops, NULL, &xxx0_priv);
+#endif
 ```
 
-- `ctx` 自动取 `priv_data_ptr`（即 `&xxx0_priv`），三回调收到的 `ctx` 就是 priv。
-- `CONFIG_LISA_PM=n` 时宏退化为 `LISA_DEVICE_REGISTER`，PM 符号不被引用，可放心把 PM ops 实现整体放在 `#if CONFIG_LISA_PM` 内。
+- `LISA_DEVICE_PM_ATTACH()` 的第一个参数必须与前面的设备注册名一致。
+- 第二个参数是 `system_ops`，用于 system PM 的 idle 判断、睡前挂起和醒后基础恢复。
+- 第三个参数是 `wakeup_ops`，用于设备作为唤醒源时的唤醒条件缓存和硬件 wakeup 启停；不作为唤醒源时填 `NULL`。
+- `ctx` 显式传入，通常填 `&xxx0_priv`，`system_ops` 三回调收到的 `ctx` 就是 priv。
+- `CONFIG_LISA_PM=n` 时 attach 宏为空，PM ops 符号不会被引用；驱动本体仍按普通设备注册方式可用。
+- `LISA_DEVICE_REGISTER_PM()` / `LISA_DEVICE_REGISTER_PM_DEINIT()` 仍可编译，新驱动优先使用注册与 PM 能力分离的写法。
 
 ---
 

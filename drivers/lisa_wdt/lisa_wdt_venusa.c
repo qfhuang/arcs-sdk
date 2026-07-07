@@ -693,19 +693,9 @@ static const lisa_pm_system_ops_t venusa_wdt0_pm_ops = {
 
 /* ===== 设备注册 ===== */
 
-#if CONFIG_LISA_PM
-#define VENUSA_WDT0_PM_OPS_PTR (&venusa_wdt0_pm_ops)
-#else
-#define VENUSA_WDT0_PM_OPS_PTR NULL
-#endif
 
-LISA_DEVICE_REGISTER_PM_DEINIT(wdt0,                        /* 设备名称 */
-                               &venusa_wdt_api,             /* API指针 */
-                               &wdt0_priv,                  /* 私有数据指针 */
-                               NULL,                        /* 用户数据 */
-                               venusa_wdt0_init,            /* 初始化函数 */
-                               venusa_wdt0_deinit,          /* 反初始化函数 */
-                               LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                               LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
-                               VENUSA_WDT0_PM_OPS_PTR,      /* system PM ops */
-                               NULL);                       /* wakeup ops */
+LISA_DEVICE_REGISTER_DEINIT(wdt0, &venusa_wdt_api, &wdt0_priv, NULL, venusa_wdt0_init,
+                            venusa_wdt0_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(wdt0, &venusa_wdt0_pm_ops, NULL, &wdt0_priv);
+#endif

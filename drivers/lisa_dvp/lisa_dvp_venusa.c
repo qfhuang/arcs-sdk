@@ -1230,21 +1230,11 @@ static const lisa_pm_system_ops_t venusa_dvp_pm_ops = {
 };
 #endif
 
-#if CONFIG_LISA_PM
-#define VENUSA_DVP0_PM_OPS_PTR (&venusa_dvp_pm_ops)
-#else
-#define VENUSA_DVP0_PM_OPS_PTR NULL
-#endif
 
 // clang-format off
-LISA_DEVICE_REGISTER_PM_DEINIT(dvp0,
-                               &venusa_dvp_api,
-                               &dvp_priv,
-                               NULL,
-                               venusa_dvp_init,
-                               venusa_dvp_deinit,
-                               LISA_DEVICE_LEVEL_NORMAL,
-                               LISA_DEVICE_PRIORITY_NORMAL,
-                               VENUSA_DVP0_PM_OPS_PTR,
-                               NULL);
+LISA_DEVICE_REGISTER_DEINIT(dvp0, &venusa_dvp_api, &dvp_priv, NULL, venusa_dvp_init,
+                            venusa_dvp_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(dvp0, &venusa_dvp_pm_ops, NULL, &dvp_priv);
+#endif
 // clang-format on

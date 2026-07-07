@@ -724,21 +724,11 @@ static const lisa_pm_system_ops_t venusa_gpt_timer_pm_ops = {
 };
 #endif /* CONFIG_LISA_PM */
 
-#if CONFIG_LISA_PM
-#define VENUSA_GPT_TIMER_PM_OPS_PTR (&venusa_gpt_timer_pm_ops)
-#else
-#define VENUSA_GPT_TIMER_PM_OPS_PTR NULL
-#endif
 
 // clang-format off
-LISA_DEVICE_REGISTER_PM_DEINIT(gpt_timer,                    /* 设备名称 */
-                               &venusa_gpt_timer_api,        /* API指针 */
-                               &venusa_gpt_timer_priv,       /* 私有数据指针 */
-                               NULL,                         /* 用户数据 */
-                               venusa_gpt_timer_init,        /* 初始化函数 */
-                               venusa_gpt_timer_deinit,      /* 反初始化函数 */
-                               LISA_DEVICE_LEVEL_NORMAL,     /* 级别 */
-                               LISA_DEVICE_PRIORITY_NORMAL,  /* 优先级 */
-                               VENUSA_GPT_TIMER_PM_OPS_PTR,  /* system PM ops */
-                               NULL);                        /* wakeup ops */
+LISA_DEVICE_REGISTER_DEINIT(gpt_timer, &venusa_gpt_timer_api, &venusa_gpt_timer_priv, NULL, venusa_gpt_timer_init,
+                            venusa_gpt_timer_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(gpt_timer, &venusa_gpt_timer_pm_ops, NULL, &venusa_gpt_timer_priv);
+#endif                        /* wakeup ops */
 // clang-format on

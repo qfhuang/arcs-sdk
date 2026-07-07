@@ -162,6 +162,15 @@ typedef enum {
 
 /**
  * @brief System PM 设备回调集合
+ *
+ * system_ops 描述“设备如何配合一次系统睡眠”。lisa_pm 在每轮系统
+ * 睡眠决策和睡眠/唤醒关键路径中调用这些回调：
+ * - check_idle: 查询设备当前是否允许系统睡眠
+ * - prepare_suspend: 系统即将睡眠前，执行快速硬件挂起动作
+ * - resume_restore: 系统唤醒后，执行快速硬件基础恢复动作
+ *
+ * system_ops 不负责配置唤醒源；唤醒源启停由 lisa_device 的
+ * wakeup_ops 和 lisa_device_wakeup_enable() 负责。
  */
 typedef struct {
     int32_t (*check_idle)(void *ctx);
@@ -172,10 +181,10 @@ typedef struct {
 /**
  * @brief LISA PM 设备描述对象
  *
- * 该对象用于 phase-1 system PM 设备注册：
- * - `check_idle()` 决定当前设备是否允许系统进入轻睡眠
+ * 该对象用于 system PM 设备注册：
+ * - `check_idle()` 决定当前设备是否允许系统进入睡眠
  * - `prepare_suspend()` 在真正进入睡眠前执行
- * - `resume_restore()` 在唤醒后执行硬件恢复
+ * - `resume_restore()` 在唤醒后执行硬件基础恢复
  */
 typedef struct lisa_pm_device {
     const char *name;

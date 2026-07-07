@@ -57,5 +57,8 @@ int main(int argc, char **argv)
     printf("\n>>> Running sleep_callback tests...\n");
     run_sleep_callback_tests();
 
+    printf("\n>>> Running device_pm_attach tests...\n");
+    run_device_pm_attach_tests();
+
     return UNITY_END();
 }

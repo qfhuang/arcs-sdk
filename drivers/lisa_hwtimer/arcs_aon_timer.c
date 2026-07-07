@@ -422,19 +422,9 @@ static const lisa_pm_system_ops_t arcs_aon_timer_pm_ops = {
 };
 #endif /* CONFIG_LISA_PM */
 
-#if CONFIG_LISA_PM
-#define ARCS_AON_TIMER_PM_OPS_PTR (&arcs_aon_timer_pm_ops)
-#else
-#define ARCS_AON_TIMER_PM_OPS_PTR NULL
-#endif
 
-LISA_DEVICE_REGISTER_PM_DEINIT(aon_timer,                   /* 设备名称 */
-                               &arcs_aon_timer_api,         /* API指针 */
-                               &arcs_aon_timer_priv,        /* 私有数据指针 */
-                               NULL,                        /* 用户数据 */
-                               arcs_aon_timer_init,         /* 初始化函数 */
-                               arcs_aon_timer_deinit,       /* 反初始化函数 */
-                               LISA_DEVICE_LEVEL_NORMAL,    /* 级别 */
-                               LISA_DEVICE_PRIORITY_NORMAL, /* 优先级 */
-                               ARCS_AON_TIMER_PM_OPS_PTR,   /* system PM ops */
-                               NULL);                       /* wakeup ops */
+LISA_DEVICE_REGISTER_DEINIT(aon_timer, &arcs_aon_timer_api, &arcs_aon_timer_priv, NULL, arcs_aon_timer_init,
+                            arcs_aon_timer_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(aon_timer, &arcs_aon_timer_pm_ops, NULL, &arcs_aon_timer_priv);
+#endif

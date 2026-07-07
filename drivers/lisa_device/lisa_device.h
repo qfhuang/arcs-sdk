@@ -95,12 +95,17 @@ struct lisa_device;
 /**
  * @brief Device-side wakeup-source 能力 vtable
  *
- * 由支持作唤醒源的 device driver 实现并通过 LISA_DEVICE_REGISTER_PM 挂载。
- * sub_idx / trigger 由 driver 自行解释（GPIO: sub_idx=pin, trigger=lisa_gpio_wakeup_trigger_t）。
+ * wakeup_ops 描述“设备如何作为唤醒源”。应用或驱动先通过设备自己的
+ * configure API 设置唤醒条件，再由 lisa_device_wakeup_enable() 调用
+ * set_enabled() 统一下发或撤销硬件唤醒配置。
+ *
+ * wakeup_ops 不参与系统是否允许睡眠的决策，也不负责睡前挂起/唤醒后恢复；
+ * 这些动作由 system_ops 负责。sub_idx / trigger 由 driver 自行解释
+ * （GPIO: sub_idx=pin, trigger=lisa_gpio_wakeup_trigger_t）。
  *
  * 强一致规则：configure / clear 仅更新 driver 内部缓存，不下发硬件。
  * 硬件下发仅在 set_enabled(true) 发生；set_enabled(false) 撤销所有已下发的配置。
- * 在线变更触发条件必须 set_enabled(false) → configure → set_enabled(true)。
+ * 在线变更触发条件必须 set_enabled(false) -> configure -> set_enabled(true)。
  */
 typedef struct {
     /**
@@ -145,14 +150,33 @@ typedef struct {
 /**
  * @brief 设备 PM 描述
  *
- * 由 LISA_DEVICE_REGISTER_PM 宏在编译期构造并挂到 lisa_device_t::pm。
- * 各 ops 槽位独立，NULL 表示不支持该能力。
+ * 可由兼容 PM 注册宏挂到 lisa_device_t::pm，也可由 LISA_DEVICE_PM_ATTACH
+ * 作为独立 PM 能力条目声明。两个 ops 槽位职责独立，NULL 表示不支持该能力。
  */
 typedef struct {
-    const lisa_pm_system_ops_t *system_ops;     /* NULL = 不支持 system PM */
-    const lisa_pm_wakeup_ops_t *wakeup_ops;     /* NULL = 不支持 wakeup */
-    void *ctx;                                  /* 透传给所有 ops 回调 */
+    /* System PM: 睡眠决策、睡前挂起、唤醒后基础恢复。NULL 表示设备不参与 system PM 调度。 */
+    const lisa_pm_system_ops_t *system_ops;
+    /* Wakeup-source: 唤醒条件缓存和硬件唤醒源启停。NULL 表示设备不能作为 wakeup-source。 */
+    const lisa_pm_wakeup_ops_t *wakeup_ops;
+    /* PM 回调上下文，通常填设备私有数据指针。system_ops 使用该 ctx；wakeup_ops 直接接收 lisa_device_t。 */
+    void *ctx;
 } lisa_device_pm_t;
+
+/**
+ * @brief 独立 PM 能力注册条目
+ *
+ * 用于把设备本体注册与可选 PM 能力解耦。设备仍通过普通
+ * LISA_DEVICE_REGISTER / LISA_DEVICE_REGISTER_DEINIT 注册，PM 能力通过
+ * LISA_DEVICE_PM_ATTACH 单独放入链接器段，供 lisa_pm 初始化时发现。
+ */
+typedef struct {
+    struct lisa_device *device;
+    lisa_device_pm_t pm;
+} lisa_device_pm_registry_entry_t;
+
+typedef int (*lisa_device_pm_iterator_cb)(struct lisa_device *dev,
+                                          const lisa_device_pm_t *pm,
+                                          void *user_data);
 #endif
 
 /**
@@ -195,6 +219,9 @@ typedef struct {
 
 /* ===== 段属性定义 ===== */
 #define LISA_DEVICE_SECTION(x) __attribute__((used, section(".lisa_device_registry." #x)))
+#if CONFIG_LISA_PM
+#define LISA_DEVICE_PM_SECTION(_name) __attribute__((used, section(".lisa_device_pm_registry." #_name)))
+#endif
 
 #if CONFIG_LISA_PM
 #define LISA_DEVICE_PM_INIT(_pm_ptr) .pm = (_pm_ptr),
@@ -232,6 +259,16 @@ typedef struct {
     LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, NULL, _deinit_fn)
 
 #if CONFIG_LISA_PM
+#define LISA_DEVICE_PM_ATTACH(_name, _system_ops, _wakeup_ops, _ctx)                                                   \
+    static const lisa_device_pm_registry_entry_t __lisa_device_pm_registry_##_name LISA_DEVICE_PM_SECTION(_name) = {   \
+        .device = &__lisa_device_instance_##_name,                                                                     \
+        .pm = {                                                                                                        \
+            .system_ops = (_system_ops),                                                                               \
+            .wakeup_ops = (_wakeup_ops),                                                                               \
+            .ctx = (_ctx),                                                                                             \
+        },                                                                                                             \
+    }
+
 #define LISA_DEVICE_REGISTER_PM(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority,           \
                                 _system_ops, _wakeup_ops)                                                              \
     static const lisa_device_pm_t __lisa_device_pm_##_name = {                                                         \
@@ -250,6 +287,8 @@ typedef struct {
     };                                                                                                                 \
     LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, &__lisa_device_pm_##_name, _deinit_fn)
 #else
+#define LISA_DEVICE_PM_ATTACH(_name, _system_ops, _wakeup_ops, _ctx)
+
 #define LISA_DEVICE_REGISTER_PM(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority,           \
                                 _system_ops, _wakeup_ops)                                                              \
     LISA_DEVICE_REGISTER(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority)
@@ -460,6 +499,16 @@ int32_t lisa_device_wakeup_enable(lisa_device_t *dev, bool enable);
  * @retval false 其他情况（含 dev 为 NULL、不 capable）
  */
 bool lisa_device_wakeup_is_enabled(lisa_device_t *dev);
+
+/**
+ * @brief 遍历通过 LISA_DEVICE_PM_ATTACH 声明的 PM 能力
+ *
+ * @param callback 遍历回调；返回非 0 时停止遍历
+ * @param user_data 透传给回调的用户数据
+ *
+ * @return 遍历到的有效 PM attach 条目数量；参数非法时返回 LISA_DEVICE_ERR_INVALID
+ */
+int lisa_device_pm_foreach(lisa_device_pm_iterator_cb callback, void *user_data);
 #endif /* CONFIG_LISA_PM */
 
 /* ========================================================================
