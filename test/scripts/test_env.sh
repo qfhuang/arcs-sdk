@@ -16,6 +16,7 @@ setup_test() {
     TEST_TMPDIR=$(mktemp -d)
     # 清空可能影响测试的环境变量
     unset NUCLEI_TOOLCHAIN_PATH LISTENAI_TOOLS_PATH ARCS_BASE 2>/dev/null
+    unset ARCS_TEST_HOST_OS ARCS_TEST_HOST_ARCH 2>/dev/null
     # 确保 ~/.listenai 的存在不影响测试：备份 HOME
     export REAL_HOME="$HOME"
     export HOME="$TEST_TMPDIR/fakehome"
@@ -27,17 +28,29 @@ teardown_test() {
     unset REAL_HOME
     [ -n "$TEST_TMPDIR" ] && rm -rf "$TEST_TMPDIR"
     unset NUCLEI_TOOLCHAIN_PATH LISTENAI_TOOLS_PATH ARCS_BASE 2>/dev/null
+    unset ARCS_TEST_HOST_OS ARCS_TEST_HOST_ARCH 2>/dev/null
 }
 
 # 创建一个可正常运行的 fake gcc（shell 脚本）
 create_fake_gcc() {
     local dir="$1"
     mkdir -p "$dir/bin"
-    cat > "$dir/bin/riscv64-unknown-elf-gcc" << 'FAKEGCC'
+    local tool
+    for tool in gcc g++ ld objcopy objdump readelf size nm ar ranlib; do
+        cat > "$dir/bin/riscv64-unknown-elf-$tool" << 'FAKETOOL'
 #!/bin/bash
-echo "riscv64-unknown-elf-gcc (fake) 13.2.0"
-FAKEGCC
-    chmod +x "$dir/bin/riscv64-unknown-elf-gcc"
+case "$1" in
+    -dumpmachine)
+        echo "riscv64-unknown-elf"
+        ;;
+    --version)
+        echo "$(basename "$0") (fake) 13.2.0"
+        ;;
+esac
+exit 0
+FAKETOOL
+        chmod +x "$dir/bin/riscv64-unknown-elf-$tool"
+    done
 }
 
 # 创建一个可正常运行的 fake cmake
@@ -82,11 +95,21 @@ set -e
 INSTALL_DIR="${1:-${HOME}/.listenai}"
 GCC_DIR="${INSTALL_DIR}/gcc"
 mkdir -p "${GCC_DIR}/bin"
-cat > "${GCC_DIR}/bin/riscv64-unknown-elf-gcc" << 'FAKEGCC'
+for tool in gcc g++ ld objcopy objdump readelf size nm ar ranlib; do
+cat > "${GCC_DIR}/bin/riscv64-unknown-elf-${tool}" << 'FAKETOOL'
 #!/bin/bash
-echo "riscv64-unknown-elf-gcc (fake) 13.2.0"
-FAKEGCC
-chmod +x "${GCC_DIR}/bin/riscv64-unknown-elf-gcc"
+case "$1" in
+    -dumpmachine)
+        echo "riscv64-unknown-elf"
+        ;;
+    --version)
+        echo "$(basename "$0") (fake) 13.2.0"
+        ;;
+esac
+exit 0
+FAKETOOL
+chmod +x "${GCC_DIR}/bin/riscv64-unknown-elf-${tool}"
+done
 MOCK
     chmod +x "$sdk/tools/scripts/prepare_toolchain.sh.bak"
 
@@ -290,6 +313,30 @@ fi
 restore_real "$SDK_DIR"
 teardown_test
 
+# ── 场景 3b: PATH 中已有 GCC，仅缺 listenai-tools ──
+echo ""
+echo "── 场景 3b: PATH 中已有 GCC，仅安装 listenai-tools ──"
+setup_test
+create_fake_gcc "$TEST_TMPDIR/path-gcc"
+old_path="$PATH"
+export PATH="$TEST_TMPDIR/path-gcc/bin:$PATH"
+create_mock_prepare_success "$SDK_DIR"
+cat > "$SDK_DIR/tools/scripts/prepare_toolchain.sh.bak" << 'MOCK'
+#!/bin/bash
+echo "不应下载 GCC" >&2
+exit 1
+MOCK
+chmod +x "$SDK_DIR/tools/scripts/prepare_toolchain.sh.bak"
+swap_to_mock "$SDK_DIR"
+source "$SDK_DIR/env.sh" > "$TEST_TMPDIR/output.txt" 2>&1; output=$(cat "$TEST_TMPDIR/output.txt")
+assert_contains "$output" "GCC 工具链已存在，跳过" "PATH 中的 GCC 触发跳过下载"
+assert_not_contains "$output" "GCC 工具链安装失败" "缺 listenai-tools 时不重新安装已有 GCC"
+assert_env "NUCLEI_TOOLCHAIN_PATH" "$TEST_TMPDIR/path-gcc" "NUCLEI_TOOLCHAIN_PATH 保持 PATH GCC"
+assert_env_set "LISTENAI_TOOLS_PATH" "缺失的 listenai-tools 已安装"
+restore_real "$SDK_DIR"
+export PATH="$old_path"
+teardown_test
+
 # ── 场景 4: 损坏的二进制文件（下载中断） ──
 echo ""
 echo "── 场景 4: 损坏的二进制文件应触发重新安装 ──"
@@ -376,7 +423,7 @@ echo "fake wget ok"
 FAKEWGET
 chmod +x "$FAKE_BIN/wget"
 # 用绝对路径调用 bash，避免 PATH 修改影响 bash 自身
-output=$(PATH="$FAKE_BIN" /bin/bash "$SDK_DIR/tools/scripts/prepare_toolchain.sh" "$HOME/.listenai" 2>&1)
+output=$(ARCS_TEST_HOST_OS=Linux PATH="$FAKE_BIN" /bin/bash "$SDK_DIR/tools/scripts/prepare_toolchain.sh" "$HOME/.listenai" 2>&1)
 exit_code=$?
 assert_contains "$output" "bzip2" "bzip2 缺失时报错包含 bzip2"
 assert_contains "$output" "sudo apt install" "bzip2 缺失时给出安装命令"
@@ -396,9 +443,9 @@ setup_test
 EMPTY_BIN="$TEST_TMPDIR/empty_bin"
 mkdir -p "$EMPTY_BIN" "$HOME/.listenai"
 # 用绝对路径调用 bash，只是 PATH 里不含 wget
-output_tc=$(PATH="$EMPTY_BIN" /bin/bash "$SDK_DIR/tools/scripts/prepare_toolchain.sh" "$HOME/.listenai" 2>&1)
+output_tc=$(ARCS_TEST_HOST_OS=Linux PATH="$EMPTY_BIN" /bin/bash "$SDK_DIR/tools/scripts/prepare_toolchain.sh" "$HOME/.listenai" 2>&1)
 exit_tc=$?
-output_lt=$(PATH="$EMPTY_BIN" /bin/bash "$SDK_DIR/tools/scripts/prepare_listenai_tools.sh" "$HOME/.listenai" 2>&1)
+output_lt=$(ARCS_TEST_HOST_OS=Linux PATH="$EMPTY_BIN" /bin/bash "$SDK_DIR/tools/scripts/prepare_listenai_tools.sh" "$HOME/.listenai" 2>&1)
 exit_lt=$?
 assert_contains "$output_tc" "wget" "toolchain: wget 缺失时报错包含 wget"
 assert_contains "$output_tc" "sudo apt install" "toolchain: wget 缺失时给出安装命令"
@@ -436,8 +483,8 @@ cat > "$FAKE_BIN2/bzip2" << 'FAKEBZIP'
 echo "fake bzip2"
 FAKEBZIP
 chmod +x "$FAKE_BIN2/bzip2"
-PATH="$FAKE_BIN2" /bin/bash "$SDK_DIR/tools/scripts/prepare_toolchain.sh" "$HOME/.listenai" 2>/dev/null || true
-PATH="$FAKE_BIN2" /bin/bash "$SDK_DIR/tools/scripts/prepare_listenai_tools.sh" "$HOME/.listenai" 2>/dev/null || true
+ARCS_TEST_HOST_OS=Linux PATH="$FAKE_BIN2" /bin/bash "$SDK_DIR/tools/scripts/prepare_toolchain.sh" "$HOME/.listenai" 2>/dev/null || true
+ARCS_TEST_HOST_OS=Linux PATH="$FAKE_BIN2" /bin/bash "$SDK_DIR/tools/scripts/prepare_listenai_tools.sh" "$HOME/.listenai" 2>/dev/null || true
 if [ ! -f "$HOME/.listenai/nuclei-toolchain.tar.bz2" ]; then
     echo -e "  \033[32m[PASS]\033[0m 下载失败后不残留 nuclei-toolchain.tar.bz2"
     PASS=$((PASS + 1))
@@ -450,6 +497,109 @@ if [ ! -f "$HOME/.listenai/listenai-tools.tar.gz" ]; then
     PASS=$((PASS + 1))
 else
     echo -e "  \033[31m[FAIL]\033[0m 下载失败后残留了 listenai-tools.tar.gz"
+    FAIL=$((FAIL + 1))
+fi
+teardown_test
+
+# ── 场景 12: macOS arm64 GCC 使用专用下载包 ──
+echo ""
+echo "── 场景 12: macOS arm64 GCC 使用专用下载包 ──"
+setup_test
+FAKE_BIN_MAC_TC="$TEST_TMPDIR/fake_bin_mac_tc"
+FAKE_TAR="$TEST_TMPDIR/fake-toolchain.tar.gz"
+FAKE_ROOT="$TEST_TMPDIR/fake-root/riscv-gnu-toolchain-macos-arm64-nuclei-2025.02-r1"
+mkdir -p "$FAKE_BIN_MAC_TC" "$FAKE_ROOT/bin"
+cat > "$FAKE_ROOT/bin/riscv64-unknown-elf-gcc" << 'FAKEGCC'
+#!/bin/bash
+echo "riscv64-unknown-elf-gcc (fake mac arm64) 14.2.1"
+FAKEGCC
+chmod +x "$FAKE_ROOT/bin/riscv64-unknown-elf-gcc"
+tar -czf "$FAKE_TAR" -C "$TEST_TMPDIR/fake-root" "riscv-gnu-toolchain-macos-arm64-nuclei-2025.02-r1"
+cat > "$FAKE_BIN_MAC_TC/curl" << 'FAKECURL'
+#!/bin/bash
+out=""
+url=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        http*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+echo "$url" > "$ARCS_TEST_URL_LOG"
+cp "$ARCS_TEST_FAKE_TAR" "$out"
+FAKECURL
+chmod +x "$FAKE_BIN_MAC_TC/curl"
+output=$(ARCS_TEST_HOST_OS=Darwin ARCS_TEST_HOST_ARCH=arm64 ARCS_TEST_FAKE_TAR="$FAKE_TAR" \
+    ARCS_TEST_URL_LOG="$TEST_TMPDIR/url.log" PATH="$FAKE_BIN_MAC_TC:/usr/bin:/bin" \
+    /bin/bash "$SDK_DIR/tools/scripts/prepare_toolchain.sh" "$HOME/.listenai" 2>&1)
+exit_code=$?
+assert_contains "$(cat "$TEST_TMPDIR/url.log")" "mac_arm64/riscv-gnu-toolchain-macos-arm64-nuclei-2025.02-r1.tar.gz" "macOS arm64 URL 拼接正确"
+if [ $exit_code -eq 0 ] && [ -x "$HOME/.listenai/gcc/bin/riscv64-unknown-elf-gcc" ]; then
+    echo -e "  \033[32m[PASS]\033[0m macOS arm64 GCC 解压到 ~/.listenai/gcc"
+    PASS=$((PASS + 1))
+else
+    echo -e "  \033[31m[FAIL]\033[0m macOS arm64 GCC 未正确安装"
+    echo "         输出: $output"
+    FAIL=$((FAIL + 1))
+fi
+teardown_test
+
+# ── 场景 13: macOS arm64 listenai-tools 下载现成包 ──
+echo ""
+echo "── 场景 13: macOS arm64 listenai-tools 下载现成包 ──"
+setup_test
+FAKE_BIN_MAC_LT="$TEST_TMPDIR/fake_bin_mac_lt"
+FAKE_TOOLS_TAR="$TEST_TMPDIR/fake-listenai-tools.tar.gz"
+FAKE_TOOLS_ROOT="$TEST_TMPDIR/fake-tools-root/listenai-tools"
+mkdir -p "$FAKE_BIN_MAC_LT" "$FAKE_TOOLS_ROOT/cmake/bin"
+cat > "$FAKE_TOOLS_ROOT/cmake/bin/cmake" << 'FAKECMAKE'
+#!/bin/bash
+echo "cmake version 3.31.0"
+FAKECMAKE
+chmod +x "$FAKE_TOOLS_ROOT/cmake/bin/cmake"
+tar -czf "$FAKE_TOOLS_TAR" -C "$TEST_TMPDIR/fake-tools-root" "listenai-tools"
+cat > "$FAKE_BIN_MAC_LT/wget" << 'FAKEWGET'
+#!/bin/bash
+out=""
+url=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -O) out="$2"; shift 2 ;;
+        http*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+echo "$url" > "$ARCS_TEST_URL_LOG"
+cp "$ARCS_TEST_FAKE_TAR" "$out"
+FAKEWGET
+chmod +x "$FAKE_BIN_MAC_LT/wget"
+cat > "$FAKE_BIN_MAC_LT/curl" << 'FAKECURL'
+#!/bin/bash
+out=""
+url=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        http*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+echo "$url" > "$ARCS_TEST_URL_LOG"
+cp "$ARCS_TEST_FAKE_TAR" "$out"
+FAKECURL
+chmod +x "$FAKE_BIN_MAC_LT/curl"
+output=$(ARCS_TEST_HOST_OS=Darwin ARCS_TEST_HOST_ARCH=arm64 ARCS_TEST_FAKE_TAR="$FAKE_TOOLS_TAR" \
+    ARCS_TEST_URL_LOG="$TEST_TMPDIR/listenai-tools-url.log" PATH="$FAKE_BIN_MAC_LT:/usr/bin:/bin" \
+    /bin/bash "$SDK_DIR/tools/scripts/prepare_listenai_tools.sh" "$HOME/.listenai" 2>&1)
+exit_code=$?
+assert_contains "$(cat "$TEST_TMPDIR/listenai-tools-url.log")" "dev-tools/mac_arm64/v0.0.1/listenai-tools.tar.gz" "macOS arm64 listenai-tools URL 拼接正确"
+if [ $exit_code -eq 0 ] && [ -x "$HOME/.listenai/listenai-tools/cmake/bin/cmake" ]; then
+    echo -e "  \033[32m[PASS]\033[0m macOS arm64 listenai-tools 解压到 ~/.listenai/listenai-tools"
+    PASS=$((PASS + 1))
+else
+    echo -e "  \033[31m[FAIL]\033[0m macOS arm64 listenai-tools 未正确安装"
+    echo "         输出: $output"
     FAIL=$((FAIL + 1))
 fi
 teardown_test
