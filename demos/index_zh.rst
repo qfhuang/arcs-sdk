@@ -1,7 +1,7 @@
 .. _demos:
 
-示例
-====
+demo示例
+=========
 
 .. toctree::
     :maxdepth: 1
