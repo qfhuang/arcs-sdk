@@ -33,6 +33,10 @@ typedef struct {
 #define EVENT_WIFI_DISCONNECT       2
 #define EVENT_WIFI_STA_CONNECT_FAIL 3
 #define EVENT_WIFI_SCAN_DONE        4
+#define EVENT_WIFI_AP_STARTED       5
+#define EVENT_WIFI_AP_STOPPED       6
+#define EVENT_WIFI_AP_STA_ADD       7
+#define EVENT_WIFI_AP_STA_DEL       8
 
 #define LS_NEVER_TIMEOUT            0xFFFFFFFFU
 

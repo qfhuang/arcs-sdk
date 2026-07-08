@@ -18,6 +18,9 @@ extern "C" {
 typedef wifi_mgr_wifi_encryption_mode_t wifi_manager_encryption_mode_t;
 typedef wifi_mgr_wifi_sta_config_t wifi_mgr_sta_config_t;
 typedef wifi_mgr_wifi_scan_info_t wifi_mgr_scan_info_t;
+typedef wifi_mgr_wifi_ap_config_t wifi_mgr_ap_config_t;
+typedef wifi_mgr_wifi_ap_info_t wifi_mgr_ap_info_t;
+typedef wifi_mgr_wifi_ap_sta_info_t wifi_mgr_ap_sta_info_t;
 
 /**
  * @brief WiFi scan list struct
@@ -42,17 +45,43 @@ typedef enum {
     WIFI_MGR_STA_MAX = 0xFF
 } wifi_mgr_connection_status_t;
 
+typedef enum {
+    WIFI_MGR_AP_STOPPED = 0,
+    WIFI_MGR_AP_STARTED,
+    WIFI_MGR_AP_STARTING,
+    WIFI_MGR_AP_STOPPING,
+    WIFI_MGR_AP_UNKNOWN = 0xFF
+} wifi_mgr_ap_status_t;
+
+typedef enum {
+    WIFI_MGR_AP_EVT_STARTED      = BIT(0),
+    WIFI_MGR_AP_EVT_STOPPED      = BIT(1),
+    WIFI_MGR_AP_EVT_STA_JOINED   = BIT(2),
+    WIFI_MGR_AP_EVT_STA_LEFT     = BIT(3),
+} wifi_mgr_ap_event_t;
+
 typedef struct {
     wifi_mgr_connection_status_t status;
     wifi_mgr_sta_config_t *sta_info;
     int reason;      /* IEEE 802.11 reason code */
 } wifi_mgr_connection_info_t;
 
+typedef struct {
+    wifi_mgr_ap_event_t event;
+    wifi_mgr_ap_info_t *ap_info;
+    wifi_mgr_ap_sta_info_t *sta_info;
+} wifi_mgr_ap_event_info_t;
+
 
 /**
  * @brief WiFi event callback handler type. 
  */
 typedef void (*wifi_mgr_connection_cb_t)(wifi_mgr_connection_info_t *connection_info, void *arg);
+
+/**
+ * @brief WiFi SoftAP event callback handler type.
+ */
+typedef void (*wifi_mgr_ap_event_cb_t)(wifi_mgr_ap_event_info_t *ap_event_info, void *arg);
 
 
 /**
@@ -217,6 +246,92 @@ int wifi_mgr_sta_get_connected_info(wifi_mgr_sta_config_t *sta_info);
  * @return The number of AP information, negative errno code on failure.
  */
 int wifi_mgr_scan_ap(wifi_mgr_scan_info_t *ap_info, uint32_t size, bool asynchronous);
+
+/**
+ * @brief Start WiFi SoftAP mode for provisioning.
+ *
+ * @note SoftAP and STA cannot run at the same time on ARCS. This function returns -EBUSY
+ *       when STA is connecting or connected, and it will not disconnect STA implicitly.
+ * @note Supported V1 security modes are AUTO, OPEN, WPA_PSK and WPA2_PSK.
+ * @note Network interface and DHCP server setup should be handled by the application from
+ *       the AP event callback.
+ *
+ * @param ap_config[in] Pointer to WiFi SoftAP configuration structure
+ * @param asynchronous[in] true: non-blocking request; false: blocking request
+ *
+ * @return 0 if successful, negative errno code on failure.
+ */
+int wifi_mgr_ap_start(const wifi_mgr_ap_config_t *ap_config, bool asynchronous);
+
+/**
+ * @brief Stop WiFi SoftAP mode.
+ *
+ * @param asynchronous[in] true: non-blocking request; false: blocking request
+ *
+ * @return 0 if successful, negative errno code on failure.
+ */
+int wifi_mgr_ap_stop(bool asynchronous);
+
+/**
+ * @brief Check if WiFi SoftAP mode is enabled.
+ *
+ * @return true if SoftAP is enabled, false otherwise.
+ */
+bool wifi_mgr_ap_is_enable(void);
+
+/**
+ * @brief Get WiFi SoftAP status.
+ *
+ * @return SoftAP status of `wifi_mgr_ap_status_t`.
+ */
+wifi_mgr_ap_status_t wifi_mgr_ap_get_status(void);
+
+/**
+ * @brief Get WiFi SoftAP basic information.
+ *
+ * @param ap_info[out] Pointer to WiFi SoftAP information structure
+ *
+ * @return 0 if successful, negative errno code on failure.
+ */
+int wifi_mgr_ap_get_info(wifi_mgr_ap_info_t *ap_info);
+
+/**
+ * @brief Get stations connected to WiFi SoftAP.
+ *
+ * @param sta_list[out] Caller-allocated station list
+ * @param size[in] Maximum number of station entries
+ *
+ * @return The number of station information entries, negative errno code on failure.
+ */
+int wifi_mgr_ap_get_sta_list(wifi_mgr_ap_sta_info_t *sta_list, uint32_t size);
+
+/**
+ * @brief Delete a station connected to WiFi SoftAP.
+ *
+ * @param sta_idx[in] Station index reported by AP station events or get_sta_list
+ *
+ * @return 0 if successful, negative errno code on failure.
+ */
+int wifi_mgr_ap_delete_sta(uint8_t sta_idx);
+
+/**
+ * @brief Add WiFi SoftAP event handler.
+ *
+ * @param ap_event_cb[in] WiFi SoftAP event handler
+ * @param arg[in] User argument
+ *
+ * @return 0 if successful, negative errno code on failure.
+ */
+int wifi_mgr_ap_add_event_cb(wifi_mgr_ap_event_cb_t ap_event_cb, void *arg);
+
+/**
+ * @brief Remove WiFi SoftAP event handler.
+ *
+ * @param ap_event_cb[in] WiFi SoftAP event handler
+ *
+ * @return 0 if successful, negative errno code on failure.
+ */
+int wifi_mgr_ap_remove_event_cb(wifi_mgr_ap_event_cb_t ap_event_cb);
 
 /**
  * @brief Add WiFi scan done event handler 

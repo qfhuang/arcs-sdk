@@ -18,6 +18,7 @@
 
 #define TAG "wifi_mgr"
 #include "lisa_log.h"
+#include "lisa_thread.h"
 #include "lisa_time.h"
 #include <stdio.h>
 
@@ -38,6 +39,10 @@
 
 #ifndef CONFIG_WIFI_MGR_CONNECT_TIMEOUT
 #define CONFIG_WIFI_MGR_CONNECT_TIMEOUT (15000)
+#endif
+
+#ifndef CONFIG_WIFI_MGR_AP_START_TIMEOUT
+#define CONFIG_WIFI_MGR_AP_START_TIMEOUT (10000)
 #endif
 
 #define WIFI_MGR_MALLOC(size) (s_wifi_mgr_obj->mem_ops.malloc(size))
@@ -74,17 +79,25 @@
 #define WIFI_MGR_THREAD_PRIORITY                 CONFIG_WIFI_MGR_THREAD_PRIORITY
 
 #define WIFI_MGR_CONNECTION_EVENT               (WIFI_MGR_WIFI_EVT_STA_CONNECTED | WIFI_MGR_WIFI_EVT_STA_DISCONNECTED | WIFI_MGR_WIFI_EVT_STA_CONNECTING | WIFI_MGR_WIFI_EVT_STA_CONNECTION_FAILED | WIFI_MGR_WIFI_EVT_SCAN_FAILED)
+#define WIFI_MGR_AP_EVENT                       (WIFI_MGR_WIFI_EVT_AP_STARTED | WIFI_MGR_WIFI_EVT_AP_STOPPED | WIFI_MGR_WIFI_EVT_AP_STA_CONNECTED | WIFI_MGR_WIFI_EVT_AP_STA_DISCONNECTED)
 
 typedef struct {
     wifi_mgr_sta_config_t config;
     wifi_mgr_connection_status_t sta_status;
 } wifi_mgr_device_t;
 
+typedef struct {
+    wifi_mgr_ap_config_t config;
+    wifi_mgr_ap_info_t info;
+    wifi_mgr_ap_status_t ap_status;
+} wifi_mgr_ap_device_t;
+
 typedef struct wifi_mgr_event_cb {
     sys_dnode_t node;
     union {
         wifi_mgr_connection_cb_t connection_handler;
         wifi_mgr_scan_done_cb_t scandone_handler;
+        wifi_mgr_ap_event_cb_t ap_event_handler;
         void *handler;
     };
     uint32_t event;
@@ -112,6 +125,7 @@ typedef enum {
 typedef struct {
     wifi_mgr_autoconn_config_t config;
     bool enable;
+    bool operation_in_progress;
     uint32_t base_interval_ms;
     uint32_t current_interval_ms;
     uint32_t no_candidate_streak;
@@ -121,11 +135,13 @@ typedef struct {
 
 typedef struct {
     wifi_mgr_device_t sta_device;
+    wifi_mgr_ap_device_t ap_device;
     wifi_mgr_wifi_event_cb_t wifi_event_cb;
     sys_dlist_t wifi_callback_list;
     wifi_mgr_auto_conn_obj_t *auto_connect_obj;
     int last_connect_fail_error;
     wifi_mgr_manual_autoconn_state_t manual_autoconn_state;
+    uint32_t callback_dispatch_depth;
     void* mutex;
     void* queue;
     bool thread_exit;
@@ -148,12 +164,21 @@ static wifi_mgr_obj_t *s_wifi_mgr_obj = NULL;
 
 
 static int wifi_auto_connect_stop(wifi_mgr_auto_conn_obj_t *auto_connect_obj);
+static int wifi_mgr_auto_connect_stop_sync(void);
+static bool wifi_mgr_autoconnect_begin_operation(void);
+static void wifi_mgr_autoconnect_end_operation(void);
+static int wifi_mgr_wait_autoconnect_idle(uint32_t timeout_ms);
+static bool wifi_mgr_autoconnect_should_run(void);
 static void wifi_mgr_thread(void *arg);
 static void wifi_mgr_fill_connection_info(wifi_mgr_connection_info_t *connection_info,
                                           wifi_mgr_sta_config_t *sta_copy,
                                           void *event_data,
                                           uint32_t data_len,
                                           wifi_mgr_connection_status_t status);
+static bool wifi_mgr_ap_config_equal(const wifi_mgr_ap_config_t *lhs, const wifi_mgr_ap_config_t *rhs);
+static int wifi_mgr_validate_ap_config(const wifi_mgr_ap_config_t *ap_config);
+static int wifi_mgr_require_ap_ops(void);
+static size_t wifi_mgr_strnlen(const char *str, size_t max_len);
 
 /**
  * @brief Validate BSSID format (XX:XX:XX:XX:XX:XX)
@@ -196,6 +221,80 @@ static bool is_valid_bssid_format(const char *bssid)
     }
     
     return true;
+}
+
+static bool wifi_mgr_is_supported_ap_encryption(wifi_mgr_wifi_encryption_mode_t mode)
+{
+    return mode == WIFI_MGR_WIFI_AUTH_AUTO ||
+           mode == WIFI_MGR_WIFI_AUTH_OPEN ||
+           mode == WIFI_MGR_WIFI_AUTH_WPA_PSK ||
+           mode == WIFI_MGR_WIFI_AUTH_WPA2_PSK;
+}
+
+static size_t wifi_mgr_strnlen(const char *str, size_t max_len)
+{
+    const char *end = memchr(str, '\0', max_len);
+    return (end == NULL) ? max_len : (size_t)(end - str);
+}
+
+static int wifi_mgr_validate_ap_config(const wifi_mgr_ap_config_t *ap_config)
+{
+    if (ap_config == NULL) {
+        return -EINVAL;
+    }
+
+    size_t ssid_len = wifi_mgr_strnlen(ap_config->ssid, sizeof(ap_config->ssid));
+    size_t pwd_len = wifi_mgr_strnlen(ap_config->pwd, sizeof(ap_config->pwd));
+    if (ssid_len == 0U || ssid_len >= sizeof(ap_config->ssid) ||
+        pwd_len >= sizeof(ap_config->pwd)) {
+        return -EINVAL;
+    }
+    if (!wifi_mgr_is_supported_ap_encryption(ap_config->encryption_mode)) {
+        return -ENOTSUP;
+    }
+    if (ap_config->encryption_mode == WIFI_MGR_WIFI_AUTH_OPEN && pwd_len > 0U) {
+        return -EINVAL;
+    }
+    if ((ap_config->encryption_mode == WIFI_MGR_WIFI_AUTH_WPA_PSK ||
+         ap_config->encryption_mode == WIFI_MGR_WIFI_AUTH_WPA2_PSK) && pwd_len == 0U) {
+        return -EINVAL;
+    }
+    if (pwd_len > 0U && pwd_len < 8U) {
+        return -EINVAL;
+    }
+    if (ap_config->channel > 13U) {
+        return -EINVAL;
+    }
+    return 0;
+}
+
+static bool wifi_mgr_ap_config_equal(const wifi_mgr_ap_config_t *lhs, const wifi_mgr_ap_config_t *rhs)
+{
+    if (lhs == NULL || rhs == NULL) {
+        return false;
+    }
+
+    return strcmp(lhs->ssid, rhs->ssid) == 0 &&
+           strcmp(lhs->pwd, rhs->pwd) == 0 &&
+           lhs->channel == rhs->channel &&
+           lhs->bandwidth == rhs->bandwidth &&
+           lhs->max_sta_num == rhs->max_sta_num &&
+           lhs->max_inactivity_sec == rhs->max_inactivity_sec &&
+           lhs->encryption_mode == rhs->encryption_mode;
+}
+
+static int wifi_mgr_require_ap_ops(void)
+{
+    WIFI_MGR_CHECK(s_wifi_mgr_obj != NULL, -EIO);
+    if (s_wifi_mgr_obj->wifi_ops.ap_start == NULL ||
+        s_wifi_mgr_obj->wifi_ops.ap_stop == NULL ||
+        s_wifi_mgr_obj->wifi_ops.ap_is_enable == NULL ||
+        s_wifi_mgr_obj->wifi_ops.ap_get_info == NULL ||
+        s_wifi_mgr_obj->wifi_ops.ap_get_sta_list == NULL ||
+        s_wifi_mgr_obj->wifi_ops.ap_delete_sta == NULL) {
+        return -ENOTSUP;
+    }
+    return 0;
 }
 
 uint32_t wifi_mgr_autoconn_next_interval_ms(uint32_t base_interval_ms,
@@ -431,6 +530,34 @@ static void wifi_mgr_dispatch_user_callbacks(wifi_mgr_wifi_event_t event, void *
             } else {
                 LISA_LOGW(TAG, "Scan done event missing scan list payload");
             }
+        } else if (event & WIFI_MGR_AP_EVENT) {
+            wifi_mgr_ap_event_info_t ap_event_info = {0};
+            wifi_mgr_ap_info_t ap_info_copy = {0};
+            wifi_mgr_ap_sta_info_t sta_info_copy = {0};
+
+            if (event & WIFI_MGR_WIFI_EVT_AP_STARTED) {
+                ap_event_info.event = WIFI_MGR_AP_EVT_STARTED;
+                if (event_data != NULL && data_len >= sizeof(wifi_mgr_ap_info_t)) {
+                    memcpy(&ap_info_copy, event_data, sizeof(ap_info_copy));
+                    ap_event_info.ap_info = &ap_info_copy;
+                }
+            } else if (event & WIFI_MGR_WIFI_EVT_AP_STOPPED) {
+                ap_event_info.event = WIFI_MGR_AP_EVT_STOPPED;
+            } else if (event & WIFI_MGR_WIFI_EVT_AP_STA_CONNECTED) {
+                ap_event_info.event = WIFI_MGR_AP_EVT_STA_JOINED;
+                if (event_data != NULL && data_len >= sizeof(wifi_mgr_ap_sta_info_t)) {
+                    memcpy(&sta_info_copy, event_data, sizeof(sta_info_copy));
+                    ap_event_info.sta_info = &sta_info_copy;
+                }
+            } else if (event & WIFI_MGR_WIFI_EVT_AP_STA_DISCONNECTED) {
+                ap_event_info.event = WIFI_MGR_AP_EVT_STA_LEFT;
+                if (event_data != NULL && data_len >= sizeof(wifi_mgr_ap_sta_info_t)) {
+                    memcpy(&sta_info_copy, event_data, sizeof(sta_info_copy));
+                    ap_event_info.sta_info = &sta_info_copy;
+                }
+            }
+
+            entry->ap_event_handler(&ap_event_info, entry->arg);
         } else if (event & WIFI_MGR_WIFI_EVT_STA_CONNECTION_FAILED) {
             wifi_mgr_connect_fail_info_t fail_info = {
                 .error_code = -1,
@@ -532,8 +659,29 @@ static void wifi_event_handler(wifi_mgr_wifi_event_t events, void *event_data, u
         wifi_mgr_auto_connect_start(&s_wifi_mgr_obj->auto_connect_obj->config);
         s_wifi_mgr_obj->manual_autoconn_state = WIFI_MGR_AUTOCONN_MANUAL_IDLE;
     }
-    
+
+    if (events & WIFI_MGR_WIFI_EVT_AP_STARTED) {
+        s_wifi_mgr_obj->ap_device.ap_status = WIFI_MGR_AP_STARTED;
+        if (event_data != NULL && data_len >= sizeof(wifi_mgr_ap_info_t)) {
+            memcpy(&s_wifi_mgr_obj->ap_device.info, event_data, sizeof(wifi_mgr_ap_info_t));
+        }
+    }
+    if (events & WIFI_MGR_WIFI_EVT_AP_STOPPED) {
+        s_wifi_mgr_obj->ap_device.ap_status = WIFI_MGR_AP_STOPPED;
+        memset(&s_wifi_mgr_obj->ap_device.info, 0, sizeof(s_wifi_mgr_obj->ap_device.info));
+    }
+
+    WIFI_MGR_MUTEX_LOCK();
+    s_wifi_mgr_obj->callback_dispatch_depth++;
+    WIFI_MGR_MUTEX_UNLOCK();
     wifi_mgr_dispatch_user_callbacks(events, event_data, data_len);
+    if (s_wifi_mgr_obj != NULL) {
+        WIFI_MGR_MUTEX_LOCK();
+        if (s_wifi_mgr_obj->callback_dispatch_depth > 0U) {
+            s_wifi_mgr_obj->callback_dispatch_depth--;
+        }
+        WIFI_MGR_MUTEX_UNLOCK();
+    }
 }
 
 static int wifi_cb_list_add_item(wifi_mgr_wifi_event_t event, void *event_handler, void* arg)
@@ -555,6 +703,7 @@ static int wifi_cb_list_add_item(wifi_mgr_wifi_event_t event, void *event_handle
 
 static int wifi_cb_list_remove_item(wifi_mgr_wifi_event_t event, void *event_handler)
 {
+    WIFI_MGR_CHECK(s_wifi_mgr_obj != NULL, -EIO);
     WIFI_MGR_MUTEX_LOCK();
     wifi_mgr_event_cb_t *removed_node = NULL;
     wifi_mgr_event_cb_t *entry, *next;
@@ -635,6 +784,7 @@ int wifi_mgr_init(wifi_mgr_ops_t *ops)
     memcpy(&s_wifi_mgr_obj->wifi_ops, ops->wifi_ops, sizeof(wifi_manager_wifi_ops_t));
 
     s_wifi_mgr_obj->sta_device.sta_status = WIFI_MGR_STA_DISCONNECTED;
+    s_wifi_mgr_obj->ap_device.ap_status = WIFI_MGR_AP_STOPPED;
 
     sys_dlist_init(&s_wifi_mgr_obj->wifi_callback_list);
 
@@ -651,7 +801,8 @@ int wifi_mgr_init(wifi_mgr_ops_t *ops)
                                             WIFI_MGR_WIFI_EVT_STA_CONNECTING |
                                             WIFI_MGR_WIFI_EVT_STA_CONNECTION_FAILED |
                                             WIFI_MGR_WIFI_EVT_SCAN_FAILED |
-                                            WIFI_MGR_WIFI_EVT_SCAN_DONE;
+                                            WIFI_MGR_WIFI_EVT_SCAN_DONE |
+                                            WIFI_MGR_AP_EVENT;
     s_wifi_mgr_obj->wifi_event_cb.arg = NULL;
     ret = s_wifi_mgr_obj->wifi_ops.add_callback(&s_wifi_mgr_obj->wifi_event_cb);
     if (ret != 0) {
@@ -828,6 +979,14 @@ int wifi_mgr_sta_connect(wifi_mgr_sta_config_t *sta_config, bool asynchronous)
     WIFI_MGR_CHECK(s_wifi_mgr_obj != NULL, -EIO);
     WIFI_MGR_CHECK(sta_config != NULL, -EINVAL);
 
+    if (s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STARTED ||
+        s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STARTING ||
+        s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STOPPING ||
+        (s_wifi_mgr_obj->wifi_ops.ap_is_enable != NULL && s_wifi_mgr_obj->wifi_ops.ap_is_enable())) {
+        LISA_LOGW(TAG, "SoftAP is active, station connect not allowed");
+        return -EBUSY;
+    }
+
     uint32_t wait = asynchronous ? LISA_NO_WAIT : CONFIG_WIFI_MGR_CONNECT_TIMEOUT;
     LISA_LOGD(TAG, "start to connect ssid: %s, pwd: %s", sta_config->ssid, sta_config->pwd);
     LISA_LOGI(TAG, "wifi_mgr_sta_connect: pmk_valid: %d", sta_config->pmk_valid);
@@ -912,6 +1071,13 @@ int wifi_mgr_sta_get_connected_info(wifi_mgr_sta_config_t *sta_info)
 int wifi_mgr_scan_ap(wifi_mgr_scan_info_t *ap_info, uint32_t size, bool asynchronous)
 {
     WIFI_MGR_CHECK(s_wifi_mgr_obj != NULL, -EIO);
+    if (s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STARTED ||
+        s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STARTING ||
+        s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STOPPING ||
+        (s_wifi_mgr_obj->wifi_ops.ap_is_enable != NULL && s_wifi_mgr_obj->wifi_ops.ap_is_enable())) {
+        LISA_LOGW(TAG, "SoftAP is active, scan not allowed");
+        return -EBUSY;
+    }
     if (!s_wifi_mgr_obj->wifi_ops.sta_is_enable()) {
         LISA_LOGW(TAG, "STA is disabled, scan not allowed");
         return -ENODEV;
@@ -924,6 +1090,206 @@ int wifi_mgr_scan_ap(wifi_mgr_scan_info_t *ap_info, uint32_t size, bool asynchro
         LISA_LOGW(TAG, "Scan failed, ret: %d", ret);
     }
     return ret;
+}
+
+int wifi_mgr_ap_start(const wifi_mgr_ap_config_t *ap_config, bool asynchronous)
+{
+    int ret;
+    bool restore_auto_connect = false;
+
+    WIFI_MGR_CHECK(s_wifi_mgr_obj != NULL, -EIO);
+    ret = wifi_mgr_validate_ap_config(ap_config);
+    if (ret != 0) {
+        return ret;
+    }
+    ret = wifi_mgr_require_ap_ops();
+    if (ret != 0) {
+        return ret;
+    }
+
+    if (s_wifi_mgr_obj->sta_device.sta_status == WIFI_MGR_STA_CONNECTED ||
+        s_wifi_mgr_obj->sta_device.sta_status == WIFI_MGR_STA_CONNECTING) {
+        LISA_LOGW(TAG, "STA is active, SoftAP start not allowed");
+        return -EBUSY;
+    }
+    if (s_wifi_mgr_obj->wifi_ops.sta_get_status != NULL) {
+        wifi_mgr_wifi_status_t sta_status = s_wifi_mgr_obj->wifi_ops.sta_get_status();
+        if (sta_status == WIFI_MGR_WIFI_STATUS_STA_CONNECTED ||
+            sta_status == WIFI_MGR_WIFI_STATUS_STA_CONNECTING) {
+            LISA_LOGW(TAG, "STA status is active, SoftAP start not allowed");
+            return -EBUSY;
+        }
+    }
+    if (s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STARTING ||
+        s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STOPPING) {
+        return -EBUSY;
+    }
+    if (s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STARTED ||
+        s_wifi_mgr_obj->wifi_ops.ap_is_enable()) {
+        if (s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STARTED &&
+            wifi_mgr_ap_config_equal(&s_wifi_mgr_obj->ap_device.config, ap_config)) {
+            return 0;
+        }
+        return -EBUSY;
+    }
+
+    if (s_wifi_mgr_obj->auto_connect_obj != NULL && s_wifi_mgr_obj->auto_connect_obj->enable) {
+        ret = wifi_mgr_auto_connect_stop_sync();
+        if (ret != 0) {
+            s_wifi_mgr_obj->auto_connect_obj->enable = true;
+            return ret;
+        }
+        s_wifi_mgr_obj->manual_autoconn_state = WIFI_MGR_AUTOCONN_MANUAL_IDLE;
+        restore_auto_connect = true;
+    }
+
+    memcpy(&s_wifi_mgr_obj->ap_device.config, ap_config, sizeof(*ap_config));
+    s_wifi_mgr_obj->ap_device.ap_status = WIFI_MGR_AP_STARTING;
+
+    uint32_t wait = asynchronous ? LISA_NO_WAIT : CONFIG_WIFI_MGR_AP_START_TIMEOUT;
+    ret = s_wifi_mgr_obj->wifi_ops.ap_start(ap_config, wait);
+    if (ret != 0) {
+        s_wifi_mgr_obj->ap_device.ap_status = WIFI_MGR_AP_STOPPED;
+        if (restore_auto_connect && s_wifi_mgr_obj->auto_connect_obj != NULL) {
+            int restore_ret = wifi_mgr_auto_connect_start(&s_wifi_mgr_obj->auto_connect_obj->config);
+            if (restore_ret != 0) {
+                LISA_LOGW(TAG, "Restore auto connect failed, ret: %d", restore_ret);
+            }
+        }
+        LISA_LOGW(TAG, "SoftAP start failed, ret: %d", ret);
+        return ret;
+    }
+
+    if (!asynchronous) {
+        s_wifi_mgr_obj->ap_device.ap_status = WIFI_MGR_AP_STARTED;
+        if (s_wifi_mgr_obj->wifi_ops.ap_get_info != NULL) {
+            (void)s_wifi_mgr_obj->wifi_ops.ap_get_info(&s_wifi_mgr_obj->ap_device.info);
+        }
+    }
+    return 0;
+}
+
+int wifi_mgr_ap_stop(bool asynchronous)
+{
+    int ret;
+
+    WIFI_MGR_CHECK(s_wifi_mgr_obj != NULL, -EIO);
+    ret = wifi_mgr_require_ap_ops();
+    if (ret != 0) {
+        return ret;
+    }
+
+    if (s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STOPPED &&
+        !s_wifi_mgr_obj->wifi_ops.ap_is_enable()) {
+        return 0;
+    }
+    if (s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STARTING) {
+        return -EBUSY;
+    }
+    if (s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STOPPING) {
+        return 0;
+    }
+
+    s_wifi_mgr_obj->ap_device.ap_status = WIFI_MGR_AP_STOPPING;
+    uint32_t wait = asynchronous ? LISA_NO_WAIT : CONFIG_WIFI_MGR_AP_START_TIMEOUT;
+    ret = s_wifi_mgr_obj->wifi_ops.ap_stop(wait);
+    if (ret != 0) {
+        s_wifi_mgr_obj->ap_device.ap_status = WIFI_MGR_AP_STARTED;
+        LISA_LOGW(TAG, "SoftAP stop failed, ret: %d", ret);
+        return ret;
+    }
+
+    if (!asynchronous) {
+        s_wifi_mgr_obj->ap_device.ap_status = WIFI_MGR_AP_STOPPED;
+        memset(&s_wifi_mgr_obj->ap_device.info, 0, sizeof(s_wifi_mgr_obj->ap_device.info));
+    }
+    return 0;
+}
+
+bool wifi_mgr_ap_is_enable(void)
+{
+    if (s_wifi_mgr_obj == NULL ||
+        s_wifi_mgr_obj->wifi_ops.ap_is_enable == NULL) {
+        return false;
+    }
+    return s_wifi_mgr_obj->wifi_ops.ap_is_enable();
+}
+
+wifi_mgr_ap_status_t wifi_mgr_ap_get_status(void)
+{
+    if (s_wifi_mgr_obj == NULL) {
+        return WIFI_MGR_AP_STOPPED;
+    }
+    if (s_wifi_mgr_obj->wifi_ops.ap_is_enable != NULL && s_wifi_mgr_obj->wifi_ops.ap_is_enable()) {
+        if (s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STOPPED) {
+            s_wifi_mgr_obj->ap_device.ap_status = WIFI_MGR_AP_STARTED;
+        }
+    } else if (s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STARTED) {
+        s_wifi_mgr_obj->ap_device.ap_status = WIFI_MGR_AP_STOPPED;
+    }
+    return s_wifi_mgr_obj->ap_device.ap_status;
+}
+
+int wifi_mgr_ap_get_info(wifi_mgr_ap_info_t *ap_info)
+{
+    int ret;
+
+    WIFI_MGR_CHECK(s_wifi_mgr_obj != NULL, -EIO);
+    WIFI_MGR_CHECK(ap_info != NULL, -EINVAL);
+    ret = wifi_mgr_require_ap_ops();
+    if (ret != 0) {
+        return ret;
+    }
+    if (s_wifi_mgr_obj->ap_device.ap_status != WIFI_MGR_AP_STARTED &&
+        !s_wifi_mgr_obj->wifi_ops.ap_is_enable()) {
+        return -ENODEV;
+    }
+    return s_wifi_mgr_obj->wifi_ops.ap_get_info(ap_info);
+}
+
+int wifi_mgr_ap_get_sta_list(wifi_mgr_ap_sta_info_t *sta_list, uint32_t size)
+{
+    int ret;
+
+    WIFI_MGR_CHECK(s_wifi_mgr_obj != NULL, -EIO);
+    WIFI_MGR_CHECK(sta_list != NULL || size == 0U, -EINVAL);
+    ret = wifi_mgr_require_ap_ops();
+    if (ret != 0) {
+        return ret;
+    }
+    if (s_wifi_mgr_obj->ap_device.ap_status != WIFI_MGR_AP_STARTED &&
+        !s_wifi_mgr_obj->wifi_ops.ap_is_enable()) {
+        return -ENODEV;
+    }
+    return s_wifi_mgr_obj->wifi_ops.ap_get_sta_list(sta_list, size);
+}
+
+int wifi_mgr_ap_delete_sta(uint8_t sta_idx)
+{
+    int ret;
+
+    WIFI_MGR_CHECK(s_wifi_mgr_obj != NULL, -EIO);
+    ret = wifi_mgr_require_ap_ops();
+    if (ret != 0) {
+        return ret;
+    }
+    if (s_wifi_mgr_obj->ap_device.ap_status != WIFI_MGR_AP_STARTED &&
+        !s_wifi_mgr_obj->wifi_ops.ap_is_enable()) {
+        return -ENODEV;
+    }
+    return s_wifi_mgr_obj->wifi_ops.ap_delete_sta(sta_idx);
+}
+
+int wifi_mgr_ap_add_event_cb(wifi_mgr_ap_event_cb_t ap_event_cb, void *arg)
+{
+    WIFI_MGR_CHECK(ap_event_cb != NULL, -EINVAL);
+    return wifi_cb_list_add_item(WIFI_MGR_AP_EVENT, ap_event_cb, arg);
+}
+
+int wifi_mgr_ap_remove_event_cb(wifi_mgr_ap_event_cb_t ap_event_cb)
+{
+    WIFI_MGR_CHECK(ap_event_cb != NULL, -EINVAL);
+    return wifi_cb_list_remove_item(WIFI_MGR_AP_EVENT, ap_event_cb);
 }
 
 int wifi_mgr_add_scan_done_cb(wifi_mgr_scan_done_cb_t scandone_cb, void *arg)
@@ -1116,6 +1482,9 @@ static wifi_mgr_autoconn_cycle_result_t autoconnect_work_handler(void)
     if(!s_wifi_mgr_obj->wifi_ops.sta_is_enable()){
         return WIFI_MGR_AUTOCONN_CYCLE_NO_CANDIDATE;
     }
+    if (!wifi_mgr_autoconnect_should_run()) {
+        return WIFI_MGR_AUTOCONN_CYCLE_NO_CANDIDATE;
+    }
     /* Do nothing if sta is already connected */
     if(s_wifi_mgr_obj->sta_device.sta_status == WIFI_MGR_STA_CONNECTED){
         return WIFI_MGR_AUTOCONN_CYCLE_SUCCESS;
@@ -1133,7 +1502,12 @@ static wifi_mgr_autoconn_cycle_result_t autoconnect_work_handler(void)
         return WIFI_MGR_AUTOCONN_CYCLE_NO_CANDIDATE;
     }
 
+    if (!wifi_mgr_autoconnect_begin_operation()) {
+        WIFI_MGR_FREE(aps_info);
+        return WIFI_MGR_AUTOCONN_CYCLE_NO_CANDIDATE;
+    }
     ap_num = s_wifi_mgr_obj->wifi_ops.scan_ap(aps_info, nb_ap, LISA_WAIT_FOREVER);
+    wifi_mgr_autoconnect_end_operation();
     LISA_LOGI(TAG, "wifi scan ap_num: %d", ap_num);
 
     if (ap_num <= 0) {
@@ -1204,17 +1578,31 @@ static wifi_mgr_autoconn_cycle_result_t autoconnect_work_handler(void)
         }
         
         LISA_LOGI(TAG, "Attempt %d/%d: Trying to connect to %s (%s)", attempt + 1, max_attempts, best_ap.ssid, best_ap.bssid);
+        if (!wifi_mgr_autoconnect_should_run()) {
+            break;
+        }
         
         uint64_t connect_start_ms = lisa_os_get_tick_ms();
         s_wifi_mgr_obj->last_connect_fail_error = 0;
+        if (!wifi_mgr_autoconnect_begin_operation()) {
+            break;
+        }
         ret = s_wifi_mgr_obj->wifi_ops.sta_connect(&best_ap, CONFIG_WIFI_MGR_AUTO_CONNECT_TIMEOUT_MS);
+        wifi_mgr_autoconnect_end_operation();
         if (ret != 0 && best_ap.pmk_valid) {
             LISA_LOGW(TAG, "Last connection failed, retry without PMK for ssid: %s, bssid: %s",
                       best_ap.ssid, best_ap.bssid);
             best_ap.pmk_valid = 0;
             memset(best_ap.pmk, 0, sizeof(best_ap.pmk));
             s_wifi_mgr_obj->last_connect_fail_error = 0;
+            if (!wifi_mgr_autoconnect_should_run()) {
+                break;
+            }
+            if (!wifi_mgr_autoconnect_begin_operation()) {
+                break;
+            }
             ret = s_wifi_mgr_obj->wifi_ops.sta_connect(&best_ap, CONFIG_WIFI_MGR_AUTO_CONNECT_TIMEOUT_MS);
+            wifi_mgr_autoconnect_end_operation();
         }
         if (ret == 0) {
             uint64_t connect_cost_ms = lisa_os_get_tick_ms() - connect_start_ms;
@@ -1252,8 +1640,116 @@ static wifi_mgr_autoconn_cycle_result_t autoconnect_work_handler(void)
 
 static int wifi_auto_connect_stop(wifi_mgr_auto_conn_obj_t *auto_connect_obj)
 {
+    if (auto_connect_obj != NULL) {
+        auto_connect_obj->enable = false;
+    }
 
     return 0;
+}
+
+static int wifi_mgr_auto_connect_stop_sync(void)
+{
+    int ret;
+
+    if (s_wifi_mgr_obj == NULL) {
+        return -EAGAIN;
+    }
+
+    wifi_auto_connect_stop(s_wifi_mgr_obj->auto_connect_obj);
+    ret = wifi_mgr_auto_connect_stop();
+    if (ret != 0) {
+        return ret;
+    }
+
+    return wifi_mgr_wait_autoconnect_idle(CONFIG_WIFI_MGR_AP_START_TIMEOUT);
+}
+
+static bool wifi_mgr_autoconnect_begin_operation(void)
+{
+    bool should_run = false;
+
+    if (s_wifi_mgr_obj == NULL) {
+        return false;
+    }
+
+    WIFI_MGR_MUTEX_LOCK();
+    if (s_wifi_mgr_obj->auto_connect_obj != NULL &&
+        s_wifi_mgr_obj->auto_connect_obj->enable &&
+        s_wifi_mgr_obj->ap_device.ap_status != WIFI_MGR_AP_STARTED &&
+        s_wifi_mgr_obj->ap_device.ap_status != WIFI_MGR_AP_STARTING &&
+        s_wifi_mgr_obj->ap_device.ap_status != WIFI_MGR_AP_STOPPING) {
+        s_wifi_mgr_obj->auto_connect_obj->operation_in_progress = true;
+        should_run = true;
+    }
+    WIFI_MGR_MUTEX_UNLOCK();
+
+    return should_run;
+}
+
+static void wifi_mgr_autoconnect_end_operation(void)
+{
+    if (s_wifi_mgr_obj == NULL || s_wifi_mgr_obj->auto_connect_obj == NULL) {
+        return;
+    }
+
+    WIFI_MGR_MUTEX_LOCK();
+    if (s_wifi_mgr_obj->auto_connect_obj != NULL) {
+        s_wifi_mgr_obj->auto_connect_obj->operation_in_progress = false;
+    }
+    WIFI_MGR_MUTEX_UNLOCK();
+}
+
+static int wifi_mgr_wait_autoconnect_idle(uint32_t timeout_ms)
+{
+    uint32_t waited_ms = 0U;
+
+    while (s_wifi_mgr_obj != NULL && s_wifi_mgr_obj->auto_connect_obj != NULL) {
+        bool in_progress;
+        bool dispatching_callback;
+
+        WIFI_MGR_MUTEX_LOCK();
+        in_progress = s_wifi_mgr_obj->auto_connect_obj->operation_in_progress;
+        dispatching_callback = s_wifi_mgr_obj->callback_dispatch_depth > 0U;
+        WIFI_MGR_MUTEX_UNLOCK();
+
+        if (!in_progress) {
+            return 0;
+        }
+        if (dispatching_callback) {
+            return -EBUSY;
+        }
+        if (timeout_ms != LISA_WAIT_FOREVER && waited_ms >= timeout_ms) {
+            return -ETIMEDOUT;
+        }
+        lisa_thread_mdelay(1);
+        if (timeout_ms != LISA_WAIT_FOREVER) {
+            waited_ms++;
+        }
+    }
+
+    return 0;
+}
+
+static bool wifi_mgr_autoconnect_should_run(void)
+{
+    if (s_wifi_mgr_obj == NULL ||
+        s_wifi_mgr_obj->auto_connect_obj == NULL ||
+        !s_wifi_mgr_obj->auto_connect_obj->enable) {
+        return false;
+    }
+
+    if (s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STARTED ||
+        s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STARTING ||
+        s_wifi_mgr_obj->ap_device.ap_status == WIFI_MGR_AP_STOPPING) {
+        return false;
+    }
+
+    if (s_wifi_mgr_obj->wifi_ops.ap_is_enable != NULL &&
+        s_wifi_mgr_obj->wifi_ops.ap_is_enable()) {
+        return false;
+    }
+
+    return true;
 }
 
 int wifi_mgr_auto_connect_start(wifi_mgr_autoconn_config_t *autoconn_config)
@@ -1383,7 +1879,7 @@ static void wifi_mgr_thread(void *arg){
             }
         }
         
-        if(s_wifi_mgr_obj->auto_connect_obj && s_wifi_mgr_obj->auto_connect_obj->enable){
+        if(wifi_mgr_autoconnect_should_run()){
             wifi_mgr_autoconn_cycle_result_t cycle = autoconnect_work_handler();
             if (cycle == WIFI_MGR_AUTOCONN_CYCLE_NO_CANDIDATE) {
                 s_wifi_mgr_obj->auto_connect_obj->no_candidate_streak++;

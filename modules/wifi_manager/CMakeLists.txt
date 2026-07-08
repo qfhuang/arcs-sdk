@@ -44,9 +44,10 @@ if(CONFIG_WIFI_MANAGER_OS_LISA)
   )
 endif()
 
-if(CONFIG_WIFI_MANAGER_WIFI_TYPE_STATION)
-  target_compile_definitions(wifi_manager PRIVATE CONFIG_WIFI_DEV_STATION)
-endif()
+target_compile_definitions(wifi_manager PRIVATE
+    CONFIG_WIFI_DEV_STATION
+    CONFIG_WIFI_DEV_AP
+)
 
 
 target_link_libraries(wifi_manager PUBLIC hal)

@@ -1,0 +1,7 @@
+tests:
+  samples.network.wifi.softap:
+    platform:
+      - arcs_evb
+    log_analyzer:
+      type: "regex"
+      pattern: "SoftAP started"

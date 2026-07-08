@@ -35,6 +35,7 @@ typedef void (*lisa_thread_entry_t)(void *);
 
 lisa_thread_t *lisa_thread_create(const lisa_thread_attr_t *, lisa_thread_entry_t, void *arg);
 lisa_err_t lisa_thread_delete(lisa_thread_t *thread);
+lisa_err_t lisa_thread_mdelay(uint32_t ms);
 
 #ifdef __cplusplus
 }

@@ -31,6 +31,10 @@ static bool s_event_cb_called = false;
 static wifi_mgr_wifi_event_t s_last_event = 0;
 static wifi_mgr_connect_fail_info_t s_last_fail_info;
 static bool s_last_fail_info_valid = false;
+static bool s_ap_cb_called = false;
+static wifi_mgr_ap_event_t s_last_ap_event = 0;
+static wifi_mgr_ap_info_t s_last_ap_info;
+static wifi_mgr_ap_sta_info_t s_last_ap_sta_info;
 
 static void test_connection_cb(wifi_mgr_connection_info_t *info, void *arg)
 {
@@ -62,6 +66,24 @@ static void test_wifi_event_cb(wifi_mgr_wifi_event_t event, void *event_data, ui
     } else if (event_data_len >= sizeof(wifi_mgr_connect_fail_info_t)) {
         memcpy(&s_last_fail_info, event_data, sizeof(s_last_fail_info));
         s_last_fail_info_valid = true;
+    }
+}
+
+static void test_ap_event_cb(wifi_mgr_ap_event_info_t *info, void *arg)
+{
+    (void)arg;
+    s_ap_cb_called = true;
+    memset(&s_last_ap_info, 0, sizeof(s_last_ap_info));
+    memset(&s_last_ap_sta_info, 0, sizeof(s_last_ap_sta_info));
+    if (info == NULL) {
+        return;
+    }
+    s_last_ap_event = info->event;
+    if (info->ap_info != NULL) {
+        memcpy(&s_last_ap_info, info->ap_info, sizeof(s_last_ap_info));
+    }
+    if (info->sta_info != NULL) {
+        memcpy(&s_last_ap_sta_info, info->sta_info, sizeof(s_last_ap_sta_info));
     }
 }
 
@@ -116,6 +138,10 @@ static void teardown_wifi_manager(void)
     s_last_event = 0;
     memset(&s_last_fail_info, 0, sizeof(s_last_fail_info));
     s_last_fail_info_valid = false;
+    s_ap_cb_called = false;
+    s_last_ap_event = 0;
+    memset(&s_last_ap_info, 0, sizeof(s_last_ap_info));
+    memset(&s_last_ap_sta_info, 0, sizeof(s_last_ap_sta_info));
     mock_event_group_reset();
 }
 
@@ -424,6 +450,172 @@ void test_wifi_connect_then_immediate_disconnect_returns_econnreset(void)
     TEST_ASSERT_EQUAL(-ECONNRESET, ret);
 }
 
+void test_wifi_ap_start_maps_config_to_arcs_hal(void)
+{
+    wifi_mgr_ap_config_t cfg = {
+        .ssid = "ProvisionAP",
+        .pwd = "12345678",
+        .channel = 6,
+        .max_sta_num = 2,
+        .max_inactivity_sec = 30,
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+    wifi_ap_info_t ap_info = {
+        .ssid = "ProvisionAP",
+        .pwd = "12345678",
+        .bssid = {0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc},
+        .security = WIFI_SEC_WPA2_PSK,
+        .channel = 6,
+    };
+
+    mock_wifi_api_set_ap_info(&ap_info);
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&cfg, false));
+    TEST_ASSERT_TRUE(mock_wifi_api_has_last_ap_cfg());
+    TEST_ASSERT_EQUAL(1, wifi_ap_start_fake.call_count);
+    TEST_ASSERT_EQUAL(1, wifi_ap_max_sta_num_fake.call_count);
+    TEST_ASSERT_EQUAL(2, wifi_ap_max_sta_num_fake.arg0_val);
+
+    const wifi_ap_cfg_params_t *last_cfg = mock_wifi_api_get_last_ap_cfg();
+    TEST_ASSERT_NOT_NULL(last_cfg);
+    TEST_ASSERT_EQUAL_STRING("ProvisionAP", (const char *)last_cfg->ssid);
+    TEST_ASSERT_EQUAL_STRING("12345678", (const char *)last_cfg->pwd);
+    TEST_ASSERT_EQUAL(WIFI_SEC_WPA2_PSK, last_cfg->sec);
+    TEST_ASSERT_EQUAL(6, last_cfg->channel);
+    TEST_ASSERT_EQUAL(30, last_cfg->ap_max_inactivity);
+}
+
+void test_wifi_ap_start_timeout_should_stop_hal(void)
+{
+    wifi_mgr_ap_config_t cfg = {
+        .ssid = "ProvisionAP",
+        .pwd = "12345678",
+        .channel = 6,
+        .max_sta_num = 2,
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+
+    mock_event_group_set_wait_return(0);
+
+    TEST_ASSERT_EQUAL(-ETIMEDOUT, wifi_mgr_ap_start(&cfg, false));
+    TEST_ASSERT_EQUAL(1, wifi_ap_start_fake.call_count);
+    TEST_ASSERT_EQUAL(1, wifi_ap_stop_fake.call_count);
+    TEST_ASSERT_FALSE(wifi_mgr_ap_is_enable());
+}
+
+void test_wifi_ap_started_event_reports_basic_info(void)
+{
+    wifi_ap_info_t ap_info = {
+        .ssid = "ProvisionAP",
+        .pwd = "12345678",
+        .bssid = {0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc},
+        .security = WIFI_SEC_WPA2_PSK,
+        .channel = 6,
+    };
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_add_event_cb(test_ap_event_cb, NULL));
+    mock_wifi_api_set_ap_info(&ap_info);
+
+    mock_ls_event_trigger(EVENT_WIFI, EVENT_WIFI_AP_STARTED, NULL);
+
+    TEST_ASSERT_TRUE(s_ap_cb_called);
+    TEST_ASSERT_EQUAL(WIFI_MGR_AP_EVT_STARTED, s_last_ap_event);
+    TEST_ASSERT_EQUAL_STRING("ProvisionAP", s_last_ap_info.ssid);
+    TEST_ASSERT_EQUAL_STRING("12:34:56:78:9a:bc", s_last_ap_info.bssid);
+    TEST_ASSERT_EQUAL(6, s_last_ap_info.channel);
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_remove_event_cb(test_ap_event_cb));
+}
+
+void test_wifi_ap_started_event_falls_back_to_start_config(void)
+{
+    wifi_mgr_ap_config_t cfg = {
+        .ssid = "ProvisionAP",
+        .pwd = "12345678",
+        .channel = 6,
+        .max_sta_num = 2,
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_add_event_cb(test_ap_event_cb, NULL));
+    mock_wifi_api_set_ap_info(NULL);
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&cfg, false));
+    s_ap_cb_called = false;
+    memset(&s_last_ap_info, 0, sizeof(s_last_ap_info));
+
+    mock_ls_event_trigger(EVENT_WIFI, EVENT_WIFI_AP_STARTED, NULL);
+
+    TEST_ASSERT_TRUE(s_ap_cb_called);
+    TEST_ASSERT_EQUAL(WIFI_MGR_AP_EVT_STARTED, s_last_ap_event);
+    TEST_ASSERT_EQUAL_STRING("ProvisionAP", s_last_ap_info.ssid);
+    TEST_ASSERT_EQUAL_STRING("26:48:6b:c9:53:4d", s_last_ap_info.bssid);
+    TEST_ASSERT_EQUAL(6, s_last_ap_info.channel);
+    TEST_ASSERT_EQUAL(WIFI_MGR_WIFI_AUTH_WPA2_PSK, s_last_ap_info.encryption_mode);
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_remove_event_cb(test_ap_event_cb));
+}
+
+void test_wifi_ap_sta_add_event_reports_mac_without_ip_dependency(void)
+{
+    event_ap_sta_add_param_t add_evt = {
+        .sta_idx = 1,
+    };
+    wifi_sta_basic_info_t sta_info = {
+        .sta_idx = 1,
+        .is_used = 1,
+        .sta_mac = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
+        .aid = 3,
+    };
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_add_event_cb(test_ap_event_cb, NULL));
+    mock_wifi_api_set_ap_sta_info(1, &sta_info);
+
+    mock_ls_event_trigger(EVENT_WIFI, EVENT_WIFI_AP_STA_ADD, &add_evt);
+
+    TEST_ASSERT_TRUE(s_ap_cb_called);
+    TEST_ASSERT_EQUAL(WIFI_MGR_AP_EVT_STA_JOINED, s_last_ap_event);
+    TEST_ASSERT_EQUAL(1, s_last_ap_sta_info.sta_idx);
+    TEST_ASSERT_TRUE(s_last_ap_sta_info.is_used);
+    TEST_ASSERT_EQUAL_STRING("aa:bb:cc:dd:ee:ff", s_last_ap_sta_info.mac);
+    TEST_ASSERT_EQUAL(3, s_last_ap_sta_info.aid);
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_remove_event_cb(test_ap_event_cb));
+}
+
+void test_wifi_ap_sta_del_event_reports_cached_mac_without_ip_dependency(void)
+{
+    event_ap_sta_add_param_t add_evt = {
+        .sta_idx = 1,
+    };
+    event_ap_sta_del_param_t del_evt = {
+        .sta_idx = 1,
+    };
+    wifi_sta_basic_info_t sta_info = {
+        .sta_idx = 1,
+        .is_used = 1,
+        .sta_mac = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
+        .aid = 3,
+    };
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_add_event_cb(test_ap_event_cb, NULL));
+    mock_wifi_api_set_ap_sta_info(1, &sta_info);
+    mock_ls_event_trigger(EVENT_WIFI, EVENT_WIFI_AP_STA_ADD, &add_evt);
+
+    s_ap_cb_called = false;
+    mock_wifi_api_set_ap_sta_info(1, NULL);
+    mock_ls_event_trigger(EVENT_WIFI, EVENT_WIFI_AP_STA_DEL, &del_evt);
+
+    TEST_ASSERT_TRUE(s_ap_cb_called);
+    TEST_ASSERT_EQUAL(WIFI_MGR_AP_EVT_STA_LEFT, s_last_ap_event);
+    TEST_ASSERT_EQUAL(1, s_last_ap_sta_info.sta_idx);
+    TEST_ASSERT_FALSE(s_last_ap_sta_info.is_used);
+    TEST_ASSERT_EQUAL_STRING("aa:bb:cc:dd:ee:ff", s_last_ap_sta_info.mac);
+    TEST_ASSERT_EQUAL(3, s_last_ap_sta_info.aid);
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_remove_event_cb(test_ap_event_cb));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -436,5 +628,11 @@ int main(void)
     RUN_TEST(test_wifi_disconnect_event_propagates_fail_info);
     RUN_TEST(test_wifi_connection_fail_propagates_fail_info);
     RUN_TEST(test_wifi_connect_then_immediate_disconnect_returns_econnreset);
+    RUN_TEST(test_wifi_ap_start_maps_config_to_arcs_hal);
+    RUN_TEST(test_wifi_ap_start_timeout_should_stop_hal);
+    RUN_TEST(test_wifi_ap_started_event_reports_basic_info);
+    RUN_TEST(test_wifi_ap_started_event_falls_back_to_start_config);
+    RUN_TEST(test_wifi_ap_sta_add_event_reports_mac_without_ip_dependency);
+    RUN_TEST(test_wifi_ap_sta_del_event_reports_cached_mac_without_ip_dependency);
     return UNITY_END();
 }

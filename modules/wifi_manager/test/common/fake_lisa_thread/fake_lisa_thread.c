@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <unistd.h>
 
 DEFINE_FAKE_VALUE_FUNC(lisa_thread_t *, lisa_thread_create, const lisa_thread_attr_t *, lisa_thread_entry_t, void *);
 DEFINE_FAKE_VALUE_FUNC(lisa_err_t, lisa_thread_delete, lisa_thread_t *);
@@ -64,6 +65,12 @@ static lisa_err_t custom_fake_thread_delete(lisa_thread_t *thread)
     return LISA_OK;
 }
 
+lisa_err_t lisa_thread_mdelay(uint32_t ms)
+{
+    usleep((useconds_t)ms * 1000U);
+    return LISA_OK;
+}
+
 void fake_lisa_thread_init(void)
 {
     RESET_FAKE(lisa_thread_create);
@@ -78,4 +85,3 @@ void fake_lisa_thread_reset(void)
 {
     fake_lisa_thread_init();
 }
-

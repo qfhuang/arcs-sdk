@@ -8,3 +8,4 @@ WiFi 示例
 
     single_core/README.md
     dual_core/index_zh
+    softap/README.md

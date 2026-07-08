@@ -25,6 +25,10 @@ typedef enum {
     WIFI_MGR_WIFI_EVT_STA_CONNECTION_FAILED = (1 << 3),
     WIFI_MGR_WIFI_EVT_SCAN_DONE           = (1 << 4),
     WIFI_MGR_WIFI_EVT_SCAN_FAILED         = (1 << 5),
+    WIFI_MGR_WIFI_EVT_AP_STARTED          = (1 << 6),
+    WIFI_MGR_WIFI_EVT_AP_STOPPED          = (1 << 7),
+    WIFI_MGR_WIFI_EVT_AP_STA_CONNECTED    = (1 << 8),
+    WIFI_MGR_WIFI_EVT_AP_STA_DISCONNECTED = (1 << 9),
 } wifi_mgr_wifi_event_t;
 
 /**
@@ -86,6 +90,41 @@ typedef struct {
     int rssi;
     wifi_mgr_wifi_encryption_mode_t encryption_mode;
 } wifi_mgr_wifi_scan_info_t;
+
+/**
+ * @brief WiFi SoftAP configuration
+ */
+typedef struct {
+    char ssid[33];
+    char pwd[65];
+    uint8_t channel;
+    uint8_t bandwidth;
+    uint8_t max_sta_num;
+    uint32_t max_inactivity_sec;
+    wifi_mgr_wifi_encryption_mode_t encryption_mode;
+} wifi_mgr_wifi_ap_config_t;
+
+/**
+ * @brief WiFi SoftAP basic information
+ */
+typedef struct {
+    char ssid[33];
+    char pwd[65];
+    char bssid[18];
+    uint8_t channel;
+    wifi_mgr_wifi_encryption_mode_t encryption_mode;
+} wifi_mgr_wifi_ap_info_t;
+
+/**
+ * @brief Station information in SoftAP mode
+ */
+typedef struct {
+    uint8_t sta_idx;
+    bool is_used;
+    /* IP ownership stays in DHCP/netif layer; wifi_manager only carries WiFi identity. */
+    char mac[18];
+    uint16_t aid;
+} wifi_mgr_wifi_ap_sta_info_t;
 
 /**
  * @brief WiFi 连接状态
@@ -177,6 +216,36 @@ typedef struct {
      * @brief 获取 WiFi MAC 地址
      */
     int (*get_mac)(uint8_t *mac_addr);
+
+    /**
+     * @brief Start WiFi SoftAP mode
+     */
+    int (*ap_start)(const wifi_mgr_wifi_ap_config_t *ap_config, uint32_t timeout_ms);
+
+    /**
+     * @brief Stop WiFi SoftAP mode
+     */
+    int (*ap_stop)(uint32_t timeout_ms);
+
+    /**
+     * @brief Check whether WiFi SoftAP mode is enabled
+     */
+    bool (*ap_is_enable)(void);
+
+    /**
+     * @brief Get WiFi SoftAP basic information
+     */
+    int (*ap_get_info)(wifi_mgr_wifi_ap_info_t *ap_info);
+
+    /**
+     * @brief Get stations connected to WiFi SoftAP
+     */
+    int (*ap_get_sta_list)(wifi_mgr_wifi_ap_sta_info_t *sta_list, uint32_t size);
+
+    /**
+     * @brief Delete a station connected to WiFi SoftAP
+     */
+    int (*ap_delete_sta)(uint8_t sta_idx);
 } wifi_manager_wifi_ops_t;
 
 #ifdef __cplusplus

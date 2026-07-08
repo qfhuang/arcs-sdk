@@ -22,19 +22,30 @@
 
 #define GROUP_EVENTS_WIFI_STA_CONNECT_FINISH  (1<<0)
 #define GROUP_EVENTS_WIFI_STA_CONNECT_FAILED  (1<<1)
+#define GROUP_EVENTS_WIFI_AP_START_FINISH     (1<<2)
+#define GROUP_EVENTS_WIFI_AP_STOP_FINISH      (1<<3)
 
 static wifi_mgr_wifi_sta_config_t s_sta_config;
 static wifi_mgr_wifi_sta_config_t s_connected_config;
+static wifi_mgr_wifi_ap_config_t *s_ap_config_cache;
 static EventGroupHandle_t wifi_events;
 static int32_t connect_retry = WIFI_CONNECT_RETRY_TIMES;  //连上网的重试次数
 static sys_dlist_t wifi_callback_list;
 static bool s_sta_connected;
+static bool s_ap_started;
+static wifi_mgr_wifi_ap_sta_info_t s_ap_sta_cache[CFG_STA_MAX];
 
 static inline wifi_mgr_wifi_encryption_mode_t convert_encryption_mode(wifi_security_e auth);
 static wifi_security_e convert_to_ls_wifi_type(wifi_mgr_wifi_encryption_mode_t mode);
 static void arcs_wifi_update_connected_info(wifi_mgr_wifi_sta_config_t *sta);
 static bool arcs_wifi_parse_bssid(const char *bssid_str, uint8_t *bssid);
 static uint16_t arcs_wifi_channel_to_freq(int channel);
+static void arcs_wifi_format_mac(char *out, size_t out_size, const uint8_t *mac);
+static void arcs_wifi_fill_ap_sta_info(wifi_mgr_wifi_ap_sta_info_t *dst, const wifi_sta_basic_info_t *src);
+static void arcs_wifi_fill_ap_info(wifi_mgr_wifi_ap_info_t *dst, const wifi_ap_info_t *raw);
+static void arcs_wifi_complete_ap_info_from_cache(wifi_mgr_wifi_ap_info_t *ap_info);
+static int arcs_wifi_cache_ap_config(const wifi_mgr_wifi_ap_config_t *ap_config);
+static void arcs_wifi_clear_ap_config_cache(void);
 
 void dispatch_callbacks(wifi_mgr_wifi_event_t events, void *event_data, uint32_t event_data_len)
 {
@@ -86,6 +97,62 @@ static int _wifi_event_wrap(void *arg, event_module_t event_module, int event_id
             xEventGroupSetBits(wifi_events, GROUP_EVENTS_WIFI_STA_CONNECT_FAILED);
         }
         break;
+    case EVENT_WIFI_AP_STARTED: {
+        wifi_mgr_wifi_ap_info_t ap_info = {0};
+        wifi_ap_info_t raw_info = {0};
+        s_ap_started = true;
+        memset(s_ap_sta_cache, 0, sizeof(s_ap_sta_cache));
+        if (wifi_ap_get_basic_info(&raw_info) == LS_OK) {
+            arcs_wifi_fill_ap_info(&ap_info, &raw_info);
+        }
+        arcs_wifi_complete_ap_info_from_cache(&ap_info);
+        dispatch_callbacks(WIFI_MGR_WIFI_EVT_AP_STARTED, &ap_info, sizeof(ap_info));
+        xEventGroupSetBits(wifi_events, GROUP_EVENTS_WIFI_AP_START_FINISH);
+        break;
+    }
+    case EVENT_WIFI_AP_STOPPED:
+        s_ap_started = false;
+        arcs_wifi_clear_ap_config_cache();
+        memset(s_ap_sta_cache, 0, sizeof(s_ap_sta_cache));
+        dispatch_callbacks(WIFI_MGR_WIFI_EVT_AP_STOPPED, NULL, 0);
+        xEventGroupSetBits(wifi_events, GROUP_EVENTS_WIFI_AP_STOP_FINISH);
+        break;
+    case EVENT_WIFI_AP_STA_ADD: {
+        event_ap_sta_add_param_t *add_evt = (event_ap_sta_add_param_t *)event_data;
+        wifi_mgr_wifi_ap_sta_info_t sta_info = {0};
+        wifi_sta_basic_info_t raw_info = {0};
+        if (add_evt != NULL) {
+            sta_info.sta_idx = add_evt->sta_idx;
+            if (wifi_ap_get_sta_info(&raw_info, add_evt->sta_idx) == LS_OK) {
+                arcs_wifi_fill_ap_sta_info(&sta_info, &raw_info);
+            }
+            if (add_evt->sta_idx < CFG_STA_MAX) {
+                s_ap_sta_cache[add_evt->sta_idx] = sta_info;
+            }
+        }
+        dispatch_callbacks(WIFI_MGR_WIFI_EVT_AP_STA_CONNECTED, &sta_info, sizeof(sta_info));
+        break;
+    }
+    case EVENT_WIFI_AP_STA_DEL: {
+        event_ap_sta_del_param_t *del_evt = (event_ap_sta_del_param_t *)event_data;
+        wifi_mgr_wifi_ap_sta_info_t sta_info = {0};
+        wifi_sta_basic_info_t raw_info = {0};
+        if (del_evt != NULL) {
+            sta_info.sta_idx = del_evt->sta_idx;
+            if (wifi_ap_get_sta_info(&raw_info, del_evt->sta_idx) == LS_OK) {
+                arcs_wifi_fill_ap_sta_info(&sta_info, &raw_info);
+            } else if (del_evt->sta_idx < CFG_STA_MAX) {
+                sta_info = s_ap_sta_cache[del_evt->sta_idx];
+                sta_info.sta_idx = del_evt->sta_idx;
+            }
+            sta_info.is_used = false;
+        }
+        dispatch_callbacks(WIFI_MGR_WIFI_EVT_AP_STA_DISCONNECTED, &sta_info, sizeof(sta_info));
+        if (del_evt != NULL && del_evt->sta_idx < CFG_STA_MAX) {
+            memset(&s_ap_sta_cache[del_evt->sta_idx], 0, sizeof(s_ap_sta_cache[del_evt->sta_idx]));
+        }
+        break;
+    }
     default:
         LISA_LOGW(TAG, "[%s %d]unknow wifi event %d",__FUNCTION__,__LINE__, event_id);
         break;
@@ -122,12 +189,19 @@ int arcs_wifi_init(void)
 {
     wifi_events = xEventGroupCreate();
     s_sta_connected = false;
+    s_ap_started = false;
+    arcs_wifi_clear_ap_config_cache();
+    memset(s_ap_sta_cache, 0, sizeof(s_ap_sta_cache));
     memset(&s_sta_config, 0, sizeof(s_sta_config));
     memset(&s_connected_config, 0, sizeof(s_connected_config));
     sys_dlist_init(&wifi_callback_list);
     ls_event_register_cb(EVENT_WIFI, EVENT_WIFI_CONNECTED, _wifi_event_wrap, NULL);
     ls_event_register_cb(EVENT_WIFI, EVENT_WIFI_DISCONNECT, _wifi_event_wrap, NULL);
     ls_event_register_cb(EVENT_WIFI, EVENT_WIFI_STA_CONNECT_FAIL, _wifi_event_wrap, NULL);
+    ls_event_register_cb(EVENT_WIFI, EVENT_WIFI_AP_STARTED, _wifi_event_wrap, NULL);
+    ls_event_register_cb(EVENT_WIFI, EVENT_WIFI_AP_STOPPED, _wifi_event_wrap, NULL);
+    ls_event_register_cb(EVENT_WIFI, EVENT_WIFI_AP_STA_ADD, _wifi_event_wrap, NULL);
+    ls_event_register_cb(EVENT_WIFI, EVENT_WIFI_AP_STA_DEL, _wifi_event_wrap, NULL);
     return 0;
 };
 
@@ -136,7 +210,12 @@ int arcs_wifi_deinit(void)
     ls_event_unregister_cb(EVENT_WIFI, EVENT_WIFI_CONNECTED, _wifi_event_wrap);
     ls_event_unregister_cb(EVENT_WIFI, EVENT_WIFI_DISCONNECT, _wifi_event_wrap);
     ls_event_unregister_cb(EVENT_WIFI, EVENT_WIFI_STA_CONNECT_FAIL, _wifi_event_wrap);
+    ls_event_unregister_cb(EVENT_WIFI, EVENT_WIFI_AP_STARTED, _wifi_event_wrap);
+    ls_event_unregister_cb(EVENT_WIFI, EVENT_WIFI_AP_STOPPED, _wifi_event_wrap);
+    ls_event_unregister_cb(EVENT_WIFI, EVENT_WIFI_AP_STA_ADD, _wifi_event_wrap);
+    ls_event_unregister_cb(EVENT_WIFI, EVENT_WIFI_AP_STA_DEL, _wifi_event_wrap);
     vEventGroupDelete(wifi_events);
+    arcs_wifi_clear_ap_config_cache();
     return 0;
 };
 
@@ -368,7 +447,7 @@ wifi_mgr_wifi_status_t arcs_wifi_sta_get_status(void)
             state = WIFI_MGR_WIFI_STATUS_STA_DISCONNECTED;
             break;
         case STA_IN_CONNECTING:
-            state = WIFI_MGR_WIFI_STATUS_STA_DISCONNECTED;
+            state = WIFI_MGR_WIFI_STATUS_STA_CONNECTING;
             break;
         case STA_CONNECTED:
             state = WIFI_MGR_WIFI_STATUS_STA_CONNECTED;
@@ -413,6 +492,148 @@ int arcs_wifi_get_mac(uint8_t *mac_addr)
     }
 
 
+    return 0;
+}
+
+int arcs_wifi_ap_start(const wifi_mgr_wifi_ap_config_t *ap_config, uint32_t timeout_ms)
+{
+    wifi_ap_cfg_params_t cfg = {0};
+    EventBits_t uxBits;
+    int ret;
+
+    if (ap_config == NULL) {
+        return -EINVAL;
+    }
+
+    snprintf((char *)cfg.ssid, sizeof(cfg.ssid), "%s", ap_config->ssid);
+    snprintf((char *)cfg.pwd, sizeof(cfg.pwd), "%s", ap_config->pwd);
+    cfg.sec = convert_to_ls_wifi_type(ap_config->encryption_mode);
+    cfg.channel = ap_config->channel;
+    cfg.bw = ap_config->bandwidth;
+    cfg.ap_max_inactivity = ap_config->max_inactivity_sec;
+
+    if (ap_config->max_sta_num > 0U) {
+        ret = wifi_ap_max_sta_num(ap_config->max_sta_num);
+        if (ret != LS_OK) {
+            LISA_LOGE(TAG, "set SoftAP max sta failed, err:%d", ret);
+            return -EIO;
+        }
+    }
+
+    ret = arcs_wifi_cache_ap_config(ap_config);
+    if (ret != 0) {
+        return ret;
+    }
+
+    xEventGroupClearBits(wifi_events, GROUP_EVENTS_WIFI_AP_START_FINISH);
+    ret = wifi_ap_start(&cfg);
+    if (ret != LS_OK) {
+        LISA_LOGE(TAG, "SoftAP start failed, err:%d", ret);
+        arcs_wifi_clear_ap_config_cache();
+        return -EIO;
+    }
+
+    if (timeout_ms == 0U) {
+        return 0;
+    }
+
+    uxBits = xEventGroupWaitBits(wifi_events, GROUP_EVENTS_WIFI_AP_START_FINISH, true, false, pdMS_TO_TICKS(timeout_ms));
+    if (!(uxBits & GROUP_EVENTS_WIFI_AP_START_FINISH)) {
+        ret = wifi_ap_stop();
+        if (ret != LS_OK) {
+            LISA_LOGE(TAG, "stop timed out SoftAP failed, err:%d", ret);
+        }
+        arcs_wifi_clear_ap_config_cache();
+        return -ETIMEDOUT;
+    }
+    return 0;
+}
+
+int arcs_wifi_ap_stop(uint32_t timeout_ms)
+{
+    EventBits_t uxBits;
+    int ret;
+
+    xEventGroupClearBits(wifi_events, GROUP_EVENTS_WIFI_AP_STOP_FINISH);
+    ret = wifi_ap_stop();
+    if (ret != LS_OK) {
+        LISA_LOGE(TAG, "SoftAP stop failed, err:%d", ret);
+        return -EIO;
+    }
+
+    if (timeout_ms == 0U) {
+        return 0;
+    }
+
+    uxBits = xEventGroupWaitBits(wifi_events, GROUP_EVENTS_WIFI_AP_STOP_FINISH, true, false, pdMS_TO_TICKS(timeout_ms));
+    if (!(uxBits & GROUP_EVENTS_WIFI_AP_STOP_FINISH)) {
+        return -ETIMEDOUT;
+    }
+    return 0;
+}
+
+bool arcs_wifi_ap_is_enable(void)
+{
+    int ap_state = 0;
+    if (wifi_get_ap_state(&ap_state) != LS_OK) {
+        return s_ap_started;
+    }
+    return ap_state != 0;
+}
+
+int arcs_wifi_ap_get_info(wifi_mgr_wifi_ap_info_t *ap_info)
+{
+    wifi_ap_info_t raw_info = {0};
+    int ret;
+
+    if (ap_info == NULL) {
+        return -EINVAL;
+    }
+
+    ret = wifi_ap_get_basic_info(&raw_info);
+    if (ret != LS_OK) {
+        LISA_LOGE(TAG, "SoftAP get info failed, err:%d", ret);
+        return -EIO;
+    }
+
+    memset(ap_info, 0, sizeof(*ap_info));
+    arcs_wifi_fill_ap_info(ap_info, &raw_info);
+    arcs_wifi_complete_ap_info_from_cache(ap_info);
+    return 0;
+}
+
+int arcs_wifi_ap_get_sta_list(wifi_mgr_wifi_ap_sta_info_t *sta_list, uint32_t size)
+{
+    uint32_t count = 0;
+
+    if (sta_list == NULL && size > 0U) {
+        return -EINVAL;
+    }
+
+    for (uint8_t i = 0; i < CFG_STA_MAX; i++) {
+        wifi_sta_basic_info_t raw_info = {0};
+        if (wifi_ap_get_sta_info(&raw_info, i) != LS_OK || !raw_info.is_used) {
+            continue;
+        }
+        if (count < size) {
+            arcs_wifi_fill_ap_sta_info(&sta_list[count], &raw_info);
+            if (raw_info.sta_idx < CFG_STA_MAX) {
+                s_ap_sta_cache[raw_info.sta_idx] = sta_list[count];
+            }
+        }
+        count++;
+    }
+
+    return (int)count;
+}
+
+int arcs_wifi_ap_delete_sta(uint8_t sta_idx)
+{
+    int ret = wifi_ap_sta_delete(sta_idx);
+    if (ret != LS_OK) {
+        LISA_LOGE(TAG, "SoftAP delete sta failed, err:%d", ret);
+        return -EIO;
+    }
     return 0;
 }
 
@@ -525,6 +746,104 @@ static bool arcs_wifi_parse_bssid(const char *bssid_str, uint8_t *bssid)
     return true;
 }
 
+static void arcs_wifi_format_mac(char *out, size_t out_size, const uint8_t *mac)
+{
+    if (out == NULL || out_size == 0U || mac == NULL) {
+        return;
+    }
+    snprintf(out, out_size, "%02x:%02x:%02x:%02x:%02x:%02x",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+static bool arcs_wifi_mac_is_zero(const uint8_t *mac)
+{
+    if (mac == NULL) {
+        return true;
+    }
+    for (size_t i = 0; i < 6U; i++) {
+        if (mac[i] != 0U) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void arcs_wifi_fill_ap_info(wifi_mgr_wifi_ap_info_t *dst, const wifi_ap_info_t *raw)
+{
+    if (dst == NULL || raw == NULL) {
+        return;
+    }
+    snprintf(dst->ssid, sizeof(dst->ssid), "%s", raw->ssid);
+    snprintf(dst->pwd, sizeof(dst->pwd), "%s", raw->pwd);
+    arcs_wifi_format_mac(dst->bssid, sizeof(dst->bssid), raw->bssid);
+    dst->channel = raw->channel;
+    dst->encryption_mode = convert_encryption_mode(raw->security);
+}
+
+static void arcs_wifi_complete_ap_info_from_cache(wifi_mgr_wifi_ap_info_t *ap_info)
+{
+    uint8_t mac[6];
+    bool used_config = false;
+
+    if (ap_info == NULL) {
+        return;
+    }
+    if (s_ap_config_cache != NULL && ap_info->ssid[0] == '\0') {
+        snprintf(ap_info->ssid, sizeof(ap_info->ssid), "%s", s_ap_config_cache->ssid);
+        used_config = true;
+    }
+    if (s_ap_config_cache != NULL && ap_info->pwd[0] == '\0') {
+        snprintf(ap_info->pwd, sizeof(ap_info->pwd), "%s", s_ap_config_cache->pwd);
+    }
+    if ((ap_info->bssid[0] == '\0' || strcmp(ap_info->bssid, "00:00:00:00:00:00") == 0) &&
+        wifi_get_ap_mac(mac) == LS_OK && !arcs_wifi_mac_is_zero(mac)) {
+        arcs_wifi_format_mac(ap_info->bssid, sizeof(ap_info->bssid), mac);
+    }
+    if (ap_info->channel == 0U) {
+        ap_info->channel = (s_ap_config_cache == NULL || s_ap_config_cache->channel == 0U) ?
+                           6U : s_ap_config_cache->channel;
+    }
+    if (s_ap_config_cache != NULL &&
+        (used_config || ap_info->encryption_mode == WIFI_MGR_WIFI_AUTH_UNKNOWN)) {
+        ap_info->encryption_mode = s_ap_config_cache->encryption_mode;
+    }
+}
+
+static int arcs_wifi_cache_ap_config(const wifi_mgr_wifi_ap_config_t *ap_config)
+{
+    if (ap_config == NULL) {
+        return -EINVAL;
+    }
+    if (s_ap_config_cache == NULL) {
+        s_ap_config_cache = PLATFORM_MEM_MALLOC(sizeof(*s_ap_config_cache));
+        if (s_ap_config_cache == NULL) {
+            return -ENOMEM;
+        }
+    }
+    memcpy(s_ap_config_cache, ap_config, sizeof(*s_ap_config_cache));
+    return 0;
+}
+
+static void arcs_wifi_clear_ap_config_cache(void)
+{
+    if (s_ap_config_cache != NULL) {
+        PLATFORM_MEM_FREE(s_ap_config_cache);
+        s_ap_config_cache = NULL;
+    }
+}
+
+static void arcs_wifi_fill_ap_sta_info(wifi_mgr_wifi_ap_sta_info_t *dst, const wifi_sta_basic_info_t *src)
+{
+    if (dst == NULL || src == NULL) {
+        return;
+    }
+    memset(dst, 0, sizeof(*dst));
+    dst->sta_idx = src->sta_idx;
+    dst->is_used = src->is_used != 0;
+    arcs_wifi_format_mac(dst->mac, sizeof(dst->mac), src->sta_mac);
+    dst->aid = src->aid;
+}
+
 
 // WiFi Manager 操作结构体
 static wifi_manager_wifi_ops_t arcs_mgr_wifi_ops = {
@@ -540,6 +859,12 @@ static wifi_manager_wifi_ops_t arcs_mgr_wifi_ops = {
     .sta_disconnect = arcs_wifi_sta_disconnect,
     .sta_get_status = arcs_wifi_sta_get_status,
     .get_mac = arcs_wifi_get_mac,
+    .ap_start = arcs_wifi_ap_start,
+    .ap_stop = arcs_wifi_ap_stop,
+    .ap_is_enable = arcs_wifi_ap_is_enable,
+    .ap_get_info = arcs_wifi_ap_get_info,
+    .ap_get_sta_list = arcs_wifi_ap_get_sta_list,
+    .ap_delete_sta = arcs_wifi_ap_delete_sta,
 };
 
 // 获取 WiFi Manager 操作接口

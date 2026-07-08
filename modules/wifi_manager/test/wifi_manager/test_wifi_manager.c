@@ -18,10 +18,13 @@
 #include "lisa_time.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <sys/time.h>
 #include <time.h>
 
+#include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <unistd.h>
 #include <stdlib.h>
 
@@ -56,6 +59,19 @@ static int s_lock_violation_count;
 static wifi_mgr_queue_message_t s_captured_queue_msgs[4];
 static int s_captured_queue_msg_count;
 static wifi_mgr_sta_config_t s_last_autoconn_cfg;
+static int s_ap_event_cb_count;
+static wifi_mgr_ap_event_info_t s_last_ap_event_info;
+static wifi_mgr_ap_info_t s_last_ap_info;
+static wifi_mgr_ap_sta_info_t s_last_ap_sta_info;
+static atomic_bool s_autoconn_connect_in_progress;
+static atomic_bool s_release_autoconn_connect;
+static atomic_bool s_ap_start_called;
+static atomic_bool s_ap_start_observed_autoconn_in_progress;
+
+typedef struct {
+    wifi_mgr_ap_config_t config;
+    int ret;
+} ap_start_thread_ctx_t;
 
 static int custom_wifi_scan_ap_single(wifi_mgr_wifi_scan_info_t *ap_info, uint32_t size, uint32_t timeout);
 static int custom_wifi_storage_init(wifi_storage_ctx_t *ctx, wifi_storage_ops_t *ops, void *mutex);
@@ -66,11 +82,22 @@ static int custom_wifi_storage_search_saved_bssid(wifi_storage_ctx_t *ctx, wifi_
                                                   wifi_mgr_storage_search_mode_t search_modes, void *target);
 static int custom_wifi_sta_connect_autoconn(wifi_mgr_sta_config_t *sta_config, uint32_t timeout_ms);
 static int custom_wifi_sta_connect_no_assert(wifi_mgr_sta_config_t *sta_config, uint32_t timeout_ms);
+static int custom_wifi_sta_connect_block_until_release(wifi_mgr_sta_config_t *sta_config, uint32_t timeout_ms);
+static int custom_wifi_ap_start_record_autoconn_state(const wifi_mgr_ap_config_t *ap_config, uint32_t timeout_ms);
+static void *ap_start_thread_entry(void *arg);
+static bool wait_for_autoconn_connect_state(bool expected, uint32_t timeout_ms);
 static int custom_queue_push_record_size(void *queue, const void *item, size_t size, uint32_t timeout);
 static int custom_queue_push_capture_msgs(void *queue, const void *item, size_t size, uint32_t timeout);
 static void test_scan_done_callback(wifi_mgr_scan_info_t *ap_info, int ap_num, void *arg);
 static int custom_queue_push_fail(void *queue, const void *item, size_t size, uint32_t timeout);
 static void test_public_apis_before_init_should_fail(void);
+static void test_wifi_manager_ap_start_stop_should_call_ops(void);
+static void test_wifi_manager_ap_start_should_wait_for_autoconnect_connect_to_finish(void);
+static void test_wifi_manager_ap_start_should_reject_different_config_when_started(void);
+static void test_wifi_manager_ap_start_should_reject_invalid_config(void);
+static void test_wifi_manager_sta_connect_should_return_busy_when_ap_started(void);
+static void test_wifi_manager_ap_start_should_return_busy_when_sta_connected(void);
+static void test_wifi_manager_ap_event_callback_should_receive_sta_join(void);
 static void test_wifi_manager_sta_get_status_before_init_should_return_disconnected(void);
 static void test_wifi_manager_init_should_fail_when_wifi_ops_init_fails(void);
 static void test_wifi_manager_init_should_fail_when_add_callback_fails(void);
@@ -200,6 +227,27 @@ static void test_scan_done_callback(wifi_mgr_scan_info_t *ap_info, int ap_num, v
     (void)arg;
     scan_done_callback_call_count++;
     last_scan_ap_count = ap_num;
+}
+
+static void test_ap_event_callback(wifi_mgr_ap_event_info_t *info, void *arg)
+{
+    (void)arg;
+    s_ap_event_cb_count++;
+    memset(&s_last_ap_event_info, 0, sizeof(s_last_ap_event_info));
+    memset(&s_last_ap_info, 0, sizeof(s_last_ap_info));
+    memset(&s_last_ap_sta_info, 0, sizeof(s_last_ap_sta_info));
+    if (info == NULL) {
+        return;
+    }
+    s_last_ap_event_info.event = info->event;
+    if (info->ap_info != NULL) {
+        memcpy(&s_last_ap_info, info->ap_info, sizeof(s_last_ap_info));
+        s_last_ap_event_info.ap_info = &s_last_ap_info;
+    }
+    if (info->sta_info != NULL) {
+        memcpy(&s_last_ap_sta_info, info->sta_info, sizeof(s_last_ap_sta_info));
+        s_last_ap_event_info.sta_info = &s_last_ap_sta_info;
+    }
 }
 
 static int custom_queue_push_fail(void *queue, const void *item, size_t size, uint32_t timeout)
@@ -600,6 +648,49 @@ static int custom_wifi_sta_connect_no_assert(wifi_mgr_sta_config_t *sta_config, 
     (void)sta_config;
     (void)timeout_ms;
     return 0;
+}
+
+static int custom_wifi_sta_connect_block_until_release(wifi_mgr_sta_config_t *sta_config, uint32_t timeout_ms)
+{
+    (void)sta_config;
+    (void)timeout_ms;
+
+    atomic_store(&s_autoconn_connect_in_progress, true);
+    while (!atomic_load(&s_release_autoconn_connect)) {
+        usleep(1000);
+    }
+    atomic_store(&s_autoconn_connect_in_progress, false);
+    return -EIO;
+}
+
+static int custom_wifi_ap_start_record_autoconn_state(const wifi_mgr_ap_config_t *ap_config, uint32_t timeout_ms)
+{
+    (void)ap_config;
+    (void)timeout_ms;
+
+    atomic_store(&s_ap_start_observed_autoconn_in_progress,
+                 atomic_load(&s_autoconn_connect_in_progress));
+    atomic_store(&s_ap_start_called, true);
+    return 0;
+}
+
+static void *ap_start_thread_entry(void *arg)
+{
+    ap_start_thread_ctx_t *ctx = (ap_start_thread_ctx_t *)arg;
+
+    ctx->ret = wifi_mgr_ap_start(&ctx->config, false);
+    return NULL;
+}
+
+static bool wait_for_autoconn_connect_state(bool expected, uint32_t timeout_ms)
+{
+    for (uint32_t elapsed_ms = 0; elapsed_ms < timeout_ms; elapsed_ms++) {
+        if (atomic_load(&s_autoconn_connect_in_progress) == expected) {
+            return true;
+        }
+        usleep(1000);
+    }
+    return atomic_load(&s_autoconn_connect_in_progress) == expected;
 }
 
 void test_wifi_manager_sta_connect_sync_mode(void)
@@ -1248,6 +1339,10 @@ void test_public_apis_before_init_should_fail(void)
 {
     wifi_mgr_sta_config_t cfg = {0};
     wifi_mgr_scan_info_t ap_list[2];
+    wifi_mgr_ap_config_t ap_cfg = {0};
+    wifi_mgr_ap_info_t ap_info = {0};
+    wifi_mgr_ap_sta_info_t sta_list[1];
+    strcpy(ap_cfg.ssid, "ProvisionAP");
 
     wifi_mgr_deinit();
 
@@ -1257,6 +1352,202 @@ void test_public_apis_before_init_should_fail(void)
     TEST_ASSERT_EQUAL(-EIO, wifi_mgr_scan_ap(ap_list, 2, false));
     TEST_ASSERT_EQUAL(-EIO, wifi_mgr_sta_connect(&cfg, false));
     TEST_ASSERT_EQUAL(-EIO, wifi_mgr_sta_disconnect(false));
+    TEST_ASSERT_EQUAL(-EIO, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(-EIO, wifi_mgr_ap_stop(false));
+    TEST_ASSERT_FALSE(wifi_mgr_ap_is_enable());
+    TEST_ASSERT_EQUAL(WIFI_MGR_AP_STOPPED, wifi_mgr_ap_get_status());
+    TEST_ASSERT_EQUAL(-EIO, wifi_mgr_ap_get_info(&ap_info));
+    TEST_ASSERT_EQUAL(-EIO, wifi_mgr_ap_get_sta_list(sta_list, 1));
+    TEST_ASSERT_EQUAL(-EIO, wifi_mgr_ap_delete_sta(0));
+    TEST_ASSERT_EQUAL(-EIO, wifi_mgr_ap_add_event_cb(test_ap_event_callback, NULL));
+    TEST_ASSERT_EQUAL(-EIO, wifi_mgr_ap_remove_event_cb(test_ap_event_callback));
+}
+
+void test_wifi_manager_ap_start_stop_should_call_ops(void)
+{
+    wifi_mgr_ap_config_t ap_cfg = {
+        .ssid = "ProvisionAP",
+        .pwd = "12345678",
+        .channel = 6,
+        .max_sta_num = 2,
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+    wifi_mgr_ap_info_t ap_info = {0};
+    wifi_mgr_ap_sta_info_t sta_list[1];
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(1, mock_wifi_ap_start_fake.call_count);
+    TEST_ASSERT_TRUE(wifi_mgr_ap_is_enable());
+    TEST_ASSERT_EQUAL(WIFI_MGR_AP_STARTED, wifi_mgr_ap_get_status());
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_get_info(&ap_info));
+    TEST_ASSERT_EQUAL_STRING("MockAP", ap_info.ssid);
+    TEST_ASSERT_EQUAL(1, wifi_mgr_ap_get_sta_list(sta_list, 1));
+    TEST_ASSERT_EQUAL_STRING("aa:bb:cc:dd:ee:ff", sta_list[0].mac);
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_delete_sta(sta_list[0].sta_idx));
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_stop(false));
+    TEST_ASSERT_EQUAL(1, mock_wifi_ap_stop_fake.call_count);
+    TEST_ASSERT_FALSE(wifi_mgr_ap_is_enable());
+    TEST_ASSERT_EQUAL(WIFI_MGR_AP_STOPPED, wifi_mgr_ap_get_status());
+}
+
+void test_wifi_manager_ap_start_should_wait_for_autoconnect_connect_to_finish(void)
+{
+    pthread_t ap_thread;
+    int pthread_ret;
+    wifi_mgr_autoconn_config_t autoconn_cfg = {
+        .interval_ms = 1,
+    };
+    ap_start_thread_ctx_t ctx = {
+        .config = {
+            .ssid = "ProvisionAP",
+            .pwd = "12345678",
+            .channel = 6,
+            .max_sta_num = 2,
+            .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+        },
+        .ret = -EINPROGRESS,
+    };
+
+    atomic_store(&s_autoconn_connect_in_progress, false);
+    atomic_store(&s_release_autoconn_connect, false);
+    atomic_store(&s_ap_start_called, false);
+    atomic_store(&s_ap_start_observed_autoconn_in_progress, false);
+    mock_wifi_sta_is_enable_fake.return_val = true;
+    mock_wifi_scan_ap_fake.custom_fake = custom_wifi_scan_ap_single;
+    wifi_storage_search_ap_fake.custom_fake = custom_wifi_storage_search_ap_pmk;
+    mock_wifi_sta_connect_fake.custom_fake = custom_wifi_sta_connect_block_until_release;
+    mock_wifi_ap_start_fake.custom_fake = custom_wifi_ap_start_record_autoconn_state;
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_auto_connect_start(&autoconn_cfg));
+    TEST_ASSERT_TRUE(wait_for_autoconn_connect_state(true, 500));
+
+    pthread_ret = pthread_create(&ap_thread, NULL, ap_start_thread_entry, &ctx);
+    TEST_ASSERT_EQUAL(0, pthread_ret);
+
+    usleep(50 * 1000);
+    TEST_ASSERT_FALSE(atomic_load(&s_ap_start_called));
+
+    atomic_store(&s_release_autoconn_connect, true);
+    pthread_ret = pthread_join(ap_thread, NULL);
+    TEST_ASSERT_EQUAL(0, pthread_ret);
+
+    TEST_ASSERT_FALSE(atomic_load(&s_ap_start_observed_autoconn_in_progress));
+    TEST_ASSERT_TRUE(atomic_load(&s_ap_start_called));
+    TEST_ASSERT_EQUAL(0, ctx.ret);
+    TEST_ASSERT_EQUAL(1, mock_wifi_ap_start_fake.call_count);
+}
+
+void test_wifi_manager_ap_start_should_reject_different_config_when_started(void)
+{
+    wifi_mgr_ap_config_t ap_cfg = {
+        .ssid = "ProvisionAP",
+        .pwd = "12345678",
+        .channel = 6,
+        .max_sta_num = 2,
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+    wifi_mgr_ap_config_t changed_cfg = ap_cfg;
+    strcpy(changed_cfg.ssid, "OtherAP");
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(1, mock_wifi_ap_start_fake.call_count);
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(1, mock_wifi_ap_start_fake.call_count);
+
+    TEST_ASSERT_EQUAL(-EBUSY, wifi_mgr_ap_start(&changed_cfg, false));
+    TEST_ASSERT_EQUAL(1, mock_wifi_ap_start_fake.call_count);
+}
+
+void test_wifi_manager_ap_start_should_reject_invalid_config(void)
+{
+    wifi_mgr_ap_config_t ap_cfg = {
+        .ssid = "ProvisionAP",
+        .pwd = "short",
+        .channel = 6,
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+
+    TEST_ASSERT_EQUAL(-EINVAL, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(0, mock_wifi_ap_start_fake.call_count);
+
+    ap_cfg.pwd[0] = '\0';
+    ap_cfg.encryption_mode = WIFI_MGR_WIFI_AUTH_WPA3_PSK;
+    TEST_ASSERT_EQUAL(-ENOTSUP, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(0, mock_wifi_ap_start_fake.call_count);
+
+    strcpy(ap_cfg.pwd, "12345678");
+    ap_cfg.encryption_mode = WIFI_MGR_WIFI_AUTH_OPEN;
+    TEST_ASSERT_EQUAL(-EINVAL, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(0, mock_wifi_ap_start_fake.call_count);
+}
+
+void test_wifi_manager_sta_connect_should_return_busy_when_ap_started(void)
+{
+    wifi_mgr_ap_config_t ap_cfg = {
+        .ssid = "ProvisionAP",
+        .pwd = "12345678",
+        .channel = 6,
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+    wifi_mgr_sta_config_t sta_cfg = {
+        .ssid = "RouterAP",
+        .pwd = "12345678",
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(-EBUSY, wifi_mgr_sta_connect(&sta_cfg, false));
+    TEST_ASSERT_EQUAL(0, mock_wifi_sta_connect_fake.call_count);
+}
+
+void test_wifi_manager_ap_start_should_return_busy_when_sta_connected(void)
+{
+    wifi_mgr_sta_config_t sta_cfg = {
+        .ssid = "RouterAP",
+        .pwd = "12345678",
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+    wifi_mgr_ap_config_t ap_cfg = {
+        .ssid = "ProvisionAP",
+        .pwd = "12345678",
+        .channel = 6,
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+    wifi_mgr_wifi_event_cb_t *registered_cb = (wifi_mgr_wifi_event_cb_t *)mock_wifi_add_callback_fake.arg0_val;
+
+    TEST_ASSERT_NOT_NULL(registered_cb);
+    registered_cb->handler(WIFI_MGR_WIFI_EVT_STA_CONNECTED, &sta_cfg, sizeof(sta_cfg), registered_cb->arg);
+
+    TEST_ASSERT_EQUAL(-EBUSY, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(0, mock_wifi_ap_start_fake.call_count);
+}
+
+void test_wifi_manager_ap_event_callback_should_receive_sta_join(void)
+{
+    wifi_mgr_wifi_event_cb_t *registered_cb = (wifi_mgr_wifi_event_cb_t *)mock_wifi_add_callback_fake.arg0_val;
+    wifi_mgr_ap_sta_info_t sta_info = {
+        .sta_idx = 1,
+        .is_used = true,
+        .mac = "aa:bb:cc:dd:ee:ff",
+        .aid = 7,
+    };
+
+    s_ap_event_cb_count = 0;
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_add_event_cb(test_ap_event_callback, NULL));
+    TEST_ASSERT_NOT_NULL(registered_cb);
+
+    registered_cb->handler(WIFI_MGR_WIFI_EVT_AP_STA_CONNECTED, &sta_info, sizeof(sta_info), registered_cb->arg);
+
+    TEST_ASSERT_EQUAL(1, s_ap_event_cb_count);
+    TEST_ASSERT_EQUAL(WIFI_MGR_AP_EVT_STA_JOINED, s_last_ap_event_info.event);
+    TEST_ASSERT_NOT_NULL(s_last_ap_event_info.sta_info);
+    TEST_ASSERT_EQUAL(1, s_last_ap_sta_info.sta_idx);
+    TEST_ASSERT_EQUAL_STRING("aa:bb:cc:dd:ee:ff", s_last_ap_sta_info.mac);
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_remove_event_cb(test_ap_event_callback));
 }
 
 void test_wifi_manager_sta_get_status_before_init_should_return_disconnected(void)
@@ -1748,6 +2039,13 @@ int main(void)
     RUN_TEST(test_wifi_manager_scan_failed_event_null_data_should_not_crash);
     RUN_TEST(test_wifi_manager_add_callback_before_init_should_fail);
     RUN_TEST(test_public_apis_before_init_should_fail);
+    RUN_TEST(test_wifi_manager_ap_start_stop_should_call_ops);
+    RUN_TEST(test_wifi_manager_ap_start_should_wait_for_autoconnect_connect_to_finish);
+    RUN_TEST(test_wifi_manager_ap_start_should_reject_different_config_when_started);
+    RUN_TEST(test_wifi_manager_ap_start_should_reject_invalid_config);
+    RUN_TEST(test_wifi_manager_sta_connect_should_return_busy_when_ap_started);
+    RUN_TEST(test_wifi_manager_ap_start_should_return_busy_when_sta_connected);
+    RUN_TEST(test_wifi_manager_ap_event_callback_should_receive_sta_join);
     RUN_TEST(test_wifi_manager_sta_get_status_before_init_should_return_disconnected);
     RUN_TEST(test_wifi_manager_auto_connect_start_queue_push_fail_should_free_payload);
     RUN_TEST(test_wifi_manager_deinit_should_remove_callback_and_deinit);

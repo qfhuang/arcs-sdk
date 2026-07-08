@@ -1,0 +1,9 @@
+tests:
+  test.network.wifi.ap_sta_switch:
+    programmer: arcs
+    runner: uart
+    platform:
+      - arcs_evb
+    log_analyzer:
+      type: "regex"
+      pattern: "AP STA switch test PASSED"

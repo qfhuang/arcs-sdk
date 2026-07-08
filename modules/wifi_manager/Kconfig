@@ -25,18 +25,6 @@ if WIFI_MANAGER
     endchoice
 
     choice
-        prompt "wifi manager wifi type"
-        default WIFI_MANAGER_WIFI_TYPE_STATION
-
-        config WIFI_MANAGER_WIFI_TYPE_STATION
-            bool "station"
-
-        config WIFI_MANAGER_WIFI_TYPE_AP
-            bool "ap"
-
-    endchoice
-
-    choice
         prompt "wifi manager dev impl"
         default WIFI_MANAGER_WIFI_DEV_ARCS
 
@@ -88,6 +76,12 @@ if WIFI_MANAGER
 		default 15000
 		help
 			Timeout for WiFi manager api wifi_mgr_sta_connect with synchronous mode.
+
+	config WIFI_MGR_AP_START_TIMEOUT
+		int "WiFi manager SoftAP start/stop timeout (ms)"
+		default 10000
+		help
+			Timeout for WiFi manager api wifi_mgr_ap_start/stop with synchronous mode.
 
 endif #WIFI_MANAGER
 

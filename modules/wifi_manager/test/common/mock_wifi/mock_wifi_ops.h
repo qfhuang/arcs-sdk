@@ -22,9 +22,15 @@ DECLARE_FAKE_VALUE_FUNC(int, mock_wifi_sta_connect, wifi_mgr_wifi_sta_config_t *
 DECLARE_FAKE_VALUE_FUNC(int, mock_wifi_sta_disconnect, uint32_t);
 DECLARE_FAKE_VALUE_FUNC(wifi_mgr_wifi_status_t, mock_wifi_sta_get_status);
 DECLARE_FAKE_VALUE_FUNC(int, mock_wifi_get_mac, uint8_t *);
+DECLARE_FAKE_VALUE_FUNC(int, mock_wifi_ap_start, const wifi_mgr_wifi_ap_config_t *, uint32_t);
+DECLARE_FAKE_VALUE_FUNC(int, mock_wifi_ap_stop, uint32_t);
+DECLARE_FAKE_VALUE_FUNC(bool, mock_wifi_ap_is_enable);
+DECLARE_FAKE_VALUE_FUNC(int, mock_wifi_ap_get_info, wifi_mgr_wifi_ap_info_t *);
+DECLARE_FAKE_VALUE_FUNC(int, mock_wifi_ap_get_sta_list, wifi_mgr_wifi_ap_sta_info_t *, uint32_t);
+DECLARE_FAKE_VALUE_FUNC(int, mock_wifi_ap_delete_sta, uint8_t);
 
 void mock_wifi_ops_init(void);
 void mock_wifi_ops_reset(void);
 wifi_manager_wifi_ops_t* mock_wifi_ops_get(void);
 
-#endif /* MOCK_WIFI_OPS_H */ 
+#endif /* MOCK_WIFI_OPS_H */

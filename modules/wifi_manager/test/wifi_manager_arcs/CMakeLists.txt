@@ -74,6 +74,7 @@ add_subdirectory(${PRJ_ROOT}/test/common/mock_os mock_os)
 add_subdirectory(${PRJ_ROOT}/test/common/mock_wifi_manager_storage mock_wifi_manager_storage)
 add_subdirectory(${PRJ_ROOT}/test/common/mock_heap_caps mock_heap_caps)
 add_subdirectory(${PRJ_ROOT}/test/common/fake_lisa_time fake_lisa_time)
+add_subdirectory(${PRJ_ROOT}/test/common/fake_lisa_thread fake_lisa_thread)
 
 target_link_libraries(tests PRIVATE 
     ${UNITY_LIB}
