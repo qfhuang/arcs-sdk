@@ -1,5 +1,119 @@
 # Change Log
 
+## [0.1.8] - 2026-07-08:
+
+- All changes since 0.1.7
+
+### Changed:
+  - lisa_pm / lisa_device:
+    - 设备生命周期改为 destroy/reinit 模型，支持驱动挂载 deinit 并在睡前销毁、唤醒后重建
+    - system PM 接入改为独立 `LISA_DEVICE_PM_ATTACH` registry，降低普通设备注册与 PM 能力耦合
+    - 默认 system PM 设备上限提升到 16，并支持默认 SRAM snapshot 与 AP 远端电源锁
+    - 唤醒流程支持透传唤醒原因、异步分发应用回调，并补充双核 PM 流程文档
+  - drivers:
+    - audio、uart、gpio、i2c、spi、i2s、pwm、rtc、hwtimer、wdt、sdmmc、dvp、camera、rgb、qspilcd、display、touch 等驱动接入设备销毁重建或 PM attach 模型
+    - VenusA 平台补齐 audio、gpio、flash、adc、rtc、pwm、wdt、hwtimer、spi、uart、camera、dvp 等驱动适配
+    - lisa_dvp 新增 CPDMA 支持，camera 增加 SC030IOT 与硬件 reset 适配
+  - VenusA / SoC:
+    - 引入 VenusA / CSK7002G6U / CSK7004J8U SoC 与 `venusa_rd_evb` 板级支持
+    - SoC 公共抽象层统一 `<soc/chip.h>` 入口，并将 SYS_INIT linker fragment 收敛到 system/init
+    - VenusA 应用支持 CP/AP 固件合一构建、AP 无 boot 运行、recovery ADB 与 flash/TF OTA 流程
+    - 完善 VenusA 内存布局、FreeRTOS SWI 路由和 venusa 仓库地址配置
+  - boot / build:
+    - uboot 从 arcs-sdk 移出，boot 构建流程改为仓内 boot 子工程与公共 boot 合一编译路径
+    - 链接阶段默认将 orphan sections 视为错误，并同步处理 boot linker script 的 metadata 段
+    - 新增仓库内 `mkhdr`，更新 Linux cskburn，并新增 Windows 与 macOS arm64 构建环境支持
+    - LUNA 共享段统一放入普通 SRAM，补齐 `.sharedmem.*` 子段匹配并调整 AP SRAM 默认范围
+  - hal / rpc / ipc:
+    - HAL 多轮更新到 20260630 系列，适配 PM、IPC、DMA、flash status register、BLE timer 等变化
+    - LSF / uRPC 同步到 20260630 SDK，IPC 自动初始化收敛，支持 direction-independent IPC log forwarding
+    - WiFi / dual-core 模式适配新版 HAL IPC API，AP IPC log backend 与 IPC print 策略测试同步更新
+  - bluetooth:
+    - 适配 20260630 BT HAL 与 stack API，新增 S2M netcfg IPC bridge、通话事件上报和 mSBC 配置
+    - 配对数据迁移到 lisa kv，discovery list 移到 PSRAM，并清理旧 kv migration 选项
+  - audio / player:
+    - 新增 record channel gain API，恢复运行期录音增益配置
+    - lisa_player 增加播放器缓冲与超时时间配置能力
+    - 修复 I2S / IIS 发送、接收缓冲回收和 TX PiPo restart recovery 问题
+  - Zig:
+    - Zig target 构建跟随 `CONFIG_FPU` 选择 RISC-V ABI，并新增 FPU build-only 覆盖
+    - Zig target 支持 DEPENDS / MODULES 转发与 Kconfig 配置模块生成
+    - 自定义 Zig module 继承 SDK include、`arcs` 依赖和 target C headers，避免 `@import("arcs")` / `@cImport` 构建失败
+    - 扩展 SDK adapter bindings 与 binding contract 覆盖，新增 LVGL binding 与测试
+  - Rust:
+    - Rust samples 构建改为更独立的 SDK 集成方式，CI 接入 guardian test stage、lint、build、bindgen-drift
+    - cargo sample 构建清理继承环境，修复 rustc stdin 污染、soft-float / hard-float ABI 和 BLE scan-response 问题
+    - Rust 文件系统 API 收紧 mount / seek / read / write 语义，避免并发挂载、悬垂挂载点和误格式化风险
+  - docs / CI:
+    - 文档站补齐示例 README 链接、系统启动流程、lisa_pm 驱动接入与双核 PM 文档
+    - CI 新增外部 master 镜像同步、独立 Zig test job、AI wiki ingest / QA 维护流水线与子仓库合并检查
+    - 构建缓存、AI review、UTF-8 commit 信息、submodule lock 与 cache 更新流程进一步加固
+
+### Fixed:
+  - lisa_pm:
+    - 修复附加 PM 未绑定到设备快速路径的问题
+    - 修复 wakeup 回调语义、Kconfig 冗余默认值和新版 HAL PM 依赖 IPC role 的构建问题
+  - boot / OTA:
+    - 修复 uboot OTA 完成后重启可能无法启动的问题
+    - 修复 CONFIG_BOOT 应用增量构建时 firmware header 重复叠加的问题
+    - 修复 boot linker script orphan section 导致 boot ExternalProject 链接失败的问题
+  - display / camera:
+    - 修复 lisa_display 分块旋转越界问题
+    - 修复 SC030IOT 冷启动不出图、camera 格式切换帧元数据和 DVP ping-pong reload / DMA ISR 竞争问题
+    - 修复 lisa_dvp CPDMA BurstThreshold 导致画面异常的问题，并补充单元测试
+  - log / RTT / time:
+    - CLOG 增加 early UART fallback
+    - 修复 SEGGER RTT 后端误用 `SEGGER_RTT_printf` 导致日志乱码的问题
+    - 修复关闭调度时调用日志接口 crash 与 CP boot log time 问题
+  - ACOMP / algorithms:
+    - 修复 CAE master deinit 时 remote device 未释放导致 repeated RTSP talk 泄漏的问题
+    - ARCS 平台改为等待 remote 连接后再查询设备信息
+    - lnn_resnet18 修复 AP GPIO IRQ 与 Kconfig style 问题
+  - modem / bluetooth:
+    - 修复 modem 串口交互重试异常并优化串口交互
+    - 修复蓝牙状态同步、连接返回值和 classic 配置空实现问题
+  - filesystem / kv / heap:
+    - 修复 LSFS get / dump 防护问题
+    - 禁用 malloc PSRAM fallback，避免 heap 分配行为不确定
+    - 调整 ic_mutex / crypto heap size，降低内存冲突风险
+  - build / tools:
+    - 修复 macOS 固件头生成在 UTF-8 locale 与 BSD stat 下失败的问题
+    - 修复 VenusA sample / hwtimer sample 构建差异和 uboot watchdog API 测试配置缺失问题
+    - 修复 HAL vrtc.c 在非 IPC role 宏配置下编译失败的问题
+
+### Added:
+  - 语言绑定:
+    - rust: 新增 Rust no_std 语言支持与 `arcs` crate
+      - 覆盖 log、thread、sync、gpio、uart、i2c、spi、pwm、rtc、adc、flash、display、audio、wifi、bt、filesystem 等模块
+      - 提供 `arcs::entry!`、`#[arcs::main]`、全局 allocator、panic handler、easylogger / RTT 日志接入
+      - 支持 embedded-hal / embedded-io / embedded-storage / embedded-graphics trait 适配
+      - 新增 PSRAM/SRAM 双区分配器、`RawBox<T>`、`FrameBuffer` 与 display embedded-graphics 绘制能力
+      - 新增 reboot、panic-reboot、hardware-FPU、WiFi station、BLE advertising、async/embassy、audio playback 等示例能力
+      - 新增 helloworld、blinky、eh_blink、i2c_scan、spi_loopback、adc_log、panic_reboot、rtt_log、display_gfx、audio_play、wifi_scan、ble_adv、fpu_demo、async_tasks 等示例
+    - zig: 增强实验性 Zig 语言支持
+      - 扩展 SDK adapter bindings、target helper、配置模块和 LVGL binding
+      - 增加 FPU ABI、custom module、SDK include、binding contract 与 display 上板测试覆盖
+  - lisa_pm / device_wakeup:
+    - 新增双核 basic、双核 GPIO 唤醒、WiFi 保活、audio device wakeup、USB UVC wakeup 与 remote device wakeup 测试/示例
+    - USB UVC 唤醒支持睡前 software disconnect、GPIOB9 唤醒后重新枚举
+  - samples / demos:
+    - 新增 VenusA face_detect、palm 掌静脉算法、lnn resnet18、CP 摄像头显示与 AP 推理示例
+    - 新增 FreeRTOS、lisa kv、CherryUSB UAC device、TinyUSB UAC device、LISA flash halt-by-remote 配置示例
+    - demo 目录按 arcs / venusa 平台重组
+  - ACOMP:
+    - 新增 palm 算法组件，提供 CP 侧接口、IPC 协议和图像流通道封装
+    - 新增 wakeup fan state IPC API，并适配 VenusA 平台 FD 组件
+  - system / shell / wakeup:
+    - lisa_shell 支持 UART poll_in 接收模式
+    - ic-message 支持 cidu 通知方式
+    - wakeup 支持命令词超时时间配置，并更新唤醒门限等级有效范围
+  - network / storage / boot:
+    - lisa_modem 新增 status 与 identity API，UART sync 默认优先 921600 baud
+    - VenusA uboot 子仓支持多 SoC、image header BOOT_HARTID 与 watchdog 实现更新
+    - coreHTTP / coreMQTT、CherryUSB、FreeRTOS、cAT 等子模块同步更新
+
+### Deprecated:
+
 ## [Unreleased]
 
 ### Added:
