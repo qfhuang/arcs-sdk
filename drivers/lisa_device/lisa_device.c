@@ -180,6 +180,7 @@ static int init_device_entry(lisa_device_registry_entry_t *entry, bool use_timin
 }
 
 static bool early_initialized = false;
+static bool post_kernel_initialized = false;
 
 int lisa_device_early_init(void)
 {
@@ -236,12 +237,44 @@ int lisa_device_init(void)
     for (size_t i = 0; i < count; i++) {
         lisa_device_registry_entry_t *entry = &entry_start[i];
 
+        if (entry->init_level != LISA_DEVICE_LEVEL_NORMAL) {
+            continue;
+        }
+
         if (init_device_entry(entry, true) == 0) {
             registered++;
         }
     }
 
     manager_initialized = true;
+    return device_count;
+}
+
+int lisa_device_post_kernel_init(void)
+{
+    if (post_kernel_initialized) {
+        return device_count;
+    }
+
+    if (!manager_initialized) {
+        (void)lisa_device_init();
+    }
+
+    lisa_device_registry_entry_t *entry_start = __lisa_device_registry_start;
+    lisa_device_registry_entry_t *entry_end = __lisa_device_registry_end;
+    size_t count = entry_end - entry_start;
+
+    for (size_t i = 0; i < count; i++) {
+        lisa_device_registry_entry_t *entry = &entry_start[i];
+
+        if (entry->init_level != LISA_DEVICE_LEVEL_POST_KERNEL) {
+            continue;
+        }
+
+        (void)init_device_entry(entry, true);
+    }
+
+    post_kernel_initialized = true;
     return device_count;
 }
 
@@ -580,3 +613,4 @@ int32_t lisa_device_wakeup_enable(lisa_device_t *dev, bool enable)
 
 SYS_INIT(lisa_device_early_init, SYS_INIT_LEVEL_PRE_SYSTEM_INIT, SYS_INIT_SUB_PRIORITY_EARLY);
 SYS_INIT(lisa_device_init, SYS_INIT_LEVEL_PRE_KERNEL, SYS_INIT_SUB_PRIORITY_FIRST);
+SYS_INIT(lisa_device_post_kernel_init, SYS_INIT_LEVEL_POST_KERNEL, SYS_INIT_SUB_PRIORITY_FIRST);

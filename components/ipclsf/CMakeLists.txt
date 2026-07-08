@@ -13,6 +13,11 @@ listenai_library_sources_ifdef(
 )
 
 listenai_library_sources_ifdef(
+    CONFIG_IC_MESSAGE_AUTO_INIT
+    ic_message/ic_message_auto_init.c
+)
+
+listenai_library_sources_ifdef(
     CONFIG_DISK_MEM_CLIENT
     diskmem/client/disk_mem_urpc.c
 )

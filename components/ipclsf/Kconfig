@@ -115,3 +115,11 @@ config IPC_CIDU_WORKER_PRIORITY
 		0..10.
 
 endif
+
+config IC_MESSAGE_AUTO_INIT
+	bool "Automatically initialize ic_message before device init"
+	depends on SYS_INIT
+	depends on IPC_LSF || IPC_CIDU
+	help
+		Initialize ic_message from SYS_INIT at PRE_DEVICES_INIT so device
+		drivers can register ic_message callbacks during LISA device init.

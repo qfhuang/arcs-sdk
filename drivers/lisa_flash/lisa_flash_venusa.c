@@ -17,6 +17,7 @@
 
 #include <lisa_mutex.h>
 
+#include "cache.h"
 #include "lisa_flash.h"
 #include "spiflash.h"
 #include "venusa_ap.h"
@@ -152,6 +153,180 @@ static inline int set_write_protection(venusa_flash_priv_t *priv, bool enable)
     return LISA_DEVICE_OK;
 }
 
+static void venusa_flash_dcache_flush(const void *addr, size_t len)
+{
+    if (!addr || len == 0U) {
+        return;
+    }
+
+    uintptr_t start = (uintptr_t)addr;
+    uintptr_t end = start + len;
+    uintptr_t line_mask = HAL_DCACHE_CFG_LINE_SIZE - 1U;
+    uintptr_t aligned_start = start & ~line_mask;
+    uintptr_t aligned_end = (end + line_mask) & ~line_mask;
+
+    HAL_FlushDCache_by_Addr((uint32_t *)aligned_start, (uint32_t)(aligned_end - aligned_start));
+}
+
+static void venusa_flash_dcache_invalidate(void *addr, size_t len)
+{
+    if (!addr || len == 0U) {
+        return;
+    }
+
+    uintptr_t start = (uintptr_t)addr;
+    uintptr_t end = start + len;
+    uintptr_t line_mask = HAL_DCACHE_CFG_LINE_SIZE - 1U;
+    uintptr_t aligned_start = start & ~line_mask;
+    uintptr_t aligned_end = (end + line_mask) & ~line_mask;
+
+    HAL_InvalidateDCache_by_Addr((uint32_t *)aligned_start, (uint32_t)(aligned_end - aligned_start));
+}
+
+static void venusa_flash_dcache_flush_invalidate(void *addr, size_t len)
+{
+    if (!addr || len == 0U) {
+        return;
+    }
+
+    uintptr_t start = (uintptr_t)addr;
+    uintptr_t end = start + len;
+    uintptr_t line_mask = HAL_DCACHE_CFG_LINE_SIZE - 1U;
+    uintptr_t aligned_start = start & ~line_mask;
+    uintptr_t aligned_end = (end + line_mask) & ~line_mask;
+
+    HAL_FlushInvalidateDCache_by_Addr((uint32_t *)aligned_start, (uint32_t)(aligned_end - aligned_start));
+}
+
+__attribute__((weak)) int lisa_flash_hook_init(void)
+{
+    return LISA_DEVICE_OK;
+}
+
+__attribute__((weak)) int lisa_flash_init_hook(FLASH_DEV *hal_dev)
+{
+    (void)hal_dev;
+
+    return LISA_DEVICE_OK;
+}
+
+__attribute__((weak)) int lisa_flash_init_done_hook(FLASH_DEV *hal_dev, int result)
+{
+    (void)hal_dev;
+    (void)result;
+
+    return LISA_DEVICE_OK;
+}
+
+__attribute__((weak)) int lisa_flash_read_hook(FLASH_DEV *hal_dev, size_t offset, size_t len)
+{
+    (void)hal_dev;
+    (void)offset;
+    (void)len;
+
+    return LISA_DEVICE_OK;
+}
+
+__attribute__((weak)) int lisa_flash_read_done_hook(FLASH_DEV *hal_dev, size_t offset, size_t len, int result)
+{
+    (void)hal_dev;
+    (void)offset;
+    (void)len;
+    (void)result;
+
+    return LISA_DEVICE_OK;
+}
+
+__attribute__((weak)) int lisa_flash_write_hook(FLASH_DEV *hal_dev, size_t offset, size_t len)
+{
+    (void)hal_dev;
+    (void)offset;
+    (void)len;
+
+    return LISA_DEVICE_OK;
+}
+
+__attribute__((weak)) int lisa_flash_write_done_hook(FLASH_DEV *hal_dev, size_t offset, size_t len, int result)
+{
+    (void)hal_dev;
+    (void)offset;
+    (void)len;
+    (void)result;
+
+    return LISA_DEVICE_OK;
+}
+
+__attribute__((weak)) int lisa_flash_erase_hook(FLASH_DEV *hal_dev, size_t offset, size_t size)
+{
+    (void)hal_dev;
+    (void)offset;
+    (void)size;
+
+    return LISA_DEVICE_OK;
+}
+
+__attribute__((weak)) int lisa_flash_erase_done_hook(FLASH_DEV *hal_dev, size_t offset, size_t size, int result)
+{
+    (void)hal_dev;
+    (void)offset;
+    (void)size;
+    (void)result;
+
+    return LISA_DEVICE_OK;
+}
+
+static int venusa_flash_hal_read_wrap(venusa_flash_priv_t *priv, size_t offset, void *data, size_t len)
+{
+    int ret = lisa_flash_read_hook(&priv->hal_dev, offset, len);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    venusa_flash_dcache_flush_invalidate(data, len);
+    ret = flash_read(&priv->hal_dev, (off_t)offset, data, len);
+    venusa_flash_dcache_invalidate(data, len);
+    if (ret != 0) {
+        LISA_LOGE(LOG_TAG, "Flash read failed at offset 0x%zx, len %zu: %d", offset, len, ret);
+        ret = LISA_DEVICE_ERR_IO;
+    } else {
+        ret = LISA_DEVICE_OK;
+    }
+
+    int done_ret = lisa_flash_read_done_hook(&priv->hal_dev, offset, len, ret);
+    if (ret == LISA_DEVICE_OK && done_ret != LISA_DEVICE_OK) {
+        ret = done_ret;
+    }
+
+    return ret;
+}
+
+static int venusa_flash_hal_write_raw(venusa_flash_priv_t *priv, size_t offset, const void *data, size_t len)
+{
+    venusa_flash_dcache_flush(data, len);
+    int ret = flash_write(&priv->hal_dev, (off_t)offset, data, len);
+    if (ret != 0) {
+        LISA_LOGE(LOG_TAG, "Flash write failed at offset 0x%zx, len %zu: %d", offset, len, ret);
+        ret = LISA_DEVICE_ERR_IO;
+    } else {
+        ret = LISA_DEVICE_OK;
+    }
+
+    return ret;
+}
+
+static int venusa_flash_hal_erase_raw(venusa_flash_priv_t *priv, size_t offset, size_t size)
+{
+    int ret = flash_erase(&priv->hal_dev, (off_t)offset, size);
+    if (ret != 0) {
+        LISA_LOGE(LOG_TAG, "Flash erase failed at offset 0x%zx, size %zu: %d", offset, size, ret);
+        ret = LISA_DEVICE_ERR_IO;
+    } else {
+        ret = LISA_DEVICE_OK;
+    }
+
+    return ret;
+}
+
 static int venusa_flash_read(lisa_device_t *dev, size_t offset, void *data, size_t len)
 {
     if (!data || len == 0) {
@@ -171,26 +346,10 @@ static int venusa_flash_read(lisa_device_t *dev, size_t offset, void *data, size
     }
 
     DEVICE_LOCK(priv);
-    ret = flash_read(&priv->hal_dev, (off_t)offset, data, len);
+    ret = venusa_flash_hal_read_wrap(priv, offset, data, len);
     DEVICE_UNLOCK(priv);
 
-    if (ret != 0) {
-        LISA_LOGE(LOG_TAG, "Flash read failed at offset 0x%zx, len %zu: %d", offset, len, ret);
-        return LISA_DEVICE_ERR_IO;
-    }
-
-    return LISA_DEVICE_OK;
-}
-
-static int write_ram_buffer(venusa_flash_priv_t *priv, size_t offset, const void *data, size_t len)
-{
-    int ret = flash_write(&priv->hal_dev, (off_t)offset, data, len);
-    if (ret != 0) {
-        LISA_LOGE(LOG_TAG, "Flash write failed at offset 0x%zx, len %zu: %d", offset, len, ret);
-        return LISA_DEVICE_ERR_IO;
-    }
-
-    return LISA_DEVICE_OK;
+    return ret;
 }
 
 static int venusa_flash_write(lisa_device_t *dev, size_t offset, const void *data, size_t len)
@@ -213,21 +372,23 @@ static int venusa_flash_write(lisa_device_t *dev, size_t offset, const void *dat
 
     DEVICE_LOCK(priv);
 
-    ret = set_write_protection(priv, false);
+    ret = lisa_flash_write_hook(&priv->hal_dev, offset, len);
     if (ret != LISA_DEVICE_OK) {
         DEVICE_UNLOCK(priv);
         return ret;
+    }
+
+    ret = set_write_protection(priv, false);
+    if (ret != LISA_DEVICE_OK) {
+        goto out_done;
     }
 
     if (is_buffer_in_flash(data)) {
         uint8_t *buffer = malloc(VENUSA_FLASH_WRITE_BUFFER_SIZE);
         if (!buffer) {
             LISA_LOGE(LOG_TAG, "Failed to allocate %u-byte write buffer", VENUSA_FLASH_WRITE_BUFFER_SIZE);
-#if CONFIG_LISA_FLASH_VENUSA_WRITE_PROTECT_ENABLE
-            (void)set_write_protection(priv, true);
-#endif
-            DEVICE_UNLOCK(priv);
-            return LISA_DEVICE_ERR_NO_MEM;
+            ret = LISA_DEVICE_ERR_NO_MEM;
+            goto out_protect;
         }
 
         size_t remaining = len;
@@ -238,7 +399,7 @@ static int venusa_flash_write(lisa_device_t *dev, size_t offset, const void *dat
             size_t chunk_size = remaining > VENUSA_FLASH_WRITE_BUFFER_SIZE ? VENUSA_FLASH_WRITE_BUFFER_SIZE : remaining;
             memcpy(buffer, src, chunk_size);
 
-            ret = write_ram_buffer(priv, current_offset, buffer, chunk_size);
+            ret = venusa_flash_hal_write_raw(priv, current_offset, buffer, chunk_size);
             if (ret != LISA_DEVICE_OK) {
                 break;
             }
@@ -250,15 +411,26 @@ static int venusa_flash_write(lisa_device_t *dev, size_t offset, const void *dat
 
         free(buffer);
     } else {
-        ret = write_ram_buffer(priv, offset, data, len);
+        ret = venusa_flash_hal_write_raw(priv, offset, data, len);
     }
 
+out_protect:
 #if CONFIG_LISA_FLASH_VENUSA_WRITE_PROTECT_ENABLE
-    int protect_ret = set_write_protection(priv, true);
-    if (ret == LISA_DEVICE_OK && protect_ret != LISA_DEVICE_OK) {
-        ret = protect_ret;
+    {
+        int protect_ret = set_write_protection(priv, true);
+        if (ret == LISA_DEVICE_OK && protect_ret != LISA_DEVICE_OK) {
+            ret = protect_ret;
+        }
     }
 #endif
+
+out_done:
+    {
+        int done_ret = lisa_flash_write_done_hook(&priv->hal_dev, offset, len, ret);
+        if (ret == LISA_DEVICE_OK && done_ret != LISA_DEVICE_OK) {
+            ret = done_ret;
+        }
+    }
 
     DEVICE_UNLOCK(priv);
     return ret;
@@ -289,21 +461,32 @@ static int venusa_flash_erase(lisa_device_t *dev, size_t offset, size_t size)
 
     DEVICE_LOCK(priv);
 
+    ret = lisa_flash_erase_hook(&priv->hal_dev, offset, size);
+    if (ret != LISA_DEVICE_OK) {
+        DEVICE_UNLOCK(priv);
+        return ret;
+    }
+
     ret = set_write_protection(priv, false);
     if (ret == LISA_DEVICE_OK) {
-        int hal_ret = flash_erase(&priv->hal_dev, (off_t)offset, size);
-        if (hal_ret != 0) {
-            LISA_LOGE(LOG_TAG, "Flash erase failed at offset 0x%zx, size %zu: %d", offset, size, hal_ret);
-            ret = LISA_DEVICE_ERR_IO;
-        }
+        ret = venusa_flash_hal_erase_raw(priv, offset, size);
     }
 
 #if CONFIG_LISA_FLASH_VENUSA_WRITE_PROTECT_ENABLE
-    int protect_ret = set_write_protection(priv, true);
-    if (ret == LISA_DEVICE_OK && protect_ret != LISA_DEVICE_OK) {
-        ret = protect_ret;
+    {
+        int protect_ret = set_write_protection(priv, true);
+        if (ret == LISA_DEVICE_OK && protect_ret != LISA_DEVICE_OK) {
+            ret = protect_ret;
+        }
     }
 #endif
+
+    {
+        int done_ret = lisa_flash_erase_done_hook(&priv->hal_dev, offset, size, ret);
+        if (ret == LISA_DEVICE_OK && done_ret != LISA_DEVICE_OK) {
+            ret = done_ret;
+        }
+    }
 
     DEVICE_UNLOCK(priv);
     return ret;
@@ -395,6 +578,14 @@ static int venusa_flash0_init(void)
 {
     memset(&flash0_priv, 0, sizeof(flash0_priv));
 
+#if CONFIG_LISA_FLASH_HOOK_WAITER_ONLY
+    /*
+     * This image only waits for peer Flash operations. Do not touch the Flash
+     * HAL or QSPI state here; the peer core owns Flash initialization/access.
+     */
+    return LISA_DEVICE_ERR_NOT_READY;
+#endif
+
     flash0_priv.mutex = lisa_mutex_create();
     if (!flash0_priv.mutex) {
         LISA_LOGE(LOG_TAG, "Failed to create mutex");
@@ -423,12 +614,26 @@ static int venusa_flash0_init(void)
     flash0_priv.hal_dev.addr_auto = 0;
 #endif
 
-    int ret = flash_init(&flash0_priv.hal_dev, 0, 0);
+    int ret = lisa_flash_init_hook(&flash0_priv.hal_dev);
+    if (ret != LISA_DEVICE_OK) {
+        lisa_mutex_delete(flash0_priv.mutex);
+        flash0_priv.mutex = NULL;
+        return ret;
+    }
+
+    ret = flash_init(&flash0_priv.hal_dev, 0, 0);
+    int done_ret = lisa_flash_init_done_hook(&flash0_priv.hal_dev,
+                                             ret == 0 ? LISA_DEVICE_OK : LISA_DEVICE_ERR_INIT_FAIL);
     if (ret != 0) {
         LISA_LOGE(LOG_TAG, "Flash HAL init failed: %d", ret);
         lisa_mutex_delete(flash0_priv.mutex);
         flash0_priv.mutex = NULL;
-        return LISA_DEVICE_ERR_INIT_FAIL;
+        return done_ret != LISA_DEVICE_OK ? done_ret : LISA_DEVICE_ERR_INIT_FAIL;
+    }
+    if (done_ret != LISA_DEVICE_OK) {
+        lisa_mutex_delete(flash0_priv.mutex);
+        flash0_priv.mutex = NULL;
+        return done_ret;
     }
 
     size_t flash_size = get_flash_size(&flash0_priv.hal_dev);
@@ -459,5 +664,5 @@ LISA_DEVICE_REGISTER(flash0,
                      &flash0_priv,
                      NULL,
                      venusa_flash0_init,
-                     LISA_DEVICE_LEVEL_NORMAL,
+                     LISA_DEVICE_LEVEL_POST_KERNEL,
                      CONFIG_LISA_FLASH_INIT_PRIORITY);

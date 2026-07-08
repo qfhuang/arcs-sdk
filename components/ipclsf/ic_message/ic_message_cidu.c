@@ -304,7 +304,7 @@ int ic_message_init(void)
     int32_t ret;
 
     if (ic_message_inited) {
-        return IC_MESSAGE_ERR_INITED;
+        return IC_MESSAGE_ERR_NONE;
     }
 
     local_core_id = (uint32_t)(__get_hart_id() & 0xffU);

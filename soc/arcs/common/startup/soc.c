@@ -185,3 +185,19 @@ void soc_init(void)
     extern void scatload_psram(void);
     scatload_psram();
 }
+
+int soc_boot_core(uint8_t target_core_id, uint32_t addr)
+{
+    if (soc_cpu_id_get() == target_core_id) {
+        return -1;
+    }
+
+    if (target_core_id != 1) {
+        return -1;
+    }
+
+    IP_CMN_SYS->REG_N300_CP_RST_ADDR.all = addr;
+    IP_SYSCTRL->REG_SW_RESET_CP0.all = 0xCAFE000A;
+
+    return 0;
+}

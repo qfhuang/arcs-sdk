@@ -325,6 +325,9 @@ DEFINE_NOCACHE_REGION_DISABLE(5)
 DEFINE_NOCACHE_REGION_DISABLE(6)
 DEFINE_NOCACHE_REGION_DISABLE(7)
 
+#define VENUSA_SRAM_PHYS_BASE 0x20000000U
+#define VENUSA_SRAM_PHYS_SIZE 0x00080000U
+
 void _init(void) { }
 void _fini(void) { }
 
@@ -367,6 +370,12 @@ void soc_init(void)
 #else
     HAL_DisableICache();
 #endif
+
+    /*
+     * Keep the whole 512 KiB physical SRAM window non-cacheable. SRAM is fast
+     * enough, and AP/CP use SRAM for shared synchronization while Flash is busy.
+     */
+    non_cacheable_region_enable_1(VENUSA_SRAM_PHYS_BASE, VENUSA_SRAM_PHYS_SIZE);
 
 #if CONFIG_DCACHE_ENABLE
     HAL_EnableDCache();
@@ -452,4 +461,24 @@ void venusa_start_cp(uint32_t entry)
     IP_CMN_SYSCFG->REG_SW_RESET_CORE1.all = 0xCAFE000A;
     __RWMB();
     IP_CMN_SYSCFG->REG_SW_RESET_CFG1.all = 0xCAFE000B;
+}
+
+int soc_boot_core(uint8_t target_core_id, uint32_t addr)
+{
+    if (soc_cpu_id_get() == target_core_id) {
+        return -1;
+    }
+
+    if (target_core_id != 1) {
+        return -1;
+    }
+
+    IP_CMN_SYSCFG->REG_SW_RESET_CFG1.all = 0xCAFE000A;
+    IP_CMN_SYSCFG->REG_N300_CORE1_RST_ADDR.all = addr;
+    __RWMB();
+    IP_CMN_SYSCFG->REG_SW_RESET_CORE1.all = 0xCAFE000A;
+    __RWMB();
+    IP_CMN_SYSCFG->REG_SW_RESET_CFG1.all = 0xCAFE000B;
+
+    return 0;
 }

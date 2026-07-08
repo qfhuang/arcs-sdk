@@ -48,11 +48,13 @@ extern "C" {
  *
  * - EARLY:   在 heap/RTOS 之前初始化（无锁、无日志），适用于日志串口等关键设备
  * - NORMAL:  在 lisa_device_init() 中正常初始化（heap 可用、日志可用）
+ * - POST_KERNEL: 在 RTOS scheduler 启动后初始化（可使用任务/IPC worker）
  *
  * ======================================================================== */
 
-#define LISA_DEVICE_LEVEL_EARLY    0  /* 早期初始化 - PRE_SYSTEM_INIT 阶段，无锁无日志 */
-#define LISA_DEVICE_LEVEL_NORMAL   1  /* 正常初始化 - PRE_DEVICES_INIT 阶段 */
+#define LISA_DEVICE_LEVEL_EARLY       0  /* 早期初始化 - PRE_SYSTEM_INIT 阶段，无锁无日志 */
+#define LISA_DEVICE_LEVEL_NORMAL      1  /* 正常初始化 - PRE_KERNEL 阶段 */
+#define LISA_DEVICE_LEVEL_POST_KERNEL 2  /* RTOS 启动后初始化 - POST_KERNEL 阶段 */
 
 /* ========================================================================
  * 设备优先级定义（同一级别内的子优先级）
@@ -355,6 +357,15 @@ int lisa_device_early_init(void);
  * @note 应在 sysheap_init() 之后调用
  */
 int lisa_device_init(void);
+
+/**
+ * @brief 初始化所有 LISA_DEVICE_LEVEL_POST_KERNEL 级别的设备
+ *
+ * @return 当前设备总数
+ *
+ * @note 在 RTOS scheduler 启动后调用，用于需要任务/IPC worker 的设备。
+ */
+int lisa_device_post_kernel_init(void);
 
 /**
  * @brief 通过名称获取设备
