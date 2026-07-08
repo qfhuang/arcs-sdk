@@ -116,35 +116,6 @@ static int lisa_pm_discover_device_cb(lisa_device_t *dev, void *user_data)
     return (*result == 0) ? 0 : -1;
 }
 
-static int lisa_pm_discover_attached_pm_cb(lisa_device_t *dev,
-                                           const lisa_device_pm_t *pm,
-                                           void *user_data)
-{
-    int32_t *result = (int32_t *)user_data;
-
-    if (dev == NULL || pm == NULL || result == NULL) {
-        return -1;
-    }
-
-    if (*result != 0) {
-        return -1;
-    }
-
-    if (pm->system_ops == NULL) {
-        return 0;
-    }
-
-    *result = lisa_pm_device_register_copy(dev->name,
-                                           pm->system_ops,
-                                           pm->ctx);
-
-    if (*result == -2) {
-        *result = 0;
-    }
-
-    return (*result == 0) ? 0 : -1;
-}
-
 int32_t lisa_pm_device_register_copy(const char *name,
                                      const lisa_pm_system_ops_t *system_ops,
                                      void *ctx)
@@ -189,16 +160,6 @@ int32_t lisa_pm_register_discovered_devices(void)
 {
     int32_t ret = 0;
     int foreach_ret = lisa_device_foreach(lisa_pm_discover_device_cb, &ret);
-
-    if (ret != 0) {
-        return ret;
-    }
-
-    if (foreach_ret < 0) {
-        return -1;
-    }
-
-    foreach_ret = lisa_device_pm_foreach(lisa_pm_discover_attached_pm_cb, &ret);
 
     if (ret != 0) {
         return ret;

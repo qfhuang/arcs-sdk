@@ -75,6 +75,32 @@ static lisa_device_t *find_device_by_name(const char *name)
     return NULL;
 }
 
+#if CONFIG_LISA_PM
+static const lisa_device_pm_t *find_attached_pm(const lisa_device_t *device)
+{
+    lisa_device_pm_registry_entry_t *entry_start = __lisa_device_pm_registry_start;
+    lisa_device_pm_registry_entry_t *entry_end = __lisa_device_pm_registry_end;
+
+    for (lisa_device_pm_registry_entry_t *entry = entry_start; entry < entry_end; ++entry) {
+        if (entry->device == device &&
+            (entry->pm.system_ops != NULL || entry->pm.wakeup_ops != NULL)) {
+            return &entry->pm;
+        }
+    }
+
+    return NULL;
+}
+
+static void bind_attached_pm(lisa_device_t *device)
+{
+    const lisa_device_pm_t *attached_pm = find_attached_pm(device);
+
+    if (attached_pm != NULL) {
+        device->pm = attached_pm;
+    }
+}
+#endif
+
 /**
  * @brief 内部设备注册函数
  * @note 仅在 lisa_device_init 中使用
@@ -89,6 +115,11 @@ static int register_device_internal(lisa_device_t *device)
     if (find_device_by_name(device->name)) {
         return LISA_DEVICE_ERR_EXISTS;
     }
+
+#if CONFIG_LISA_PM
+    /* 让 LISA_DEVICE_PM_ATTACH 声明的 wakeup_ops 对设备快速路径可见。 */
+    bind_attached_pm(device);
+#endif
 
     /* 添加到链表头 */
     device->next = device_list_head;

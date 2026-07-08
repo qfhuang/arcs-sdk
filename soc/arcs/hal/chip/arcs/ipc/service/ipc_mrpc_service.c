@@ -106,6 +106,9 @@ int32_t ipc_mrpc_register_slave_services(struct mrpc_server_env *server)
 #ifdef CFG_AMP_IPC_MRPC_SERVER_LUNA
     ret |= IPC_MRPC_REGISTER_SERVICE(server, LUNA, luna);
 #endif
+#ifdef CFG_AMP_IPC_MRPC_SERVER_AP_PM_LOCK
+    ret |= IPC_MRPC_REGISTER_SERVICE(server, AP_PM_LOCK, ap_pm_lock);
+#endif
     return ret;
 }
 

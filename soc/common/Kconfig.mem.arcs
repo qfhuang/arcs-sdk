@@ -1,5 +1,39 @@
 # Copyright (c) 2025, LISTENAI
 # SPDX-License-Identifier: Apache-2.0
+#
+# ARCS 默认 SRAM 分布（可通过 prj.conf 覆盖）
+#
+# 普通双核默认：
+#   0x20000000 ──────────────────────────────────────────────
+#              WFRAM            64KB    [0x20000000, 0x20010000)
+#   0x20010000 ──────────────────────────────────────────────
+#              CP SRAM         146KB    [0x20010000, 0x20034800)
+#   0x20034800 ──────────────────────────────────────────────
+#              AP SRAM         102KB    [0x20034800, 0x2004E000)
+#              └─ .sharedmem.* 段通过 .luna.* 收集后放入普通 SRAM
+#   0x2004E000 ──────────────────────────────────────────────
+#              IPC RAM           8KB    [0x2004E000, 0x20050000)
+#   0x20050000 ──────────────────────────────────────────────
+#              APRAM           384KB    [0x20050000, 0x200B0000)
+#   0x200B0000 ──────────────────────────────────────────────
+#              LUNA private     24KB    [0x200B0000, 0x200B6000)
+#   0x200C0000 ──────────────────────────────────────────────
+#              Bluetooth RAM    24KB    [0x200C0000, 0x200C6000)
+#
+# WIFI_LWIP_DIFF_CORE 默认：
+#   0x20000000 ──────────────────────────────────────────────
+#              CP WFRAM    0x6380 bytes [0x20000000, 0x20006380)
+#   0x20006400 ──────────────────────────────────────────────
+#              CP SRAM          96KB    [0x20006400, 0x2001E400)
+#   0x2001E400 ──────────────────────────────────────────────
+#              AP WFRAM         52KB    [0x2001E400, 0x2002B400)
+#   0x2002B400 ──────────────────────────────────────────────
+#              AP SRAM         139KB    [0x2002B400, 0x2004E000)
+#              └─ .sharedmem.* 段通过 .luna.* 收集后放入普通 SRAM
+#   0x2004E000 ──────────────────────────────────────────────
+#              IPC RAM           8KB    [0x2004E000, 0x20050000)
+#   0x20050000 ──────────────────────────────────────────────
+#              APRAM           384KB    [0x20050000, 0x200B0000)
 
 config MEM_CONFIG
 	bool
@@ -29,15 +63,15 @@ config MEM_SRAM_BASE
 
 config MEM_SRAM_SIZE
 	hex "size"
-	default 0x0001A000 if WIFI_LWIP_DIFF_CORE && ARCS_AP_CORE
+	default 0x00022C00 if WIFI_LWIP_DIFF_CORE && ARCS_AP_CORE
 	default 0x00018000 if WIFI_LWIP_DIFF_CORE && ARCS_CP_CORE
-	default 0x00013800 if ARCS_AP_CORE
+	default 0x00019800 if ARCS_AP_CORE
 	default 0x00024800
 	help
 		SoC SRAM 大小。
 		CP 默认 146KB（0x20010000-0x20034800）。
-		AP 默认 78KB（0x20034800-0x20048000）。
-		双核 WiFi 场景：AP 104KB / CP 96KB。
+		AP 默认 102KB（0x20034800-0x2004E000）。
+		双核 WiFi 场景：AP 139KB / CP 96KB。
 endmenu
 
 menu "PSRAM"
@@ -115,16 +149,16 @@ config MEM_LUNA_SHARED_BASE
 	default 0x20045400 if WIFI_LWIP_DIFF_CORE
 	default 0x20048000
 	help
-		LUNA 共享内存起始地址，必须在 0x20040000 起始的 448KB 区域内。
-		双核 WiFi 场景下 SDK 自动按双核分区给出默认值。
+		兼容旧配置保留。当前 ARCS 链接脚本不再创建独立 LUNA_RAM
+		MEMORY 区域，.sharedmem.* 段直接放入普通 SRAM。
 
 config MEM_LUNA_SHARED_SIZE
 	hex "shared memory size"
 	default 0x00008C00 if WIFI_LWIP_DIFF_CORE
 	default 0x00006000
 	help
-		LUNA 共享内存大小。设为 0 可禁用 LUNA 共享内存区域。
-		双核 WiFi 场景默认 35KB。
+		设为 0 可禁用 .sharedmem.* 段收集；非 0 时这些段直接放入
+		普通 SRAM，不再创建独立 LUNA_RAM MEMORY 区域。
 endmenu
 
 menu "Bluetooth RAM"
@@ -149,7 +183,7 @@ config MEM_IPC_BASE
 	default 0x2004E000
 	depends on MEM_IPC_ISOLATED
 	help
-		IPC 共享内存起始地址。位于 LUNA 共享内存之后（0x2004E000）。
+		IPC 共享内存起始地址。默认位于普通 AP SRAM 之后（0x2004E000）。
 		通常无需覆盖。
 
 config MEM_IPC_SIZE
