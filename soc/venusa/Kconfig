@@ -6,27 +6,32 @@ config SOC_VENUSA
 
 if SOC_VENUSA
 
-config HARTID
-	int "Hart ID (0=AP, 1=CP)"
-	range 0 1
-	help
-		Hart ID (0=AP, 1=CP)。直接嵌入 image header reserved[0],
-		boot 在 CONFIG_BOOT_APP_CORE_AUTO 场景下据此选择目标核。
-		加 prompt 让 prj.conf 能覆盖 SoC defconfig 给的默认值。
+choice
+	prompt "core type"
+	default VENUSA_AP_CORE
 
 config VENUSA_AP_CORE
-	bool
-	default y if HARTID = 0
+	bool "ap core"
 	help
 		当前镜像运行在 VenusA AP 核（Hart 0）。内存默认布局会据此
 		选择 AP 侧 SRAM、Flash 和 PSRAM 窗口。
 
 config VENUSA_CP_CORE
-	bool
-	default y if HARTID = 1
+	bool "cp core"
 	help
 		当前镜像运行在 VenusA CP 核（Hart 1）。内存默认布局会据此
 		选择 CP 侧 SRAM、Flash 和 PSRAM 窗口。
+
+endchoice
+
+config HARTID
+	int
+	range 0 1
+	default 0 if VENUSA_AP_CORE
+	default 1 if VENUSA_CP_CORE
+	help
+		Hart ID (0=AP, 1=CP)。直接嵌入 image header reserved[0],
+		boot 在 CONFIG_BOOT_APP_CORE_AUTO 场景下据此选择目标核。
 
 config SOC_HAS_NPU
 	bool "SoC has NPU"
