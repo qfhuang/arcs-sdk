@@ -19,6 +19,9 @@
 #include "lisa_rgb.h"
 #include "lisa_mem.h"
 #include "lisa_thread.h"
+#if defined (CONFIG_BOARD_VENUSA_RD_EVB)
+#include "st7701s_lcd.h"
+#endif
 
 #define LOG_TAG "rgb_sample"
 #include "lisa_log.h"
@@ -37,11 +40,48 @@ void lisa_rgb_pinmux()
         IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, i, CSK_IOMUX_FUNC_ALTER31);
     }
 }
+#elif defined (CONFIG_BOARD_VENUSA_RD_EVB)
+void lisa_rgb_pinmux(void)
+{
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A,  2, CSK_IOMUX_FUNC_ALTER21);  // CLK
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 20, CSK_IOMUX_FUNC_ALTER21);  // VS
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 19, CSK_IOMUX_FUNC_ALTER21);  // HS
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 30, CSK_IOMUX_FUNC_ALTER21);  // DE
+
+    /* RGB565 */
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A,  7, CSK_IOMUX_FUNC_ALTER21);  // R3
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A,  6, CSK_IOMUX_FUNC_ALTER21);  // R4
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A,  5, CSK_IOMUX_FUNC_ALTER21);  // R5
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A,  4, CSK_IOMUX_FUNC_ALTER21);  // R6
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A,  3, CSK_IOMUX_FUNC_ALTER21);  // R7
+
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 13, CSK_IOMUX_FUNC_ALTER21);  // G2
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 12, CSK_IOMUX_FUNC_ALTER21);  // G3
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 11, CSK_IOMUX_FUNC_ALTER21);  // G4
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 10, CSK_IOMUX_FUNC_ALTER21);  // G5
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A,  9, CSK_IOMUX_FUNC_ALTER21);  // G6
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A,  8, CSK_IOMUX_FUNC_ALTER21);  // G7
+
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 18, CSK_IOMUX_FUNC_ALTER21);  // B3
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 17, CSK_IOMUX_FUNC_ALTER21);  // B4
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 16, CSK_IOMUX_FUNC_ALTER21);  // B5
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 15, CSK_IOMUX_FUNC_ALTER21);  // B6
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 14, CSK_IOMUX_FUNC_ALTER21);  // B7
+}
+
 #endif
 
 /* RGB 显示分辨率 */
+#if defined (CONFIG_BOARD_ARCS_EVB)
 #define SCREEN_WIDTH  480
 #define SCREEN_HEIGHT 480
+#elif defined (CONFIG_BOARD_VENUSA_RD_EVB)
+#define SCREEN_WIDTH  480
+#define SCREEN_HEIGHT 800
+#else
+#define SCREEN_WIDTH  480
+#define SCREEN_HEIGHT 480
+#endif
 
 /* 帧缓冲区大小（RGB565，每像素 2 字节） */
 #define FRAME_SIZE (SCREEN_WIDTH * SCREEN_HEIGHT * 2)
@@ -125,6 +165,36 @@ int main(void)
     }
     LOGI("RGB device ready");
 
+#if defined (CONFIG_BOARD_VENUSA_RD_EVB)
+#define RGB_USE_BOUNCE_BUFFER_EN    0   //是否使用SRAM Bounce Buffer模式
+    lisa_display_bus_rgb_config_t rgb_config = {
+        .rgb_dev            = rgb,
+        .pclk_hz            = 33*1000*1000,
+    #if RGB_USE_BOUNCE_BUFFER_EN
+        .bounce_buffer_size = SCREEN_WIDTH * 10,
+    #else
+        .bounce_buffer_size = 0,
+    #endif
+        .vsync_polarity     = LISA_RGB_POLARITY_NEGATIVE,
+        .hsync_polarity     = LISA_RGB_POLARITY_NEGATIVE,
+        .pclk_polarity      = LISA_RGB_POLARITY_POSITIVE,
+        .de_polarity        = LISA_RGB_POLARITY_NEGATIVE,
+        .input_format       = LISA_RGB_INPUT_FORMAT_RGB565,
+        .output_format      = LISA_RGB_OUTPUT_FORMAT_RGB565,
+        .output_lsb_first   = false,
+        .timings = {
+            .h_res = SCREEN_WIDTH,
+            .v_res = SCREEN_HEIGHT,
+
+            .h_pulse_width    = 2,    // HPW
+            .v_pulse_width    = 2,    // VPW
+            .h_front_blanking = 40,   // HFP
+            .h_back_blanking  = 8,    // HBP
+            .v_front_blanking = 12,   // VFP
+            .v_back_blanking  = 8,    // VBP
+        }
+    };
+#else
     lisa_display_bus_rgb_config_t rgb_config = {
         .rgb_dev            = rgb,
         .pclk_hz            = 6*1000*1000,
@@ -147,8 +217,16 @@ int main(void)
             .v_back_blanking = 1,
         }
     };
+#endif
 
     lisa_rgb_setup(rgb, &rgb_config);
+
+#if defined (CONFIG_BOARD_VENUSA_RD_EVB)
+    // 板初始化：venusa_rd_evb 上的 ST7701S芯片RGB屏 P0397BR009， 需先经软件 SPI 打入初始化序列
+    // 才能正常显示（其它板型为空实现）
+    // 此sample是为了不依赖lisa_display, 让RGB屏正常点亮, 才添加的。
+    st7701s_lcd_init();
+#endif
 
     // 2. 分配帧缓冲区（PSRAM）
     uint16_t *framebuffer = (uint16_t *)lisa_mem_alloc(FRAME_SIZE);

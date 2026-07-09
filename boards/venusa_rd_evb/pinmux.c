@@ -97,6 +97,10 @@ __attribute__((weak)) void lisa_qspi_lcd_pinmux()
 {
 }
 
+__attribute__((weak)) void lisa_rgb_pinmux()
+{
+}
+
 __attribute__((weak)) void lisa_sdio_pinmux()
 {
 }

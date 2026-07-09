@@ -1,6 +1,6 @@
 # Display 驱动
 
-基于 lisa_device 框架的显示设备驱动，为 ARCS 平台提供统一的 LCD 显示屏控制接口。
+基于 lisa_device 框架的显示设备驱动，提供统一的 LCD 显示屏控制接口。
 
 ## 功能特性
 
@@ -610,7 +610,7 @@ Display 驱动采用**双层锁机制**确保多线程和多屏并发访问的�
 **作用**: 保护共享硬件总线的访问，防止多个 Panel 同时操作同一 SPI/QSPI 总线。
 
 **特性**:
-- **智能共享**: 在 [`arcs_attach_bus()`](lisa_display_arcs.c:63) 初始化时自动判断
+- **智能共享**: 在 [`display_attach_bus()`](lisa_display.c:63) 初始化时自动判断
   - 如果多个 Display 使用**相同的 `bus_dev` 指针**（即共享总线），则**复用同一个锁**
   - 如果使用**独立总线**，则**创建独立的锁**
 - **零配置**: 用户无需手动配置，驱动自动识别并处理
@@ -618,7 +618,7 @@ Display 驱动采用**双层锁机制**确保多线程和多屏并发访问的�
 
 **代码位置**:
 - 锁定义: [`lisa_display_panel_t.bus_mutex`](lisa_display_panel.h:37)
-- 锁创建/共享: [`arcs_attach_bus()`](lisa_display_arcs.c:164-192)
+- 锁创建/共享: [`display_attach_bus()`](lisa_display.c:164-192)
 - 锁使用: [`panel_write_cmd_data()`](lisa_display_panel.c:42-70), [`panel_draw_pixels()`](lisa_display_panel.c:72-130)
 
 **示例场景**:
@@ -652,7 +652,7 @@ Display 驱动采用**双层锁机制**确保多线程和多屏并发访问的�
 
 **作用**: 保护 Display 设备的上层 API 调用，防止同一设备的并发操作。
 
-**代码位置**: [`arcs_display_priv_t.mutex`](lisa_display_arcs.c:25)
+**代码位置**: [`lisa_display_priv_t.mutex`](lisa_display.c:25)
 
 ### 锁的层次关系
 
@@ -691,15 +691,15 @@ Display 驱动采用**双层锁机制**确保多线程和多屏并发访问的�
 9. **Panel 设备配置**: 使用 `config.panel_name` 指定每个显示屏使用的 Panel 驱动设备名称
    - 每个显示屏可以使用不同的 Panel（如 display 用 "st7789p3"，display1 用 "axs15231b"）
    - Panel 设备名称必须与驱动注册时使用的名称一致（见各 Panel 驱动的 `LISA_DEVICE_REGISTER`）
-   
+
 10. **总线实例配置**: 使用 `config.bus_instance` 区分不同的总线实例
     - SPI 4-Wire 支持多实例（`panel_bus_spi_4wire_0`, `panel_bus_spi_4wire_1`）
     - QSPI 和 RGB 目前为单实例
-    
+
 11. **独立控制**: 两个显示屏完全独立控制
     - 可以使用不同的分辨率、像素格式、方向
     - 可以独立设置亮度、开关显示
-    
+
 12. **资源隔离**: 确保两个显示屏的硬件资源不冲突
     - GPIO 引脚（RST、DC、CS、TE）不能重复使用
     - 背光 PWM 通道需要分配不同通道
@@ -754,7 +754,7 @@ LISA Display 驱动采用分层架构设计，将应用接口、Panel 通用逻�
 |                                    | (由...实现)                        |
 |                                    v                                    |
 |   +-------------------------------------------------------------------+ |
-|   | Display 设备层 (lisa_display_arcs.c)                              | |
+|   | Display 设备层 (lisa_display.c)                                      | |
 |   | (设备注册, 互斥锁, TE同步)                                        | |
 |   +--------------------------------|----------------------------------+ |
 |                                    | (通过Kconfig选择并转发至)          |
@@ -842,7 +842,7 @@ RGB 模式采用特殊的双通道设计，将命令传输和数据传输分离�
 
 ### 各层描述
 
-- **Display 设备层 (`lisa_display_arcs.c`)**: 实现 `lisa_display_api_t`，处理设备注册、互斥锁保护、TE 同步，通过 Kconfig 链接到特定 Panel 驱动
+- **Display 设备层 (`lisa_display.c`)**: 实现 `lisa_display_api_t`，处理设备注册、互斥锁保护、TE 同步，通过 Kconfig 链接到特定 Panel 驱动
 - **Panel 驱动层 (`panel_*.c`)**: 针对特定显示控制器（如 ST7789P3）的初始化序列和专用命令
 - **Panel 抽象层 (`lisa_display_panel.c`)**: 提供独立于显示控制器的通用逻辑，如旋转算法、辅助函数
 - **总线抽象层 (`lisa_display_bus.h`)**: 定义用于不同硬件总线通信的标准 `lisa_display_bus_api_t` 接口
@@ -863,7 +863,7 @@ panels/README.md
 
 ### 核心文件
 - `lisa_display.h` - 驱动头文件，包含所有 API 和类型定义
-- `lisa_display_arcs.c` - ARCS 平台 Display 设备实现
+- `lisa_display.c` - Display 设备实现
 - `lisa_display_panel.c` - Panel 抽象层实现
 - `lisa_display_panel.h` - Panel 驱动接口定义
 - `lisa_display_bus.h` - 总线抽象层接口定义

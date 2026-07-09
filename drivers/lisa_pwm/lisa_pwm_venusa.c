@@ -1439,7 +1439,8 @@ static int venusa_pwm0_deinit(void)
             HAL_GPT_DisablePWM(priv->hal_handler, (GPT_Channel_Num_t)i, VENUSA_PWM_ALL_PORT_MASK);
         }
         HAL_GPT_PowerControl(priv->hal_handler, CSK_POWER_OFF);
-        HAL_GPT_Uninitialize(priv->hal_handler);
+        // TODO: hal库目前暂未实现此API
+        // HAL_GPT_Uninitialize(priv->hal_handler);
     }
 
     if (priv->mutex) {

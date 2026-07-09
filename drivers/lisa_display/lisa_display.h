@@ -133,6 +133,11 @@ typedef struct {
 /**
  * @brief Display 命令通道配置（软件模拟 3 线 SPI）
  */
+typedef enum {
+    LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_GPIO = 0,        /* 使用 lisa_gpio 输出 */
+    LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_IOMUX_FORCE = 1, /* 使用 IOMuxManager_PinForce() 输出 */
+} lisa_display_cmd_sw_spi_io_backend_t;
+
 typedef struct {
     lisa_device_t *cs_gpio;     /* CS 信号的 GPIO 设备 */
     uint32_t cs_pin;            /* CS 引脚号 */
@@ -150,6 +155,11 @@ typedef struct {
     /* 3线DC位编码配置 */
     uint8_t use_dc_bit;         /* 1=使用DC位（9位协议）, 0=标准8位 */
     uint8_t dc_zero_on_data;    /* 1=数据时DC=0,命令时DC=1; 0=相反 */
+
+    /* IO 后端配置：默认 GPIO；IOMUX_FORCE 时 *_pin 表示同一 iomux_pad 下的 pin index */
+    uint8_t io_backend;         /* lisa_display_cmd_sw_spi_io_backend_t */
+    uint8_t iomux_pad;          /* IOMux pad，如 CSK_IOMUX_PAD_SDIO */
+    uint8_t iomux_func;         /* IOMux function，如 CSK_IOMUX_FUNC_ALTER1 */
 } lisa_display_cmd_sw_spi_config_t;
 
 /**

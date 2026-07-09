@@ -23,6 +23,8 @@
 #include "lisa_display_bus.h"
 #include "lisa_gpio.h"
 #include "lisa_mem.h"
+#include "IOMuxManager.h"
+#include "systick.h"
 #include <string.h>
 
 #define LOG_TAG "cmd_bus_sw_spi"
@@ -49,6 +51,9 @@ typedef struct {
     uint32_t scl_pin;
     lisa_device_t *sda_gpio;
     uint32_t sda_pin;
+    uint8_t io_backend;
+    uint8_t iomux_pad;
+    uint8_t iomux_func;
 
     /* 时序参数 */
     uint32_t scl_half_period_us;  /* SCL 半周期时间(微秒) */
@@ -71,36 +76,69 @@ typedef struct {
 
 static sw_spi_cmd_bus_priv_t sw_spi_priv = {0};
 
+static uint32_t sw_spi_line_pin(sw_spi_cmd_bus_priv_t *priv, sw_spi_io_line_t line)
+{
+    switch (line) {
+    case SW_SPI_IO_CS:
+        return priv->cs_pin;
+    case SW_SPI_IO_SCL:
+        return priv->scl_pin;
+    case SW_SPI_IO_SDA:
+        return priv->sda_pin;
+    default:
+        return 0;
+    }
+}
+
+static lisa_device_t *sw_spi_line_gpio(sw_spi_cmd_bus_priv_t *priv, sw_spi_io_line_t line)
+{
+    switch (line) {
+    case SW_SPI_IO_CS:
+        return priv->cs_gpio;
+    case SW_SPI_IO_SCL:
+        return priv->scl_gpio;
+    case SW_SPI_IO_SDA:
+        return priv->sda_gpio;
+    default:
+        return NULL;
+    }
+}
+
 /**
  * @brief 设置指定 IO 线的电平
  */
 static int sw_spi_io_set(sw_spi_cmd_bus_priv_t *priv, sw_spi_io_line_t line, uint32_t level)
 {
-    lisa_device_t *gpio = NULL;
-    uint32_t pin = 0;
+    if (line > SW_SPI_IO_SDA) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
 
-    switch (line) {
-    case SW_SPI_IO_CS:
-        gpio = priv->cs_gpio;
-        pin = priv->cs_pin;
-        break;
-    case SW_SPI_IO_SCL:
-        gpio = priv->scl_gpio;
-        pin = priv->scl_pin;
-        break;
-    case SW_SPI_IO_SDA:
-        gpio = priv->sda_gpio;
-        pin = priv->sda_pin;
-        break;
+    const uint32_t pin = sw_spi_line_pin(priv, line);
+    const uint32_t value = level ? 1U : 0U;
+
+    switch (priv->io_backend) {
+    case LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_GPIO: {
+        lisa_device_t *gpio = sw_spi_line_gpio(priv, line);
+        if (!gpio) {
+            return LISA_DEVICE_ERR_INVALID;
+        }
+
+        return lisa_gpio_write_pin(gpio, pin, value);
+    }
+    case LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_IOMUX_FORCE: {
+        int32_t ret = IOMuxManager_PinForce(priv->iomux_pad, pin,
+                                            value ? HAL_IOMUX_FORCE_OUT_HIGH : HAL_IOMUX_FORCE_OUT_LOW);
+        return ret == 0 ? LISA_DEVICE_OK : LISA_DEVICE_ERR_IO;
+    }
     default:
         return LISA_DEVICE_ERR_INVALID;
     }
+}
 
-    if (!gpio) {
-        return LISA_DEVICE_ERR_INVALID;
-    }
-
-    return lisa_gpio_write_pin(gpio, pin, level);
+static int sw_spi_configure_iomux_line(sw_spi_cmd_bus_priv_t *priv, sw_spi_io_line_t line)
+{
+    int32_t ret = IOMuxManager_PinConfigure(priv->iomux_pad, sw_spi_line_pin(priv, line), priv->iomux_func);
+    return ret == 0 ? LISA_DEVICE_OK : LISA_DEVICE_ERR_INVALID;
 }
 
 /**
@@ -108,13 +146,7 @@ static int sw_spi_io_set(sw_spi_cmd_bus_priv_t *priv, sw_spi_io_line_t line, uin
  */
 static void sw_spi_delay_us(uint32_t us)
 {
-    /* 简单的忙等待延时
-     * TODO: 使用更精确的延时函数,如 SysTick_Delay_Us()
-     */
-    volatile uint32_t count = us * 10;  /* 粗略估计,实际需要根据 CPU 频率调整 */
-    while (count--) {
-        __asm volatile ("nop");
-    }
+    SysTick_Delay_Us(us);
 }
 
 /* ========================================================================
@@ -235,6 +267,9 @@ static int sw_spi_cmd_bus_configure(lisa_display_cmd_bus_type_t cmd_bus_type,
     priv->scl_pin = config->scl_pin;
     priv->sda_gpio = config->sda_gpio;
     priv->sda_pin = config->sda_pin;
+    priv->io_backend = config->io_backend;
+    priv->iomux_pad = config->iomux_pad;
+    priv->iomux_func = config->iomux_func;
 
     /* 计算 SCL 半周期时间 */
     uint32_t freq = config->spi_freq ? config->spi_freq : 500000;  /* 默认 500kHz */
@@ -262,15 +297,29 @@ static int sw_spi_cmd_bus_configure(lisa_display_cmd_bus_type_t cmd_bus_type,
         priv->cmd_dc_bit = 0;
     }
 
-    /* 配置 GPIO 为输出模式 */
-    if (priv->cs_gpio) {
-        lisa_gpio_configure(priv->cs_gpio, priv->cs_pin, LISA_GPIO_CONFIG_OUTPUT_HIGH);
-    }
-    if (priv->scl_gpio) {
-        lisa_gpio_configure(priv->scl_gpio, priv->scl_pin, LISA_GPIO_CONFIG_OUTPUT_HIGH);
-    }
-    if (priv->sda_gpio) {
-        lisa_gpio_configure(priv->sda_gpio, priv->sda_pin, LISA_GPIO_CONFIG_OUTPUT_HIGH);
+    switch (priv->io_backend) {
+    case LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_GPIO:
+        if (priv->cs_gpio) {
+            lisa_gpio_configure(priv->cs_gpio, priv->cs_pin, LISA_GPIO_CONFIG_OUTPUT_HIGH);
+        }
+        if (priv->scl_gpio) {
+            lisa_gpio_configure(priv->scl_gpio, priv->scl_pin, LISA_GPIO_CONFIG_OUTPUT_HIGH);
+        }
+        if (priv->sda_gpio) {
+            lisa_gpio_configure(priv->sda_gpio, priv->sda_pin, LISA_GPIO_CONFIG_OUTPUT_HIGH);
+        }
+        break;
+    case LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_IOMUX_FORCE:
+        if (sw_spi_configure_iomux_line(priv, SW_SPI_IO_CS) != LISA_DEVICE_OK ||
+            sw_spi_configure_iomux_line(priv, SW_SPI_IO_SCL) != LISA_DEVICE_OK ||
+            sw_spi_configure_iomux_line(priv, SW_SPI_IO_SDA) != LISA_DEVICE_OK) {
+            LOGE("Failed to configure IOMUX force pins");
+            return LISA_DEVICE_ERR_INVALID;
+        }
+        break;
+    default:
+        LOGE("Unsupported SW SPI IO backend: %d", priv->io_backend);
+        return LISA_DEVICE_ERR_INVALID;
     }
 
     /* 设置空闲状态 */

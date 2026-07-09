@@ -8,3 +8,4 @@ Display 示例
 
     display_flush/README.md
     dual_display/README.md
+    rgb_display/README.md

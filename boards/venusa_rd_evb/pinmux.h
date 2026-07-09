@@ -42,6 +42,7 @@ void lisa_ir_pinmux();
 void lisa_jtag_pinmux();
 void lisa_pwm_pinmux();
 void lisa_qspi_lcd_pinmux();
+void lisa_rgb_pinmux();
 void lisa_sdio_pinmux();
 void lisa_spi0_pinmux();
 void lisa_spi1_pinmux();

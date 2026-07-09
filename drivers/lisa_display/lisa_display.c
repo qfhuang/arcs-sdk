@@ -31,9 +31,9 @@ struct lisa_display_priv {
 };
 
 /* 静态变量前向声明 */
-static lisa_display_priv_t arcs_display_priv0;
+static lisa_display_priv_t display_priv0;
 #ifdef CONFIG_LISA_DUAL_DISPLAY
-static lisa_display_priv_t arcs_display_priv1;
+static lisa_display_priv_t display_priv1;
 #endif
 
 #define DEVICE_LOCK(priv) if ((priv)->mutex) { lisa_mutex_lock((priv)->mutex, LISA_OS_WAIT_FOREVER); }
@@ -49,7 +49,7 @@ static void te_gpio_irq_handler(uint32_t pin, void *arg)
     lisa_semaphore_give(priv->te_sync_sem);
 }
 
-static void arcs_configure_te(lisa_display_priv_t *priv)
+static void display_configure_te(lisa_display_priv_t *priv)
 {
     if (!priv || !priv->te_gpio || !priv->te_sync_sem) {
         return;
@@ -60,7 +60,7 @@ static void arcs_configure_te(lisa_display_priv_t *priv)
     lisa_gpio_enable_irq(priv->te_gpio, priv->te_pin);
 }
 
-static lisa_device_t *arcs_get_bus_hw_ref(const lisa_display_config_t *config)
+static lisa_device_t *display_get_bus_hw_ref(const lisa_display_config_t *config)
 {
     switch (config->bus_type) {
     case LISA_DISPLAY_BUS_SPI_4WIRE:
@@ -74,7 +74,7 @@ static lisa_device_t *arcs_get_bus_hw_ref(const lisa_display_config_t *config)
     }
 }
 
-static const char *arcs_get_default_panel_name(void)
+static const char *display_get_default_panel_name(void)
 {
 #if defined(CONFIG_LISA_DISPLAY_PANEL_ST7789P3)
     return "st7789p3";
@@ -91,7 +91,7 @@ static const char *arcs_get_default_panel_name(void)
 #endif
 }
 
-static void arcs_reset_attached_panel(lisa_display_panel_t *panel)
+static void display_reset_attached_panel(lisa_display_panel_t *panel)
 {
     if (!panel) {
         return;
@@ -110,7 +110,7 @@ static void arcs_reset_attached_panel(lisa_display_panel_t *panel)
     panel->priv_data = NULL;
 }
 
-static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t *config)
+static int display_attach_bus(const lisa_device_t *dev, const lisa_display_config_t *config)
 {
     if (!dev || !config) {
         return LISA_DEVICE_ERR_INVALID;
@@ -119,7 +119,7 @@ static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t
     lisa_display_priv_t *priv = (lisa_display_priv_t *)dev->priv_data;
     lisa_display_panel_t *panel = priv->panel;
 
-    const char *panel_name = config->panel_name ? config->panel_name : arcs_get_default_panel_name();
+    const char *panel_name = config->panel_name ? config->panel_name : display_get_default_panel_name();
     if (!config->panel_name) {
         if (!panel_name) {
             LISA_LOGE(LOG_TAG, "Panel name is NULL and no single-panel default is available");
@@ -163,16 +163,16 @@ static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t
     }
 
     panel->bus_dev = bus_dev;
-    panel->bus_hw_ref = arcs_get_bus_hw_ref(config);
+    panel->bus_hw_ref = display_get_bus_hw_ref(config);
     lisa_display_bus_api_t *bus_api = (lisa_display_bus_api_t *)bus_dev->api;
     if (!bus_api || !bus_api->attach) {
-        arcs_reset_attached_panel(panel);
+        display_reset_attached_panel(panel);
         return LISA_DEVICE_ERR_NOT_SUPPORT;
     }
 
     lisa_display_panel_driver_t *driver = (lisa_display_panel_driver_t *)panel->panel_dev->api;
     if (!driver) {
-        arcs_reset_attached_panel(panel);
+        display_reset_attached_panel(panel);
         return LISA_DEVICE_ERR_NOT_SUPPORT;
     }
 
@@ -202,14 +202,14 @@ static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t
             cmd_bus_dev = lisa_device_get("cmd_bus_sw_spi");
             if (!cmd_bus_dev) {
                 LOGE("Failed to get cmd bus device");
-                arcs_reset_attached_panel(panel);
+                display_reset_attached_panel(panel);
                 return LISA_DEVICE_ERR_INIT_FAIL;
             }
             cmd_bus_api = (lisa_display_cmd_bus_api_t *)cmd_bus_dev->api;
             break;
         default:
             LOGE("Unsupported cmd_bus_type: %d", config->cmd_bus_type);
-            arcs_reset_attached_panel(panel);
+            display_reset_attached_panel(panel);
             return LISA_DEVICE_ERR_NOT_SUPPORT;
         }
 
@@ -218,7 +218,7 @@ static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t
             int ret = cmd_bus_api->configure(config->cmd_bus_type, &config->cmd_bus_config);
             if (ret != LISA_DEVICE_OK) {
                 LOGE("Failed to configure command bus: %d", ret);
-                arcs_reset_attached_panel(panel);
+                display_reset_attached_panel(panel);
                 return ret;
             }
             /* 保存命令总线设备到 Panel（关键：自动路由依赖此指针）*/
@@ -236,17 +236,17 @@ static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t
     panel->bus_mutex_owner = false;
 
     /* 遍历所有已初始化的 Display 实例，查找是否共享总线 */
-    if (arcs_display_priv0.panel && arcs_display_priv0.panel != panel &&
-        arcs_display_priv0.panel->bus_hw_ref == panel->bus_hw_ref) {
+    if (display_priv0.panel && display_priv0.panel != panel &&
+        display_priv0.panel->bus_hw_ref == panel->bus_hw_ref) {
         /* 共享 display0 的总线锁 */
-        panel->bus_mutex = arcs_display_priv0.panel->bus_mutex;
+        panel->bus_mutex = display_priv0.panel->bus_mutex;
         LOGI("Sharing bus mutex with display0");
     }
 #ifdef CONFIG_LISA_DUAL_DISPLAY
-    else if (arcs_display_priv1.panel && arcs_display_priv1.panel != panel &&
-             arcs_display_priv1.panel->bus_hw_ref == panel->bus_hw_ref) {
+    else if (display_priv1.panel && display_priv1.panel != panel &&
+             display_priv1.panel->bus_hw_ref == panel->bus_hw_ref) {
         /* 共享 display1 的总线锁 */
-        panel->bus_mutex = arcs_display_priv1.panel->bus_mutex;
+        panel->bus_mutex = display_priv1.panel->bus_mutex;
         LOGI("Sharing bus mutex with display1");
     }
 #endif
@@ -255,7 +255,7 @@ static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t
         panel->bus_mutex = lisa_mutex_create();
         if (!panel->bus_mutex) {
             LOGE("Failed to create bus mutex");
-            arcs_reset_attached_panel(panel);
+            display_reset_attached_panel(panel);
             return LISA_DEVICE_ERR_NO_MEM;
         }
         panel->bus_mutex_owner = true;
@@ -268,12 +268,12 @@ static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t
             if (panel->bus_mutex_owner) {
                 lisa_mutex_delete(panel->bus_mutex);
             }
-            arcs_reset_attached_panel(panel);
+            display_reset_attached_panel(panel);
             return LISA_DEVICE_ERR_NO_MEM;
         }
         priv->te_gpio = config->te_gpio;
         priv->te_pin = config->te_pin;
-        arcs_configure_te(priv);
+        display_configure_te(priv);
     }
 
     int ret = bus_api->attach(panel->bus_dev, config->bus_type, &config->bus_config);
@@ -291,7 +291,7 @@ static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t
         if (panel->bus_mutex_owner) {
             lisa_mutex_delete(panel->bus_mutex);
         }
-        arcs_reset_attached_panel(panel);
+        display_reset_attached_panel(panel);
         return ret;
     }
 
@@ -310,7 +310,7 @@ static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t
             if (panel->bus_mutex_owner) {
                 lisa_mutex_delete(panel->bus_mutex);
             }
-            arcs_reset_attached_panel(panel);
+            display_reset_attached_panel(panel);
         }
         return ret;
     }
@@ -318,7 +318,7 @@ static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t
     return LISA_DEVICE_OK;
 }
 
-static int arcs_display_write(lisa_device_t *dev, uint16_t x, uint16_t y, const lisa_display_buffer_desc_t *desc, const void *buf)
+static int display_write(lisa_device_t *dev, uint16_t x, uint16_t y, const lisa_display_buffer_desc_t *desc, const void *buf)
 {
     lisa_display_priv_t *priv = (lisa_display_priv_t *)dev->priv_data;
     lisa_display_panel_driver_t *driver = priv->panel->panel_dev->api;
@@ -338,7 +338,7 @@ static int arcs_display_write(lisa_device_t *dev, uint16_t x, uint16_t y, const 
     return ret;
 }
 
-static int arcs_get_capabilities(lisa_device_t *dev, lisa_display_capabilities_t *caps)
+static int display_get_capabilities(lisa_device_t *dev, lisa_display_capabilities_t *caps)
 {
     lisa_display_priv_t *priv = (lisa_display_priv_t *)dev->priv_data;
     lisa_display_panel_driver_t *driver = priv->panel->panel_dev->api;
@@ -348,7 +348,7 @@ static int arcs_get_capabilities(lisa_device_t *dev, lisa_display_capabilities_t
     return driver->get_capabilities(priv->panel, caps);
 }
 
-static int arcs_set_orientation(lisa_device_t *dev, lisa_display_orientation_t orientation)
+static int display_set_orientation(lisa_device_t *dev, lisa_display_orientation_t orientation)
 {
     lisa_display_priv_t *priv = (lisa_display_priv_t *)dev->priv_data;
     lisa_display_panel_driver_t *driver = priv->panel->panel_dev->api;
@@ -367,7 +367,7 @@ static int arcs_set_orientation(lisa_device_t *dev, lisa_display_orientation_t o
     return ret;
 }
 
-static int arcs_blanking_on(lisa_device_t *dev)
+static int display_blanking_on(lisa_device_t *dev)
 {
     lisa_display_priv_t *priv = (lisa_display_priv_t *)dev->priv_data;
     lisa_display_panel_driver_t *driver = priv->panel->panel_dev->api;
@@ -380,7 +380,7 @@ static int arcs_blanking_on(lisa_device_t *dev)
     return ret;
 }
 
-static int arcs_blanking_off(lisa_device_t *dev)
+static int display_blanking_off(lisa_device_t *dev)
 {
     lisa_display_priv_t *priv = (lisa_display_priv_t *)dev->priv_data;
     lisa_display_panel_driver_t *driver = priv->panel->panel_dev->api;
@@ -393,7 +393,7 @@ static int arcs_blanking_off(lisa_device_t *dev)
     return ret;
 }
 
-static int arcs_set_brightness(lisa_device_t *dev, uint8_t brightness)
+static int display_set_brightness(lisa_device_t *dev, uint8_t brightness)
 {
     lisa_display_priv_t *priv = (lisa_display_priv_t *)dev->priv_data;
     lisa_display_panel_driver_t *driver = priv->panel->panel_dev->api;
@@ -494,7 +494,7 @@ static int lisa_display_init_by_idx(lisa_display_priv_t *priv, uint8_t inst_id)
  */
 static int lisa_display_init_0(void)
 {
-    return lisa_display_init_by_idx(&arcs_display_priv0, 0);
+    return lisa_display_init_by_idx(&display_priv0, 0);
 }
 
 #ifdef CONFIG_LISA_DUAL_DISPLAY
@@ -503,7 +503,7 @@ static int lisa_display_init_0(void)
  */
 static int lisa_display_init_1(void)
 {
-    return lisa_display_init_by_idx(&arcs_display_priv1, 1);
+    return lisa_display_init_by_idx(&display_priv1, 1);
 }
 #endif
 
@@ -561,7 +561,7 @@ static int lisa_display_deinit_instance(lisa_display_priv_t *priv)
  */
 static int lisa_display_deinit_0(void)
 {
-    return lisa_display_deinit_instance(&arcs_display_priv0);
+    return lisa_display_deinit_instance(&display_priv0);
 }
 
 #ifdef CONFIG_LISA_DUAL_DISPLAY
@@ -570,24 +570,24 @@ static int lisa_display_deinit_0(void)
  */
 static int lisa_display_deinit_1(void)
 {
-    return lisa_display_deinit_instance(&arcs_display_priv1);
+    return lisa_display_deinit_instance(&display_priv1);
 }
 #endif
 
-static const lisa_display_api_t arcs_display_api = {
-    .write            = arcs_display_write,
-    .attach_bus       = arcs_attach_bus,
-    .blanking_on      = arcs_blanking_on,
-    .blanking_off     = arcs_blanking_off,
-    .set_brightness   = arcs_set_brightness,
-    .get_capabilities = arcs_get_capabilities,
-    .set_orientation  = arcs_set_orientation,
+static const lisa_display_api_t display_api = {
+    .write            = display_write,
+    .attach_bus       = display_attach_bus,
+    .blanking_on      = display_blanking_on,
+    .blanking_off     = display_blanking_off,
+    .set_brightness   = display_set_brightness,
+    .get_capabilities = display_get_capabilities,
+    .set_orientation  = display_set_orientation,
 };
 
 
-LISA_DEVICE_REGISTER_DEINIT(display, &arcs_display_api, &arcs_display_priv0, NULL, lisa_display_init_0, lisa_display_deinit_0, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+LISA_DEVICE_REGISTER_DEINIT(display, &display_api, &display_priv0, NULL, lisa_display_init_0, lisa_display_deinit_0, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
 
 #ifdef CONFIG_LISA_DUAL_DISPLAY
-LISA_DEVICE_REGISTER_DEINIT(display1, &arcs_display_api, &arcs_display_priv1, NULL, lisa_display_init_1, lisa_display_deinit_1, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+LISA_DEVICE_REGISTER_DEINIT(display1, &display_api, &display_priv1, NULL, lisa_display_init_1, lisa_display_deinit_1, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
 #endif
 
