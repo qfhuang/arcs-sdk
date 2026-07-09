@@ -54,6 +54,12 @@ typedef enum {
 } wifi_mgr_ap_status_t;
 
 typedef enum {
+    WIFI_MGR_MODE_DISABLE = 0,
+    WIFI_MGR_MODE_STA,
+    WIFI_MGR_MODE_AP,
+} wifi_mgr_mode_t;
+
+typedef enum {
     WIFI_MGR_AP_EVT_STARTED      = BIT(0),
     WIFI_MGR_AP_EVT_STOPPED      = BIT(1),
     WIFI_MGR_AP_EVT_STA_JOINED   = BIT(2),
@@ -151,15 +157,42 @@ int wifi_mgr_init(wifi_mgr_ops_t *ops);
 int wifi_mgr_deinit();
 
 /**
- * @brief Enable wifi manager station mode.
+ * @brief Set WiFi manager operating mode.
+ *
+ * Switching to AP mode disconnects and disables STA automatically, but does not
+ * start a SoftAP network. Call wifi_mgr_ap_start() after entering AP mode.
+ * Switching to STA mode stops SoftAP if needed and enables STA.
+ *
+ * @param mode Target WiFi manager mode.
+ *
+ * @return 0 if successful, negative errno code on failure.
+ */
+int wifi_mgr_set_mode(wifi_mgr_mode_t mode);
+
+/**
+ * @brief Get current WiFi manager operating mode.
+ *
+ * @return Current mode. Returns WIFI_MGR_MODE_DISABLE before initialization.
+ */
+wifi_mgr_mode_t wifi_mgr_get_mode(void);
+
+/**
+ * @brief Legacy helper to enable WiFi station mode.
+ *
+ * @note New code should use wifi_mgr_set_mode(WIFI_MGR_MODE_STA) for mode
+ *       switching. This helper only enables STA and does not switch from AP.
  * 
  * @return 0 if successful, negative errno code on failure. 
  */
 int wifi_mgr_sta_enable();
 
 /**
- * @brief Disable wifi manager station mode.
- * @note This function will call wifi_mgr_auto_connect_stop() to make sure auto connect is stopped.
+ * @brief Legacy helper to disable WiFi station mode.
+ * @note If auto-connect was started, this function pauses it and wifi_mgr_sta_enable()
+ *       will restore it when STA mode is enabled again. Call wifi_mgr_auto_connect_stop()
+ *       explicitly to turn auto-connect off.
+ * @note This helper does not enter AP mode. Use wifi_mgr_set_mode(WIFI_MGR_MODE_AP)
+ *       before wifi_mgr_ap_start().
  * 
  * @return 0 if successful, negative errno code on failure. 
  */

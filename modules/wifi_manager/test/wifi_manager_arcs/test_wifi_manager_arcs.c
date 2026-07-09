@@ -124,6 +124,7 @@ static void setup_wifi_manager(void)
     mock_thread_delete_fake.custom_fake = test_thread_delete;
 
     TEST_ASSERT_EQUAL(0, wifi_mgr_init(&ops));
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_STA));
     TEST_ASSERT_EQUAL(0, wifi_mgr_sta_add_connection_cb(test_connection_cb, NULL));
 }
 
@@ -470,6 +471,7 @@ void test_wifi_ap_start_maps_config_to_arcs_hal(void)
 
     mock_wifi_api_set_ap_info(&ap_info);
 
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
     TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&cfg, false));
     TEST_ASSERT_TRUE(mock_wifi_api_has_last_ap_cfg());
     TEST_ASSERT_EQUAL(1, wifi_ap_start_fake.call_count);
@@ -497,6 +499,7 @@ void test_wifi_ap_start_timeout_should_stop_hal(void)
 
     mock_event_group_set_wait_return(0);
 
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
     TEST_ASSERT_EQUAL(-ETIMEDOUT, wifi_mgr_ap_start(&cfg, false));
     TEST_ASSERT_EQUAL(1, wifi_ap_start_fake.call_count);
     TEST_ASSERT_EQUAL(1, wifi_ap_stop_fake.call_count);
@@ -540,6 +543,7 @@ void test_wifi_ap_started_event_falls_back_to_start_config(void)
     TEST_ASSERT_EQUAL(0, wifi_mgr_ap_add_event_cb(test_ap_event_cb, NULL));
     mock_wifi_api_set_ap_info(NULL);
 
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
     TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&cfg, false));
     s_ap_cb_called = false;
     memset(&s_last_ap_info, 0, sizeof(s_last_ap_info));

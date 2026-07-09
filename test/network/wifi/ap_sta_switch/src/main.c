@@ -32,6 +32,8 @@
 #define TEST_AP_CHANNEL     6
 #define TEST_AP_MAX_STA     4
 #define TEST_WIFI_TIMEOUT   pdMS_TO_TICKS(20000)
+#define TEST_AUTO_CONNECT_INTERVAL_MS  1000
+#define TEST_STORAGE_AP_MAX    16
 
 static mac_manager_t *s_mac_manager;
 static SemaphoreHandle_t s_wifi_ready;
@@ -39,6 +41,7 @@ static SemaphoreHandle_t s_sta_connected;
 static SemaphoreHandle_t s_sta_disconnected;
 static SemaphoreHandle_t s_ap_started;
 static SemaphoreHandle_t s_ap_stopped;
+static wifi_mgr_sta_config_t s_saved_aps[TEST_STORAGE_AP_MAX];
 static bool s_test_failed;
 
 static void test_fail(const char *step, int ret)
@@ -142,6 +145,77 @@ static int wait_for_sem(SemaphoreHandle_t sem, const char *step)
     return 0;
 }
 
+static int wait_for_sta_disconnected(const char *step)
+{
+    if (xSemaphoreTake(s_sta_disconnected, TEST_WIFI_TIMEOUT) == pdTRUE) {
+        test_pass(step);
+        return 0;
+    }
+
+    test_fail(step, -ETIMEDOUT);
+    return -ETIMEDOUT;
+}
+
+static int clear_target_ap(void)
+{
+    memset(s_saved_aps, 0, sizeof(s_saved_aps));
+    int count = wifi_mgr_storage_search_ap(s_saved_aps, TEST_STORAGE_AP_MAX,
+                                           SEARCH_BY_SSID, (void *)TEST_STA_SSID);
+    if (count < 0) {
+        test_fail("wifi_mgr_storage_search_ap", count);
+        return count;
+    }
+
+    int delete_count = (count < TEST_STORAGE_AP_MAX) ? count : TEST_STORAGE_AP_MAX;
+    for (int idx = 0; idx < delete_count; idx++) {
+        int ret = wifi_mgr_storage_delete_ap(&s_saved_aps[idx]);
+        if (ret != 0 && ret != -ENOENT) {
+            test_fail("wifi_mgr_storage_delete_ap", ret);
+            return ret;
+        }
+    }
+
+    test_pass("Target AP storage cleared");
+    return 0;
+}
+
+static int save_target_ap(void)
+{
+    wifi_mgr_sta_config_t cfg = {
+        .ssid = TEST_STA_SSID,
+        .pwd = TEST_STA_PASSWORD,
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_AUTO,
+    };
+
+    int ret = wifi_mgr_storage_save_ap(&cfg);
+    if (ret != 0) {
+        test_fail("wifi_mgr_storage_save_ap", ret);
+        return ret;
+    }
+
+    test_pass("Target AP saved");
+    return 0;
+}
+
+static int verify_connected_ssid(const char *step)
+{
+    wifi_mgr_sta_config_t connected = {0};
+    int ret = wifi_mgr_sta_get_connected_info(&connected);
+    if (ret != 0) {
+        test_fail("wifi_mgr_sta_get_connected_info", ret);
+        return ret;
+    }
+
+    if (strcmp(connected.ssid, TEST_STA_SSID) != 0) {
+        LOGE("connected unexpected ssid=%s expected=%s", connected.ssid, TEST_STA_SSID);
+        test_fail(step, -EINVAL);
+        return -EINVAL;
+    }
+
+    test_pass(step);
+    return 0;
+}
+
 static int start_ap(void)
 {
     wifi_mgr_ap_config_t cfg = {
@@ -172,85 +246,53 @@ static int stop_ap(void)
     return wait_for_sem(s_ap_stopped, "AP stopped");
 }
 
-static int connect_sta(void)
+static int connect_sta_by_auto_connect(void)
 {
-    wifi_mgr_sta_config_t cfg = {
-        .ssid = TEST_STA_SSID,
-        .pwd = TEST_STA_PASSWORD,
-        .encryption_mode = WIFI_MGR_WIFI_AUTH_AUTO,
+    wifi_mgr_autoconn_config_t cfg = {
+        .interval_ms = TEST_AUTO_CONNECT_INTERVAL_MS,
+        .max_interval_ms = TEST_AUTO_CONNECT_INTERVAL_MS,
     };
 
-    int ret = wifi_mgr_sta_connect(&cfg, false);
+    (void)xSemaphoreTake(s_sta_connected, 0);
+    (void)xSemaphoreTake(s_sta_disconnected, 0);
+
+    int ret = wifi_mgr_auto_connect_start(&cfg);
     if (ret != 0) {
-        test_fail("wifi_mgr_sta_connect", ret);
+        test_fail("wifi_mgr_auto_connect_start", ret);
         return ret;
     }
 
-    return wait_for_sem(s_sta_connected, "STA connected");
-}
-
-static int disconnect_sta(void)
-{
-    int ret = wifi_mgr_sta_disconnect(false);
+    ret = wait_for_sem(s_sta_connected, "STA connected by auto connect");
     if (ret != 0) {
-        test_fail("wifi_mgr_sta_disconnect", ret);
+        (void)wifi_mgr_auto_connect_stop();
         return ret;
     }
 
-    return wait_for_sem(s_sta_disconnected, "STA disconnected");
+    return verify_connected_ssid("Connected target SSID");
 }
 
-static int expect_sta_blocked_while_ap_active(void)
+static int enter_ap_mode(void)
 {
-    wifi_mgr_sta_config_t cfg = {
-        .ssid = TEST_STA_SSID,
-        .pwd = TEST_STA_PASSWORD,
-        .encryption_mode = WIFI_MGR_WIFI_AUTH_AUTO,
-    };
+    (void)xSemaphoreTake(s_sta_disconnected, 0);
 
-    int ret = wifi_mgr_sta_connect(&cfg, false);
-    if (ret != -EBUSY) {
-        test_fail("STA blocked while AP active", ret);
-        return -EINVAL;
+    int ret = wifi_mgr_set_mode(WIFI_MGR_MODE_AP);
+    if (ret != 0) {
+        test_fail("wifi_mgr_set_mode AP", ret);
+        return ret;
     }
 
-    test_pass("STA blocked while AP active");
-    return 0;
-}
-
-static int expect_ap_blocked_while_sta_active(void)
-{
-    wifi_mgr_ap_config_t cfg = {
-        .ssid = TEST_AP_SSID,
-        .pwd = TEST_AP_PASSWORD,
-        .channel = TEST_AP_CHANNEL,
-        .max_sta_num = TEST_AP_MAX_STA,
-        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
-    };
-
-    int ret = wifi_mgr_ap_start(&cfg, false);
-    if (ret != -EBUSY) {
-        test_fail("AP blocked while STA active", ret);
-        return -EINVAL;
-    }
-
-    test_pass("AP blocked while STA active");
-    return 0;
+    return wait_for_sta_disconnected("STA disconnected before AP");
 }
 
 static int run_switch_test(void)
 {
     int ret;
 
-    ret = start_ap();
+    ret = clear_target_ap();
     if (ret != 0) {
         return ret;
     }
-    ret = expect_sta_blocked_while_ap_active();
-    if (ret != 0) {
-        return ret;
-    }
-    ret = stop_ap();
+    ret = save_target_ap();
     if (ret != 0) {
         return ret;
     }
@@ -262,15 +304,13 @@ static int run_switch_test(void)
     }
     test_pass("STA enabled");
 
-    ret = connect_sta();
+    ret = connect_sta_by_auto_connect();
     if (ret != 0) {
         return ret;
     }
-    ret = expect_ap_blocked_while_sta_active();
-    if (ret != 0) {
-        return ret;
-    }
-    ret = disconnect_sta();
+    test_pass("Sta mode connected SSID successfully");
+
+    ret = enter_ap_mode();
     if (ret != 0) {
         return ret;
     }
@@ -279,11 +319,33 @@ static int run_switch_test(void)
     if (ret != 0) {
         return ret;
     }
+    test_pass("Enter AP mode successfully");
+
     ret = stop_ap();
     if (ret != 0) {
         return ret;
     }
 
+    ret = wifi_mgr_set_mode(WIFI_MGR_MODE_STA);
+    if (ret != 0) {
+        test_fail("wifi_mgr_set_mode STA", ret);
+        return ret;
+    }
+    test_pass("STA enabled after AP");
+
+    (void)xSemaphoreTake(s_sta_connected, 0);
+    (void)xSemaphoreTake(s_sta_disconnected, 0);
+    ret = wait_for_sem(s_sta_connected, "STA connected by restored auto connect");
+    if (ret != 0) {
+        return ret;
+    }
+    ret = verify_connected_ssid("Connected target SSID after AP");
+    if (ret != 0) {
+        return ret;
+    }
+    test_pass("Switch back to STA mode and connect SSID successfully");
+
+    LOGI("Sta 模式连接ssid成功，进入AP模式成功， 切回sta模式连接ssid成功。");
     return 0;
 }
 

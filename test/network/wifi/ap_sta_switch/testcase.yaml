@@ -6,4 +6,4 @@ tests:
       - arcs_evb
     log_analyzer:
       type: "regex"
-      pattern: "AP STA switch test PASSED"
+      pattern: "Sta 模式连接ssid成功，进入AP模式成功， 切回sta模式连接ssid成功。"

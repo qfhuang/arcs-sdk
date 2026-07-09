@@ -91,7 +91,12 @@ static int custom_queue_push_capture_msgs(void *queue, const void *item, size_t 
 static void test_scan_done_callback(wifi_mgr_scan_info_t *ap_info, int ap_num, void *arg);
 static int custom_queue_push_fail(void *queue, const void *item, size_t size, uint32_t timeout);
 static void test_public_apis_before_init_should_fail(void);
+static void test_wifi_manager_mode_api_should_switch_modes(void);
+static void test_wifi_manager_sta_disable_should_not_enter_ap_mode(void);
+static void test_wifi_manager_explicit_autoconnect_stop_should_not_restore_on_sta_mode(void);
 static void test_wifi_manager_ap_start_stop_should_call_ops(void);
+static void test_wifi_manager_auto_connect_should_restore_after_ap_sta_switch(void);
+static void test_wifi_manager_sta_enable_should_clear_autoconnect_blacklist_on_mode_switch(void);
 static void test_wifi_manager_ap_start_should_wait_for_autoconnect_connect_to_finish(void);
 static void test_wifi_manager_ap_start_should_reject_different_config_when_started(void);
 static void test_wifi_manager_ap_start_should_reject_invalid_config(void);
@@ -348,7 +353,7 @@ void test_wifi_manager_scan_when_sta_disabled_should_return_error(void)
     ret = wifi_mgr_scan_ap(ap_info, 10, false);
 
     TEST_ASSERT_EQUAL(-ENODEV, ret);
-    TEST_ASSERT_EQUAL(1, mock_wifi_sta_is_enable_fake.call_count);
+    TEST_ASSERT_EQUAL(0, mock_wifi_sta_is_enable_fake.call_count);
     TEST_ASSERT_EQUAL(0, mock_wifi_scan_ap_fake.call_count);  // scan should not be called
 }
 
@@ -452,8 +457,8 @@ void test_wifi_manager_auto_connect_when_sta_disabled_should_not_scan(void)
 
     usleep(200 * 1000);  // Wait for processing
 
-    // When STA is disabled, autoconnect should not trigger scan
-    TEST_ASSERT_EQUAL(1, mock_wifi_sta_is_enable_fake.call_count);
+    // When mode is disabled, autoconnect should stop before checking STA state.
+    TEST_ASSERT_EQUAL(0, mock_wifi_sta_is_enable_fake.call_count);
     TEST_ASSERT_EQUAL(0, mock_wifi_scan_ap_fake.call_count);
 }
 
@@ -678,7 +683,10 @@ static void *ap_start_thread_entry(void *arg)
 {
     ap_start_thread_ctx_t *ctx = (ap_start_thread_ctx_t *)arg;
 
-    ctx->ret = wifi_mgr_ap_start(&ctx->config, false);
+    ctx->ret = wifi_mgr_set_mode(WIFI_MGR_MODE_AP);
+    if (ctx->ret == 0) {
+        ctx->ret = wifi_mgr_ap_start(&ctx->config, false);
+    }
     return NULL;
 }
 
@@ -833,6 +841,23 @@ void test_wifi_manager_sta_disable(void)
     TEST_ASSERT_EQUAL(1, mock_wifi_sta_disable_fake.call_count);
 }
 
+void test_wifi_manager_sta_disable_should_stop_autoconnect(void)
+{
+    wifi_mgr_autoconn_config_t config = {
+        .interval_ms = 100,
+    };
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_auto_connect_start(&config));
+    usleep(50 * 1000);
+
+    int queue_push_calls_before = mock_queue_push_fake.call_count;
+    mock_wifi_sta_disable_fake.call_count = 0;
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_sta_disable());
+    TEST_ASSERT_EQUAL(1, mock_wifi_sta_disable_fake.call_count);
+    TEST_ASSERT_EQUAL(queue_push_calls_before + 1, mock_queue_push_fake.call_count);
+}
+
 void test_wifi_manager_sta_is_enable(void)
 {
     bool enabled = false;
@@ -958,6 +983,32 @@ void test_wifi_manager_disconnect_callback_when_connected_should_trigger(void)
     TEST_ASSERT_EQUAL(WIFI_MGR_STA_DISCONNECTED, last_connection_info.status);
     
     // Clean up
+    wifi_mgr_sta_remove_connection_cb(test_disconnect_callback);
+}
+
+void test_wifi_manager_sta_disable_then_disconnect_event_should_trigger_callback(void)
+{
+    disconnect_callback_call_count = 0;
+    wifi_mgr_sta_add_connection_cb(test_disconnect_callback, NULL);
+
+    wifi_mgr_wifi_event_cb_t *registered_cb = (wifi_mgr_wifi_event_cb_t*)mock_wifi_add_callback_fake.arg0_val;
+    TEST_ASSERT_NOT_NULL(registered_cb);
+    TEST_ASSERT_NOT_NULL(registered_cb->handler);
+
+    wifi_mgr_sta_config_t connected_ap = {
+        .ssid = "test_ssid",
+        .bssid = "aa:bb:cc:dd:ee:ff",
+        .pwd = "test_pwd"
+    };
+    registered_cb->handler(WIFI_MGR_WIFI_EVT_STA_CONNECTED, &connected_ap, sizeof(connected_ap), registered_cb->arg);
+    disconnect_callback_call_count = 0;
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_sta_disable());
+    registered_cb->handler(WIFI_MGR_WIFI_EVT_STA_DISCONNECTED, NULL, 0, registered_cb->arg);
+
+    TEST_ASSERT_EQUAL(1, disconnect_callback_call_count);
+    TEST_ASSERT_EQUAL(WIFI_MGR_STA_DISCONNECTED, last_connection_info.status);
+
     wifi_mgr_sta_remove_connection_cb(test_disconnect_callback);
 }
 
@@ -1348,6 +1399,8 @@ void test_public_apis_before_init_should_fail(void)
 
     TEST_ASSERT_EQUAL(-EIO, wifi_mgr_sta_enable());
     TEST_ASSERT_EQUAL(-EIO, wifi_mgr_sta_disable());
+    TEST_ASSERT_EQUAL(-EIO, wifi_mgr_set_mode(WIFI_MGR_MODE_STA));
+    TEST_ASSERT_EQUAL(WIFI_MGR_MODE_DISABLE, wifi_mgr_get_mode());
     TEST_ASSERT_FALSE(wifi_mgr_sta_is_enable());
     TEST_ASSERT_EQUAL(-EIO, wifi_mgr_scan_ap(ap_list, 2, false));
     TEST_ASSERT_EQUAL(-EIO, wifi_mgr_sta_connect(&cfg, false));
@@ -1363,6 +1416,64 @@ void test_public_apis_before_init_should_fail(void)
     TEST_ASSERT_EQUAL(-EIO, wifi_mgr_ap_remove_event_cb(test_ap_event_callback));
 }
 
+void test_wifi_manager_mode_api_should_switch_modes(void)
+{
+    wifi_mgr_ap_config_t ap_cfg = {
+        .ssid = "ProvisionAP",
+        .pwd = "12345678",
+        .channel = 6,
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+
+    TEST_ASSERT_EQUAL(WIFI_MGR_MODE_STA, wifi_mgr_get_mode());
+    mock_wifi_sta_disable_fake.call_count = 0;
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
+    TEST_ASSERT_EQUAL(WIFI_MGR_MODE_AP, wifi_mgr_get_mode());
+    TEST_ASSERT_EQUAL(1, mock_wifi_sta_disable_fake.call_count);
+    TEST_ASSERT_EQUAL(-EBUSY, wifi_mgr_sta_disable());
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(WIFI_MGR_MODE_AP, wifi_mgr_get_mode());
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_STA));
+    TEST_ASSERT_EQUAL(WIFI_MGR_MODE_STA, wifi_mgr_get_mode());
+    TEST_ASSERT_EQUAL(1, mock_wifi_ap_stop_fake.call_count);
+}
+
+void test_wifi_manager_sta_disable_should_not_enter_ap_mode(void)
+{
+    wifi_mgr_ap_config_t ap_cfg = {
+        .ssid = "ProvisionAP",
+        .pwd = "12345678",
+        .channel = 6,
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_sta_disable());
+    TEST_ASSERT_EQUAL(WIFI_MGR_MODE_DISABLE, wifi_mgr_get_mode());
+    TEST_ASSERT_EQUAL(-ENODEV, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(0, mock_wifi_ap_start_fake.call_count);
+}
+
+void test_wifi_manager_explicit_autoconnect_stop_should_not_restore_on_sta_mode(void)
+{
+    wifi_mgr_autoconn_config_t autoconn_cfg = {
+        .interval_ms = 1000,
+    };
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_auto_connect_start(&autoconn_cfg));
+    usleep(200 * 1000);
+    TEST_ASSERT_EQUAL(0, wifi_mgr_auto_connect_stop());
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
+    int queue_push_calls_before = mock_queue_push_fake.call_count;
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_STA));
+
+    TEST_ASSERT_EQUAL(queue_push_calls_before, mock_queue_push_fake.call_count);
+}
+
 void test_wifi_manager_ap_start_stop_should_call_ops(void)
 {
     wifi_mgr_ap_config_t ap_cfg = {
@@ -1375,6 +1486,7 @@ void test_wifi_manager_ap_start_stop_should_call_ops(void)
     wifi_mgr_ap_info_t ap_info = {0};
     wifi_mgr_ap_sta_info_t sta_list[1];
 
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
     TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&ap_cfg, false));
     TEST_ASSERT_EQUAL(1, mock_wifi_ap_start_fake.call_count);
     TEST_ASSERT_TRUE(wifi_mgr_ap_is_enable());
@@ -1390,6 +1502,87 @@ void test_wifi_manager_ap_start_stop_should_call_ops(void)
     TEST_ASSERT_EQUAL(1, mock_wifi_ap_stop_fake.call_count);
     TEST_ASSERT_FALSE(wifi_mgr_ap_is_enable());
     TEST_ASSERT_EQUAL(WIFI_MGR_AP_STOPPED, wifi_mgr_ap_get_status());
+}
+
+void test_wifi_manager_auto_connect_should_restore_after_ap_sta_switch(void)
+{
+    wifi_mgr_autoconn_config_t autoconn_cfg = {
+        .interval_ms = 1000,
+    };
+    wifi_mgr_ap_config_t ap_cfg = {
+        .ssid = "ProvisionAP",
+        .pwd = "12345678",
+        .channel = 6,
+        .max_sta_num = 2,
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_auto_connect_start(&autoconn_cfg));
+    usleep(200 * 1000);
+
+    wifi_mgr_wifi_event_cb_t *registered_cb = (wifi_mgr_wifi_event_cb_t *)mock_wifi_add_callback_fake.arg0_val;
+    wifi_mgr_sta_config_t connected_ap = {
+        .ssid = "AutoSSID",
+        .bssid = "11:22:33:44:55:66",
+        .pwd = "AutoPwd",
+    };
+    TEST_ASSERT_NOT_NULL(registered_cb);
+    registered_cb->handler(WIFI_MGR_WIFI_EVT_STA_CONNECTED, &connected_ap, sizeof(connected_ap), registered_cb->arg);
+    usleep(200 * 1000);
+
+    mock_queue_push_fake.call_count = 0;
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
+    registered_cb->handler(WIFI_MGR_WIFI_EVT_STA_DISCONNECTED, &connected_ap, sizeof(connected_ap), registered_cb->arg);
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_stop(false));
+    TEST_ASSERT_EQUAL(0, mock_queue_push_fake.call_count);
+
+    mock_wifi_sta_is_enable_fake.return_val = true;
+    mock_wifi_scan_ap_fake.call_count = 0;
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_STA));
+    TEST_ASSERT_EQUAL(1, mock_queue_push_fake.call_count);
+
+    usleep(200 * 1000);
+
+    TEST_ASSERT_EQUAL(1, mock_wifi_scan_ap_fake.call_count);
+}
+
+void test_wifi_manager_sta_enable_should_clear_autoconnect_blacklist_on_mode_switch(void)
+{
+    wifi_mgr_autoconn_config_t autoconn_cfg = {
+        .interval_ms = 1000,
+    };
+
+    mock_wifi_sta_is_enable_fake.return_val = true;
+    mock_wifi_scan_ap_fake.custom_fake = custom_wifi_scan_ap_single;
+    wifi_storage_search_ap_fake.custom_fake = custom_wifi_storage_search_ap_pmk;
+    mock_wifi_sta_connect_fake.custom_fake = custom_sta_connect_failed;
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_auto_connect_start(&autoconn_cfg));
+    usleep(200 * 1000);
+    mock_wifi_sta_connect_fake.call_count = 0;
+
+    wifi_mgr_wifi_event_cb_t *registered_cb = (wifi_mgr_wifi_event_cb_t *)mock_wifi_add_callback_fake.arg0_val;
+    wifi_mgr_sta_config_t connected_ap = {
+        .ssid = "AutoSSID",
+        .bssid = "11:22:33:44:55:66",
+        .pwd = "AutoPwd",
+    };
+    TEST_ASSERT_NOT_NULL(registered_cb);
+    registered_cb->handler(WIFI_MGR_WIFI_EVT_STA_CONNECTED, &connected_ap, sizeof(connected_ap), registered_cb->arg);
+    TEST_ASSERT_EQUAL(0, wifi_mgr_sta_disconnect(false));
+    registered_cb->handler(WIFI_MGR_WIFI_EVT_STA_DISCONNECTED, &connected_ap, sizeof(connected_ap), registered_cb->arg);
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_sta_disable());
+    mock_wifi_sta_is_enable_fake.return_val = false;
+    mock_wifi_sta_connect_fake.call_count = 0;
+    TEST_ASSERT_EQUAL(0, wifi_mgr_sta_enable());
+
+    mock_wifi_sta_is_enable_fake.return_val = true;
+    usleep(200 * 1000);
+
+    TEST_ASSERT_TRUE(mock_wifi_sta_connect_fake.call_count > 0);
 }
 
 void test_wifi_manager_ap_start_should_wait_for_autoconnect_connect_to_finish(void)
@@ -1451,9 +1644,12 @@ void test_wifi_manager_ap_start_should_reject_different_config_when_started(void
     wifi_mgr_ap_config_t changed_cfg = ap_cfg;
     strcpy(changed_cfg.ssid, "OtherAP");
 
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
     TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&ap_cfg, false));
     TEST_ASSERT_EQUAL(1, mock_wifi_ap_start_fake.call_count);
 
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
     TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&ap_cfg, false));
     TEST_ASSERT_EQUAL(1, mock_wifi_ap_start_fake.call_count);
 
@@ -1498,6 +1694,7 @@ void test_wifi_manager_sta_connect_should_return_busy_when_ap_started(void)
         .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
     };
 
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
     TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&ap_cfg, false));
     TEST_ASSERT_EQUAL(-EBUSY, wifi_mgr_sta_connect(&sta_cfg, false));
     TEST_ASSERT_EQUAL(0, mock_wifi_sta_connect_fake.call_count);
@@ -1521,8 +1718,10 @@ void test_wifi_manager_ap_start_should_return_busy_when_sta_connected(void)
     TEST_ASSERT_NOT_NULL(registered_cb);
     registered_cb->handler(WIFI_MGR_WIFI_EVT_STA_CONNECTED, &sta_cfg, sizeof(sta_cfg), registered_cb->arg);
 
-    TEST_ASSERT_EQUAL(-EBUSY, wifi_mgr_ap_start(&ap_cfg, false));
-    TEST_ASSERT_EQUAL(0, mock_wifi_ap_start_fake.call_count);
+    TEST_ASSERT_EQUAL(0, wifi_mgr_set_mode(WIFI_MGR_MODE_AP));
+    TEST_ASSERT_EQUAL(1, mock_wifi_sta_disconnect_fake.call_count);
+    TEST_ASSERT_EQUAL(0, wifi_mgr_ap_start(&ap_cfg, false));
+    TEST_ASSERT_EQUAL(1, mock_wifi_ap_start_fake.call_count);
 }
 
 void test_wifi_manager_ap_event_callback_should_receive_sta_join(void)
@@ -2023,10 +2222,12 @@ int main(void)
     // sta enable/disable/is_enable test cases
     RUN_TEST(test_wifi_manager_sta_enable);
     RUN_TEST(test_wifi_manager_sta_disable);
+    RUN_TEST(test_wifi_manager_sta_disable_should_stop_autoconnect);
     RUN_TEST(test_wifi_manager_sta_is_enable);
     
     // disconnect callback test cases
     RUN_TEST(test_wifi_manager_disconnect_callback_when_connected_should_trigger);
+    RUN_TEST(test_wifi_manager_sta_disable_then_disconnect_event_should_trigger_callback);
     RUN_TEST(test_wifi_manager_disconnect_callback_when_not_connected_should_not_trigger);
     RUN_TEST(test_wifi_mgr_sta_disconnect_should_block_autoconnect_to_same_ap);
     RUN_TEST(test_autoconnect_should_skip_empty_ssid_candidates);
@@ -2039,7 +2240,12 @@ int main(void)
     RUN_TEST(test_wifi_manager_scan_failed_event_null_data_should_not_crash);
     RUN_TEST(test_wifi_manager_add_callback_before_init_should_fail);
     RUN_TEST(test_public_apis_before_init_should_fail);
+    RUN_TEST(test_wifi_manager_mode_api_should_switch_modes);
+    RUN_TEST(test_wifi_manager_sta_disable_should_not_enter_ap_mode);
+    RUN_TEST(test_wifi_manager_explicit_autoconnect_stop_should_not_restore_on_sta_mode);
     RUN_TEST(test_wifi_manager_ap_start_stop_should_call_ops);
+    RUN_TEST(test_wifi_manager_auto_connect_should_restore_after_ap_sta_switch);
+    RUN_TEST(test_wifi_manager_sta_enable_should_clear_autoconnect_blacklist_on_mode_switch);
     RUN_TEST(test_wifi_manager_ap_start_should_wait_for_autoconnect_connect_to_finish);
     RUN_TEST(test_wifi_manager_ap_start_should_reject_different_config_when_started);
     RUN_TEST(test_wifi_manager_ap_start_should_reject_invalid_config);

@@ -112,6 +112,12 @@ static int softap_start(void)
         return ret;
     }
 
+    ret = wifi_mgr_set_mode(WIFI_MGR_MODE_AP);
+    if (ret != 0) {
+        LOGE("wifi_mgr_set_mode AP failed: %d", ret);
+        return ret;
+    }
+
     ret = wifi_mgr_ap_start(&cfg, false);
     if (ret != 0) {
         LOGE("wifi_mgr_ap_start failed: %d", ret);

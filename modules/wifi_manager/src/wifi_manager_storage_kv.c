@@ -146,7 +146,13 @@ static int wifi_storage_kv_write_blob(uint32_t index, const char *field, const u
         return -ENAMETOOLONG;
     }
     if (data == NULL || len <= 0) {
-        return lisa_kv_del(key);
+        uint8_t *old_data = NULL;
+        int old_len = 0;
+        if (lisa_kv_get_blob(key, &old_data, &old_len) != 0) {
+            return 0;
+        }
+        lisa_kv_free(old_data);
+        return (lisa_kv_del(key) == 0) ? 0 : -EIO;
     }
     return lisa_kv_set_blob(key, (uint8_t *)data, len);
 }
