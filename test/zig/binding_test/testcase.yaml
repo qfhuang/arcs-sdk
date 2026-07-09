@@ -2,7 +2,7 @@ tests:
   test.zig.binding_test:
     programmer: arcs
     runner: uart
-    platform_allow:
+    platform:
       - arcs_evb
     log_analyzer:
       type: "regex"
@@ -11,5 +11,5 @@ tests:
   test.zig.binding_test.fpu:
     build_only: true
     build_extra_args: "-DCONFIG_FILES=prj_fpu.conf"
-    platform_allow:
+    platform:
       - arcs_evb

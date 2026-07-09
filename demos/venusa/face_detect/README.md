@@ -6,6 +6,8 @@
 
 与 ARCS EVB 版本不同，`csk7s_yt_evb` 当前没有接入 LCD/触摸/ADC 按键，本 demo 使用 DVP 摄像头输入、CherryUSB UVC 视频输出和 PA04 GPIO 物理按键，通过串口查看识别、注册和统计结果。
 
+该 CP 侧镜像不重复初始化 VenusA CLOCK/PSRAM，相关硬件初始化由 AP 侧完成；选择 `CONFIG_VENUSA_CP_CORE` 后二者默认不启用。
+
 ## 系统架构
 
 ```
