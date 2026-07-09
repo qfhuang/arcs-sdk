@@ -19,6 +19,7 @@ if LISA_TOUCH_DEVICE
 rsource "Kconfig.arcs.cst328"
 rsource "Kconfig.arcs.axs15231b"
 rsource "Kconfig.arcs.ft5336"
+rsource "Kconfig.arcs.ft6236"
 rsource "Kconfig.arcs.cst816d"
 rsource "Kconfig.arcs.st77921"
 rsource "Kconfig.arcs.bl6133"

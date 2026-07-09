@@ -4,7 +4,7 @@
 
 ## 功能特性
 
-- **多芯片支持**: 支持 CST328、AXS15231B、FT5336、CST816D、ST77921、BL6133 等触摸芯片
+- **多芯片支持**: 支持 CST328、AXS15231B、FT5336、FT6236、CST816D、ST77921、BL6133 等触摸芯片
 - **总线接口**: I2C 接口通信，自动配置 I2C 总线参数
 - **工作模式**: 支持轮询模式和中断模式
 - **中断优化**: 中断模式下使用驱动内部任务处理 I2C 读取，回调在任务上下文中安全执行
@@ -20,6 +20,7 @@ CONFIG_LISA_TOUCH_DEVICE=y
 CONFIG_LISA_TOUCH_ARCS_CST328=y       # 启用 CST328 芯片
 # CONFIG_LISA_TOUCH_ARCS_AXS15231B=y  # 启用 AXS15231B 芯片
 # CONFIG_LISA_TOUCH_ARCS_FT5336=y     # 启用 FT5336 芯片
+# CONFIG_LISA_TOUCH_ARCS_FT6236=y     # 启用 FT6236 芯片
 # CONFIG_LISA_TOUCH_ARCS_CST816D=y    # 启用 CST816D 芯片
 # CONFIG_LISA_TOUCH_ARCS_ST77921=y    # 启用 ST77921 芯片
 # CONFIG_LISA_TOUCH_ARCS_BL6133=y     # 启用 BL6133 芯片
@@ -37,6 +38,7 @@ CONFIG_LISA_GPIO_DEVICE=y             # 依赖 GPIO 驱动
 | CST328 | `touch_cst328` | 0x1D | 240x320 | ✅ 已验证 |
 | AXS15231B | `touch_axs15231b` | 0x3B | 390x390 | ⚠️ 待验证 |
 | FT5336 | `touch_ft5336` | 0x38 | 480x272 | ⚠️ 待验证 |
+| FT6236 | `touch_ft6236` | 0x38 | 480x800 | ⚠️ 待验证 |
 | CST816D | `touch_cst816d` | 0x15 | 240x240 | ⚠️ 待验证 |
 | ST77921 | `touch_st77921` | 0x55 | 480x480 | ⚠️ 待验证 |
 | BL6133 | `touch_bl6133` | 0x2C | 320x386 | ⚠️ 待验证 |
@@ -175,7 +177,7 @@ printf("Touch: max_x=%d, max_y=%d, max_points=%d\n",
 while (1) {
     lisa_touch_event_t event;
     int ret = lisa_touch_read_event(touch, &event);
-    
+
     if (ret == LISA_DEVICE_OK) {
         switch (event.type) {
             case LISA_TOUCH_EVENT_PRESS:
@@ -190,7 +192,7 @@ while (1) {
                 break;
         }
     }
-    
+
     vTaskDelay(pdMS_TO_TICKS(50));  // 50ms 采样间隔
 }
 ```
@@ -202,7 +204,7 @@ while (1) {
 void touch_event_callback(const lisa_touch_event_t *event, void *user_data)
 {
     (void)user_data;
-    
+
     // 此回调在驱动内部的任务上下文中调用，可以安全使用 printf
     switch (event->type) {
         case LISA_TOUCH_EVENT_PRESS:
@@ -222,13 +224,13 @@ void touch_event_callback(const lisa_touch_event_t *event, void *user_data)
 int main(void)
 {
     // ... 配置引脚和总线（同上）...
-    
+
     // 设置触摸事件回调函数
     lisa_touch_set_callback(touch, touch_event_callback, NULL);
-    
+
     // 设置中断模式
     lisa_touch_set_int_mode(touch, LISA_TOUCH_INT_MODE_INTERRUPT);
-    
+
     // 启用设备
     lisa_touch_enable(touch);
 
@@ -343,6 +345,7 @@ void lisa_gpioa_pinmux()
 - `lisa_touch_cst328.c` - CST328 芯片驱动实现
 - `lisa_touch_axs15231b.c` - AXS15231B 芯片驱动实现
 - `lisa_touch_ft5336.c` - FT5336 芯片驱动实现
+- `lisa_touch_ft6236.c` - FT6236 芯片驱动实现
 - `lisa_touch_cst816d.c` - CST816D 芯片驱动实现
 - `lisa_touch_st77921.c` - ST77921 芯片驱动实现
 - `lisa_touch_bl6133.c` - BL6133 芯片驱动实现

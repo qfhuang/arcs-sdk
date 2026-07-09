@@ -1,0 +1,43 @@
+# LISA Touch Driver Configuration - FT6236
+#
+# Copyright (c) 2025, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+config LISA_TOUCH_ARCS_FT6236
+	bool "Enable LISA Touch ARCS FT6236 support"
+	help
+		Enable LISA Touch ARCS FT6236 touch chip support.
+
+		FT6236 Features:
+		- I2C Address: 0x38 (7-bit)
+		- Register: 0x01 (8-bit, gesture and 2-point touch data)
+		- Resolution: configurable, default 480x800
+		- Two touch points
+		- Interrupt trigger: Falling edge
+		- Reset sequence: High->Low->High (10ms-10ms-300ms)
+
+if LISA_TOUCH_ARCS_FT6236
+
+	config LISA_TOUCH_ARCS_FT6236_MAX_X
+		int "FT6236 max X coordinate"
+		default 480
+		help
+			Set FT6236 touch X coordinate range.
+
+	config LISA_TOUCH_ARCS_FT6236_MAX_Y
+		int "FT6236 max Y coordinate"
+		default 800
+		help
+			Set FT6236 touch Y coordinate range.
+
+	config LISA_TOUCH_ARCS_FT6236_READ_TASK_PRIORITY
+		int "FT6236 interrupt mode read task priority"
+		default 2
+		range 1 10
+		help
+			Set the priority of the FT6236 touch driver's internal read task.
+
+			This task is created when interrupt mode is enabled and is responsible
+			for reading I2C data from the touch chip after receiving a GPIO interrupt.
+
+endif # LISA_TOUCH_ARCS_FT6236

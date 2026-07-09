@@ -9,7 +9,12 @@
 #include "lisa_display_bus.h"
 #include "lisa_display.h"
 #include "lisa_gpio.h"
+#ifdef CONFIG_LISA_DISPLAY_BACKLIGHT_PWM
 #include "lisa_pwm.h"
+#endif
+#ifdef CONFIG_LISA_DISPLAY_BACKLIGHT_WIRE_DIMMING
+#include "lisa_thread.h"
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -134,6 +139,9 @@ int panel_set_backlight_brightness(lisa_display_backlight_t *backlight, uint8_t 
     }
 
     switch (backlight->type) {
+    case LISA_DISPLAY_BACKLIGHT_TYPE_NONE:
+        return LISA_DEVICE_OK;
+#ifdef CONFIG_LISA_DISPLAY_BACKLIGHT_PWM
     case LISA_DISPLAY_BACKLIGHT_TYPE_PWM: {
         lisa_display_backlight_pwm_config_t *pwm = &backlight->config.pwm;
         if (pwm->dev) {
@@ -160,6 +168,8 @@ int panel_set_backlight_brightness(lisa_display_backlight_t *backlight, uint8_t 
         }
         break;
     }
+#endif
+#ifdef CONFIG_LISA_DISPLAY_BACKLIGHT_WIRE_DIMMING
     case LISA_DISPLAY_BACKLIGHT_TYPE_SINGLE_WIRE: {
         lisa_display_backlight_single_wire_config_t *sw = &backlight->config.sw;
         if (sw->dev) {
@@ -194,6 +204,7 @@ int panel_set_backlight_brightness(lisa_display_backlight_t *backlight, uint8_t 
         }
         break;
     }
+#endif
     default:
         break;
     }

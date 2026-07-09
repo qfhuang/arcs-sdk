@@ -1,4 +1,7 @@
 tests:
   samples.lisa_touch_interrupt_mode:
+    platform:
+      - arcs_evb
+      - venusa_rd_evb
     build_only: true
 

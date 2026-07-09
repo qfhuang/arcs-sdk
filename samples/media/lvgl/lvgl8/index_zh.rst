@@ -10,3 +10,5 @@ LVGL8 示例
     widgets/README.md
     widgets_dual/README.md
     benchmark_dual/README.md
+    benchmark_rgb/README.md
+    widgets_rgb/README.md

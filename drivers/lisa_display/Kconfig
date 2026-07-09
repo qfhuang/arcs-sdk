@@ -22,6 +22,11 @@ choice LISA_DISPLAY_BACKLIGHT_TYPE
 	prompt "Backlight Type"
 	default LISA_DISPLAY_BACKLIGHT_PWM
 
+	config LISA_DISPLAY_BACKLIGHT_NONE
+		bool "No Backlight Control"
+		help
+			Select this option when the panel backlight is not controlled
+			by software, for example when it is directly powered.
 	config LISA_DISPLAY_BACKLIGHT_PWM
 		bool "PWM Backlight Control"
 		select LISA_PWM

@@ -1,0 +1,5 @@
+tests:
+  samples.lvgl8.benchmark_rgb:
+    platform:
+      - venusa_rd_evb
+    build_only: true

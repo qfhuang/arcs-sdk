@@ -177,6 +177,7 @@ typedef union {
 typedef enum {
     LISA_DISPLAY_BACKLIGHT_TYPE_PWM,        /**< PWM 控制 */
     LISA_DISPLAY_BACKLIGHT_TYPE_SINGLE_WIRE,/**< 单线控制 */
+    LISA_DISPLAY_BACKLIGHT_TYPE_NONE,       /**< 无软件背光控制 */
 } lisa_display_backlight_type_t;
 
 typedef enum {

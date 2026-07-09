@@ -27,9 +27,12 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#if defined (CONFIG_BOARD_ARCS_EVB)
+
 #define TOUCH_DEVICE     "touch_cst328"
 #define I2C_DEVICE       "i2c0"
 #define GPIO_DEVICE      "gpioa"
+#define LISA_TOUCH_HAS_RESET 1
 
 /* Touch I2C 引脚定义 */
 #define LISA_TOUCH_I2C_SDA_PORT  CSK_IOMUX_PAD_A
@@ -51,13 +54,12 @@
 
 /*
     为满足不同板型示例场景，重定向 I2C0 和 GPIOA 的 pinmux 配置
-    
+
     注意：此重定向会覆盖 boards/arcs_evb/pinmux.c 中的默认实现（使用 weak 符号机制）
     - lisa_i2c0_pinmux(): 仅配置示例所需的 I2C 引脚（PA22=SDA, PA23=SCL）
     - lisa_gpioa_pinmux(): 仅配置示例所需的 GPIO 引脚（PA25=RST, PA24=INT）
     其他默认引脚配置（如 LCD_RST_PIN, PA_EN_PIN 等）在此示例中不会被配置
 */
-#ifdef CONFIG_BOARD_ARCS_EVB
 void lisa_i2c0_pinmux()
 {
     IOMuxManager_PinConfigure(LISA_TOUCH_I2C_SDA_PORT, LISA_TOUCH_I2C_SDA_PIN, LISA_TOUCH_I2C_SDA_FUNC);
@@ -69,6 +71,43 @@ void lisa_gpioa_pinmux()
     IOMuxManager_PinConfigure(LISA_TOUCH_I2C_RST_PORT, LISA_TOUCH_I2C_RST_PIN, LISA_TOUCH_I2C_RST_FUNC);
     IOMuxManager_PinConfigure(LISA_TOUCH_I2C_INT_PORT, LISA_TOUCH_I2C_INT_PIN, LISA_TOUCH_I2C_INT_FUNC);
 }
+
+#elif defined (CONFIG_BOARD_VENUSA_RD_EVB)
+
+#define TOUCH_DEVICE     "touch_ft6236"
+#define I2C_DEVICE       "i2c1"
+#define GPIO_DEVICE      "gpioa"
+#define LISA_TOUCH_HAS_RESET 0
+
+/* Touch I2C 引脚定义 */
+#define LISA_TOUCH_I2C_SDA_PORT  CSK_IOMUX_PAD_B
+#define LISA_TOUCH_I2C_SDA_PIN   1
+#define LISA_TOUCH_I2C_SDA_FUNC  8
+
+#define LISA_TOUCH_I2C_SCL_PORT  CSK_IOMUX_PAD_B
+#define LISA_TOUCH_I2C_SCL_PIN   2
+#define LISA_TOUCH_I2C_SCL_FUNC  8
+
+/* Touch GPIO 引脚定义 */
+#define LISA_TOUCH_I2C_RST_PORT  -1
+#define LISA_TOUCH_I2C_RST_PIN   -1
+#define LISA_TOUCH_I2C_RST_FUNC  0
+
+#define LISA_TOUCH_I2C_INT_PORT  CSK_IOMUX_PAD_A
+#define LISA_TOUCH_I2C_INT_PIN   1
+#define LISA_TOUCH_I2C_INT_FUNC  1
+
+void lisa_i2c1_pinmux()
+{
+    IOMuxManager_PinConfigure(LISA_TOUCH_I2C_SDA_PORT, LISA_TOUCH_I2C_SDA_PIN, LISA_TOUCH_I2C_SDA_FUNC);
+    IOMuxManager_PinConfigure(LISA_TOUCH_I2C_SCL_PORT, LISA_TOUCH_I2C_SCL_PIN, LISA_TOUCH_I2C_SCL_FUNC);
+}
+
+void lisa_gpioa_pinmux()
+{
+    IOMuxManager_PinConfigure(LISA_TOUCH_I2C_INT_PORT, LISA_TOUCH_I2C_INT_PIN, LISA_TOUCH_I2C_INT_FUNC);
+}
+
 #endif
 
 /* 触摸活动标志：用于主循环判断是否有触摸事件（volatile 保证多任务访问的正确性） */
@@ -89,17 +128,17 @@ static void touch_event_callback(const lisa_touch_event_t *event, void *user_dat
             }
             touch_active = true;  /* 标记有触摸活动 */
             break;
-            
+
         case LISA_TOUCH_EVENT_RELEASE:
             /* 释放事件 */
             printf("[Callback] Touch: type=RELEASE\n");
             touch_active = false;  /* 清除触摸活动标志 */
             break;
-            
+
         case LISA_TOUCH_EVENT_NONE:
             /* 无事件，不处理 */
             break;
-            
+
         default:
             break;
     }
@@ -111,7 +150,11 @@ int main(int argc, char **argv)
 
     /* I2C0 和 GPIOA 引脚复用配置已由驱动初始化时自动完成（调用示例中重写的 lisa_i2c0_pinmux, lisa_gpioa_pinmux） */
     printf("I2C pins configured (SDA: PA%d, SCL: PA%d)\n", LISA_TOUCH_I2C_SDA_PIN, LISA_TOUCH_I2C_SCL_PIN);
+#if LISA_TOUCH_HAS_RESET
     printf("GPIO pins configured (RST: PA%d, INT: PA%d)\n", LISA_TOUCH_I2C_RST_PIN, LISA_TOUCH_I2C_INT_PIN);
+#else
+    printf("GPIO pins configured (RST: not controlled, INT: PA%d)\n", LISA_TOUCH_I2C_INT_PIN);
+#endif
 
     /* 获取设备 */
     lisa_device_t *touch_dev = lisa_device_get(TOUCH_DEVICE);
@@ -144,8 +187,8 @@ int main(int argc, char **argv)
                 .i2c_dev = i2c_dev,
                 .int_gpio = gpio_dev,
                 .int_pin = LISA_TOUCH_I2C_INT_PIN,
-                .rst_gpio = gpio_dev,
-                .rst_pin = LISA_TOUCH_I2C_RST_PIN,
+                .rst_gpio = LISA_TOUCH_HAS_RESET ? gpio_dev : NULL,
+                .rst_pin = LISA_TOUCH_HAS_RESET ? LISA_TOUCH_I2C_RST_PIN : 0,
             }
         }
     };
@@ -206,4 +249,3 @@ int main(int argc, char **argv)
 
     return 0;
 }
-
