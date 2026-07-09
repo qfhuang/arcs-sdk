@@ -24,6 +24,23 @@
 #define LOG_TAG "avi_player"
 #endif
 
+#if defined(CONFIG_AVI_PLAYER_HTTP_RANGE)
+static volatile bool s_http_low_bandwidth_mode;
+static avi_player_http_recovery_cb_t s_http_recovery_cb;
+static void *s_http_recovery_user;
+
+void avi_player_set_http_low_bandwidth_mode(bool enable)
+{
+    s_http_low_bandwidth_mode = enable;
+}
+
+void avi_player_set_http_recovery_callback(avi_player_http_recovery_cb_t cb, void *user)
+{
+    s_http_recovery_cb = cb;
+    s_http_recovery_user = user;
+}
+#endif
+
 struct avi_player_ctrl {
     lisa_mutex_t *lock;
     lisa_semaphore_t *resume_sem;
@@ -221,6 +238,39 @@ static const char *avi_audio_codec_str(uint16_t format_tag)
     default:
         return "UNKNOWN";
     }
+}
+
+
+static bool avi_mjpeg_payload_sane(const uint8_t *jpeg, uint32_t size)
+{
+    if (!jpeg || size < 4U) {
+        return false;
+    }
+    if (jpeg[0] != 0xffU || jpeg[1] != 0xd8U) {
+        return false;
+    }
+
+    bool found_eoi = false;
+    for (uint32_t i = size - 2U; i > 0U; i--) {
+        if (jpeg[i] == 0xffU && jpeg[i + 1U] == 0xd9U) {
+            found_eoi = true;
+            break;
+        }
+        if ((size - i) > 64U) {
+            break;
+        }
+    }
+    if (!found_eoi) {
+        return false;
+    }
+
+    for (uint32_t i = 2U; i + 1U < size; i++) {
+        if (jpeg[i] == 0xffU && jpeg[i + 1U] == 0xd8U) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 static void heap_free_cb(void *data, void *user)
@@ -542,6 +592,14 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
         return -EINVAL;
     }
 
+#if defined(CONFIG_AVI_PLAYER_HTTP_RANGE)
+    const bool is_http_source = avi_io_is_http_range(io);
+    const bool http_low_bandwidth = is_http_source && s_http_low_bandwidth_mode;
+#else
+    const bool is_http_source = false;
+    const bool http_low_bandwidth = false;
+#endif
+
     int cret = ctrl_wait_if_paused_or_stopped(ctrl);
     if (cret != 0) {
         return cret;
@@ -697,6 +755,9 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
     uint32_t adaptive_audio_bps_windows = 0;
     int drop_low_streak = 0;
     int drop_good_streak = 0;
+    uint32_t http_bt_bad_audio_windows = 0;
+    bool http_bt_recovery_called = false;
+    bool http_bt_route_recovered = false;
 
     /* 视频解码由 av_render 内部处理（mjpeg decoder）。 */
 
@@ -815,9 +876,21 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
     int adaptive_demux_good_streak = 0;
     uint64_t adaptive_fps_last_change_ms = 0;
     uint8_t adaptive_conservative_down_count = 0;
-    const uint8_t adaptive_conservative_down_max = 2;
+    const uint8_t adaptive_conservative_down_max = is_http_source ? 8U : 2U;
     uint32_t adaptive_vframe_size_ref = 0;
     int adaptive_vframe_big_streak = 0;
+    if (http_low_bandwidth) {
+        uint32_t low_fps = (uint32_t)CONFIG_AVI_PLAYER_HTTP_LOW_BANDWIDTH_FPS;
+        if (low_fps == 0U) {
+            low_fps = 1U;
+        }
+        if (adaptive_target_fps == 0U || adaptive_target_fps > low_fps) {
+            adaptive_target_fps = low_fps;
+        }
+        adaptive_conservative_down_count = adaptive_conservative_down_max;
+        LISA_LOGW(LOG_TAG, "HTTP low bandwidth mode: target_fps=%u",
+                  (unsigned)adaptive_target_fps);
+    }
 #endif
 
     bool seen_audio_chunk = false;
@@ -922,7 +995,12 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
 
 #if defined(CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS)
             {
-                uint32_t min_fps = (uint32_t)CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS_MIN;
+                uint32_t min_fps = http_low_bandwidth ?
+                                   (uint32_t)CONFIG_AVI_PLAYER_HTTP_LOW_BANDWIDTH_FPS :
+                                   (uint32_t)CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS_MIN;
+                if (min_fps == 0U) {
+                    min_fps = 1U;
+                }
                 uint64_t now_adapt_ms = lisa_os_get_tick_ms();
                 bool cooldown_ok = (adaptive_fps_last_change_ms == 0) ||
                                    ((now_adapt_ms - adaptive_fps_last_change_ms) >= 2000U);
@@ -1029,6 +1107,21 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
             }
             if (padded > size) {
                 (void)avi_io_seek(io, 1, AVI_IO_SEEK_CUR);
+            }
+
+            if (!avi_mjpeg_payload_sane(jpeg, size)) {
+                LISA_LOGW(LOG_TAG, "drop corrupt MJPEG frame: size=%u pos=%lld",
+                          (unsigned)size, (long long)io->pos);
+                if (free_fn) {
+                    free_fn(jpeg, free_user);
+                } else {
+                    lisa_mem_free(jpeg);
+                }
+                vstat_drop++;
+                frame_no++;
+                video_pts += video_frame_interval_ms;
+                if (ctrl) { ctrl->position_ms = video_pts; }
+                continue;
             }
 
             /* 把 MJPEG payload 推给 av_render 进行解码 */
@@ -1277,15 +1370,20 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
 
                 if (expected_audio_bps) {
                     /*
-                     * 仅当音频带宽“严重低于”期望值且持续一段时间，才允许丢视频；
-                     * 否则视频会抖动过于明显。
-                     *
-                     * 滞回：
-                     * - 连续 2 个低窗口后启用
-                     * - 连续 2 个好窗口后关闭
+                     * HTTP 弱网时每秒可能只有 3~7 个音频 chunk，不能继续要求
+                     * >=8 个 chunk 才触发降级；否则永远不会进入丢视频模式。
                      */
-                    bool low = (delta_ms > 0) && (astat_chunks_window >= 8) && (bps < (expected_audio_bps * 6U / 10U));
-                    bool good = (delta_ms > 0) && (astat_chunks_window >= 8) && (bps > (expected_audio_bps * 9U / 10U));
+                    bool allow_audio_priority_drop = !is_http_source || http_low_bandwidth;
+                    uint32_t min_audio_chunks = is_http_source ? 3U : 8U;
+                    int low_streak_need = is_http_source ? 1 : 2;
+                    int good_streak_need = 2;
+
+                    bool low = allow_audio_priority_drop && (delta_ms > 0) &&
+                               (astat_chunks_window >= min_audio_chunks) &&
+                               (bps < (expected_audio_bps * 6U / 10U));
+                    bool good = allow_audio_priority_drop && (delta_ms > 0) &&
+                                (astat_chunks_window >= min_audio_chunks) &&
+                                (bps > (expected_audio_bps * 9U / 10U));
 
                     if (low) {
                         drop_low_streak++;
@@ -1298,16 +1396,63 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
                         drop_good_streak = 0;
                     }
 
-                    if (!drop_video_for_audio && drop_low_streak >= 2) {
+                    if (!drop_video_for_audio && drop_low_streak >= low_streak_need) {
                         drop_video_for_audio = 1;
-                    } else if (drop_video_for_audio && drop_good_streak >= 2) {
+                        LISA_LOGW(LOG_TAG, "online demux low: drop video enabled (bps=%u exp=%u chunks=%u)",
+                                  (unsigned)bps, (unsigned)expected_audio_bps,
+                                  (unsigned)astat_chunks_window);
+                    } else if (drop_video_for_audio && drop_good_streak >= good_streak_need) {
                         drop_video_for_audio = 0;
                     }
 
+#if defined(CONFIG_AVI_PLAYER_HTTP_RANGE)
+                    if (http_low_bandwidth && !http_bt_route_recovered && expected_audio_bps > 0U) {
+                        if (bps < (expected_audio_bps * 9U / 10U)) {
+                            http_bt_bad_audio_windows++;
+                        } else if (http_bt_bad_audio_windows > 0U) {
+                            http_bt_bad_audio_windows--;
+                        }
+
+                        if (!http_bt_recovery_called && http_bt_bad_audio_windows >= 2U) {
+                            http_bt_recovery_called = true;
+                            LISA_LOGW(LOG_TAG,
+                                      "HTTP+A2DP audio unsustainable: bps=%u exp=%u windows=%u, request route recovery",
+                                      (unsigned)bps,
+                                      (unsigned)expected_audio_bps,
+                                      (unsigned)http_bt_bad_audio_windows);
+                            if (s_http_recovery_cb) {
+                                s_http_recovery_cb(s_http_recovery_user);
+                            }
+
+                            /* The recovery callback switches the route away from A2DP.
+                             * Resume normal HTTP demux policy immediately; otherwise the
+                             * player can remain in 3fps/drop-video mode after falling back
+                             * to the speaker, which looks like a frozen picture.
+                             */
+                            http_bt_route_recovered = true;
+                            drop_video_for_audio = 0;
+                            drop_low_streak = 0;
+                            drop_good_streak = 0;
+#if defined(CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS)
+                            adaptive_target_fps = effective_fps;
+                            adaptive_keep_acc = 0;
+                            adaptive_demux_low_streak = 0;
+                            adaptive_demux_good_streak = 0;
+                            adaptive_conservative_down_count = 0;
+                            adaptive_fps_last_change_ms = lisa_os_get_tick_ms();
+#endif
+                        }
+                    }
+#endif
+
 #if defined(CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS)
                     {
-                        bool fps_low = (delta_ms > 0) && (astat_chunks_window >= 8) && (bps < (expected_audio_bps * 88U / 100U));
-                        bool fps_good = (delta_ms > 0) && (astat_chunks_window >= 8) && (bps > (expected_audio_bps * 98U / 100U));
+                        bool fps_low = allow_audio_priority_drop && (delta_ms > 0) &&
+                                       (astat_chunks_window >= min_audio_chunks) &&
+                                       (bps < (expected_audio_bps * 88U / 100U));
+                        bool fps_good = allow_audio_priority_drop && (delta_ms > 0) &&
+                                        (astat_chunks_window >= min_audio_chunks) &&
+                                        (bps > (expected_audio_bps * 98U / 100U));
                         uint64_t now_adapt_ms = lisa_os_get_tick_ms();
                         bool cooldown_ok = (adaptive_fps_last_change_ms == 0) ||
                                            ((now_adapt_ms - adaptive_fps_last_change_ms) >= 2000U);
@@ -1328,7 +1473,11 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
                             adaptive_conservative_down_count < adaptive_conservative_down_max) {
                             uint32_t old = adaptive_target_fps;
                             uint32_t step = (uint32_t)CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS_STEP;
-                            uint32_t min_fps = (uint32_t)CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS_MIN;
+                            uint32_t min_fps = is_http_source ? 5U :
+                                               (uint32_t)CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS_MIN;
+                            if (is_http_source && bps < (expected_audio_bps / 2U)) {
+                                step *= 2U;
+                            }
                             adaptive_target_fps = (adaptive_target_fps > (min_fps + step)) ? (adaptive_target_fps - step) : min_fps;
                             adaptive_demux_low_streak = 0;
                             adaptive_demux_good_streak = 0;
@@ -1359,8 +1508,14 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
                     bool good = false;
 
                     if (adaptive_audio_bps_windows >= 3 && adaptive_audio_bps_ref > 0) {
-                        low = (delta_ms > 0) && (astat_chunks_window >= 8) && (bps < (adaptive_audio_bps_ref * 65U / 100U));
-                        good = (delta_ms > 0) && (astat_chunks_window >= 8) && (bps > (adaptive_audio_bps_ref * 90U / 100U));
+                        bool allow_audio_priority_drop = !is_http_source || http_low_bandwidth;
+                        uint32_t min_audio_chunks = is_http_source ? 3U : 8U;
+                        low = allow_audio_priority_drop && (delta_ms > 0) &&
+                              (astat_chunks_window >= min_audio_chunks) &&
+                              (bps < (adaptive_audio_bps_ref * 65U / 100U));
+                        good = allow_audio_priority_drop && (delta_ms > 0) &&
+                               (astat_chunks_window >= min_audio_chunks) &&
+                               (bps > (adaptive_audio_bps_ref * 90U / 100U));
 
                         if (low) {
                             drop_low_streak++;
@@ -1373,16 +1528,23 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
                             drop_good_streak = 0;
                         }
 
-                        if (!drop_video_for_audio && drop_low_streak >= 2) {
+                        if (!drop_video_for_audio && drop_low_streak >= (is_http_source ? 1 : 2)) {
                             drop_video_for_audio = 1;
+                            LISA_LOGW(LOG_TAG, "online demux low: drop video enabled (bps=%u ref=%u chunks=%u)",
+                                      (unsigned)bps, (unsigned)adaptive_audio_bps_ref,
+                                      (unsigned)astat_chunks_window);
                         } else if (drop_video_for_audio && drop_good_streak >= 2) {
                             drop_video_for_audio = 0;
                         }
 
 #if defined(CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS)
                         {
-                            bool fps_low = (delta_ms > 0) && (astat_chunks_window >= 8) && (bps < (adaptive_audio_bps_ref * 86U / 100U));
-                            bool fps_good = (delta_ms > 0) && (astat_chunks_window >= 8) && (bps > (adaptive_audio_bps_ref * 95U / 100U));
+                            bool fps_low = allow_audio_priority_drop && (delta_ms > 0) &&
+                                           (astat_chunks_window >= min_audio_chunks) &&
+                                           (bps < (adaptive_audio_bps_ref * 86U / 100U));
+                            bool fps_good = allow_audio_priority_drop && (delta_ms > 0) &&
+                                            (astat_chunks_window >= min_audio_chunks) &&
+                                            (bps > (adaptive_audio_bps_ref * 95U / 100U));
                             uint64_t now_adapt_ms = lisa_os_get_tick_ms();
                             bool cooldown_ok = (adaptive_fps_last_change_ms == 0) ||
                                                ((now_adapt_ms - adaptive_fps_last_change_ms) >= 2000U);
@@ -1404,7 +1566,11 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
                                 adaptive_conservative_down_count < adaptive_conservative_down_max) {
                                 uint32_t old = adaptive_target_fps;
                                 uint32_t step = (uint32_t)CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS_STEP;
-                                uint32_t min_fps = (uint32_t)CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS_MIN;
+                                uint32_t min_fps = is_http_source ? 5U :
+                                                   (uint32_t)CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS_MIN;
+                                if (is_http_source && bps < (adaptive_audio_bps_ref / 2U)) {
+                                    step *= 2U;
+                                }
                                 adaptive_target_fps = (adaptive_target_fps > (min_fps + step)) ? (adaptive_target_fps - step) : min_fps;
                                 adaptive_demux_low_streak = 0;
                                 adaptive_demux_good_streak = 0;

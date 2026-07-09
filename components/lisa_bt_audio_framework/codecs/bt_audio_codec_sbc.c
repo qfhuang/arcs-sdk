@@ -56,7 +56,16 @@ static void sbc_config_from_bt_config(sbc_t *sbc, const bt_audio_codec_config_t 
     sbc->blocks = SBC_BLK_16;
     sbc->subbands = SBC_SB_8;
     sbc->allocation = SBC_AM_LOUDNESS;
-    sbc->bitpool = 32;  /* 标准A2DP bitpool */
+#if defined(CONFIG_LISA_BT_AUDIO_SBC_BITPOOL)
+    sbc->bitpool = CONFIG_LISA_BT_AUDIO_SBC_BITPOOL;
+#else
+    sbc->bitpool = 32;
+#endif
+    if (sbc->bitpool < 8) {
+        sbc->bitpool = 8;
+    } else if (sbc->bitpool > 53) {
+        sbc->bitpool = 53;
+    }
     sbc->endian = SBC_LE;
 }
 

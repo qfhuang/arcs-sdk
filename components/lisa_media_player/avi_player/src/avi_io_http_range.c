@@ -20,6 +20,22 @@
 #define LOG_TAG "avi_http"
 #endif
 
+#ifndef CONFIG_AVI_PLAYER_HTTP_CACHE_SIZE
+#define CONFIG_AVI_PLAYER_HTTP_CACHE_SIZE HTTP_CLIENT_BUFFER_SIZE
+#endif
+
+#ifndef CONFIG_AVI_PLAYER_HTTP_READ_SIZE
+#define CONFIG_AVI_PLAYER_HTTP_READ_SIZE 8192
+#endif
+
+#ifndef CONFIG_AVI_PLAYER_HTTP_SEEK_REOPEN_THRESHOLD
+#define CONFIG_AVI_PLAYER_HTTP_SEEK_REOPEN_THRESHOLD 4096
+#endif
+
+#ifndef CONFIG_AVI_PLAYER_HTTP_TIMEOUT_S
+#define CONFIG_AVI_PLAYER_HTTP_TIMEOUT_S 3
+#endif
+
 typedef struct {
     HTTPParameters params;
     char url[HTTP_CLIENT_MAX_URL_LENGTH];
@@ -77,7 +93,7 @@ static int http_open_at(avi_http_range_ctx_t *ctx, int64_t offset)
     ctx->params.Flags = 0;
     ctx->params.pData = NULL;
     ctx->params.pLength = 0;
-    ctx->params.nTimeout = 15;
+    ctx->params.nTimeout = CONFIG_AVI_PLAYER_HTTP_TIMEOUT_S;
 
     int ret = HTTPC_open(&ctx->params);
     if (ret != 0) {
@@ -189,7 +205,10 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
 
     /* 延迟分配缓存 */
     if (!ctx->cache) {
-        ctx->cache_cap = HTTP_CLIENT_BUFFER_SIZE; /* 4096 */
+        ctx->cache_cap = CONFIG_AVI_PLAYER_HTTP_CACHE_SIZE;
+        if (ctx->cache_cap < HTTP_CLIENT_BUFFER_SIZE) {
+            ctx->cache_cap = HTTP_CLIENT_BUFFER_SIZE;
+        }
         ctx->cache = (uint8_t *)lisa_mem_alloc(ctx->cache_cap);
         if (!ctx->cache) {
             return -ENOMEM;
@@ -210,6 +229,7 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
             ctx->cache_off += to_copy;
             out += to_copy;
             remain -= (size_t)to_copy;
+            io->pos += (int64_t)to_copy;
             continue;
         }
 
@@ -231,7 +251,10 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
             }
 
             UINT32 recvd = 0;
-            UINT32 req = ctx->cache_cap;
+            UINT32 req = CONFIG_AVI_PLAYER_HTTP_READ_SIZE;
+            if (req > ctx->cache_cap) {
+                req = ctx->cache_cap;
+            }
             int ret = HTTPC_read(&ctx->params, ctx->cache, req, &recvd);
             if (ret == 0 && recvd > 0) {
                 ctx->cache_len = recvd;
@@ -294,7 +317,6 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
                 if (out_read) {
                     *out_read = done;
                 }
-                io->pos += (int64_t)done;
                 return 0;
             }
             if (ctx->eof) {
@@ -307,7 +329,6 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
     if (out_read) {
         *out_read = size;
     }
-    io->pos += (int64_t)size;
     return 0;
 }
 
@@ -340,12 +361,16 @@ static int http_seek_cb(avi_io_t *io, int64_t offset, avi_io_seek_whence_t whenc
 
     if (whence == AVI_IO_SEEK_CUR && offset >= 0 && ctx->opened) {
         /*
-         * Sequential forward skip (common in drop-video path):
-         * prefer read&discard over reconnect to avoid TCP alloc/free churn.
+         * For online video dropping, do not download the skipped MJPEG payload.
+         * Reopen with Range for medium/large skips; keep read&discard only for
+         * tiny padding gaps to avoid excessive HTTP reconnects.
          */
+        if (offset >= (int64_t)CONFIG_AVI_PLAYER_HTTP_SEEK_REOPEN_THRESHOLD) {
+            goto do_reopen_seek;
+        }
+
         const int64_t max_stream_skip = 512 * 1024;
         if (offset > max_stream_skip) {
-            /* Very large jump: keep previous behavior (reopen with new Range). */
             goto do_reopen_seek;
         }
 
@@ -408,6 +433,11 @@ static const avi_io_ops_t s_http_ops = {
     .seek = http_seek_cb,
     .close = http_close_cb,
 };
+
+bool avi_io_is_http_range(const avi_io_t *io)
+{
+    return io && io->ops == &s_http_ops;
+}
 
 int avi_io_open_http_range(avi_io_t *io, const char *url)
 {

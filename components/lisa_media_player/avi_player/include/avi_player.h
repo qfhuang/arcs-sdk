@@ -3,6 +3,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "avi_io.h"
@@ -57,6 +58,18 @@ int avi_player_play_url(const char *url, av_render_t *render, uint32_t max_frame
  * @brief Play AVI from an HTTP URL via Range requests with external control.
  */
 int avi_player_play_url_ex(const char *url, av_render_t *render, uint32_t max_frames, avi_player_ctrl_t *ctrl);
+
+/**
+ * @brief Enable aggressive video skipping for HTTP playback under WiFi/BT coexistence.
+ */
+void avi_player_set_http_low_bandwidth_mode(bool enable);
+
+typedef void (*avi_player_http_recovery_cb_t)(void *user);
+
+/**
+ * @brief Set callback invoked when HTTP+A2DP coexistence cannot sustain audio.
+ */
+void avi_player_set_http_recovery_callback(avi_player_http_recovery_cb_t cb, void *user);
 #endif
 
 /**

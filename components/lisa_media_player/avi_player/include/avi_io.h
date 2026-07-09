@@ -3,6 +3,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -58,6 +59,7 @@ int avi_io_open_lsfs(avi_io_t *io, const char *path);
 
 #if defined(CONFIG_AVI_PLAYER_HTTP_RANGE)
 int avi_io_open_http_range(avi_io_t *io, const char *url);
+bool avi_io_is_http_range(const avi_io_t *io);
 #endif
 
 #ifdef __cplusplus

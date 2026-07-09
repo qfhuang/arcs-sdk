@@ -4,6 +4,7 @@ listenai_library_sources(
     main.c
     usb_descriptors.c
     app_context.c
+    bt_audio_route.c
     fs_utils.c
     wifi_utils.c
     playback_mgr.c
@@ -16,4 +17,5 @@ listenai_library_sources(
 
 listenai_include_directories(
     .
+    ${CMAKE_CURRENT_LIST_DIR}/../../../../components/lisa_media_player/av_render/src
 )

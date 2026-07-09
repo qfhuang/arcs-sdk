@@ -188,6 +188,14 @@ config LISA_BT_AUDIO_DEBUG
 		May impact performance, use only for debugging.
 endmenu
 
+config LISA_BT_AUDIO_SBC_BITPOOL
+	int "SBC encoder bitpool"
+	range 8 53
+	default 32
+	help
+		SBC encoder bitpool for A2DP source. Lower values reduce Bluetooth ACL
+		bandwidth and help WiFi coexistence at the cost of audio quality.
+
 config LISA_BT_AUDIO_ADAPTER
 	bool "Enable BT Audio Adapter"
 	default y

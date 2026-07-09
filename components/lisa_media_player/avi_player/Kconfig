@@ -55,6 +55,60 @@ config AVI_PLAYER_HTTP_URL
 	default "http://example.com/default.avi"
 	depends on AVI_PLAYER_HTTP_RANGE
 
+config AVI_PLAYER_HTTP_CACHE_SIZE
+	int "HTTP read-ahead cache size"
+	range 4096 131072
+	default 32768
+	depends on AVI_PLAYER_HTTP_RANGE
+	help
+	  Larger reads reduce HTTP/TLS transaction overhead for online AVI playback.
+
+config AVI_PLAYER_HTTP_READ_SIZE
+	int "HTTP single read size"
+	range 1024 32768
+	default 8192
+	depends on AVI_PLAYER_HTTP_RANGE
+	help
+	  Smaller reads reduce blocking time on slow WiFi links. Keep this below
+	  the cache size for low-latency streaming.
+
+config AVI_PLAYER_HTTP_SEEK_REOPEN_THRESHOLD
+	int "HTTP Range reopen threshold for forward skip"
+	range 512 65536
+	default 4096
+	depends on AVI_PLAYER_HTTP_RANGE
+	help
+	  Forward skips above this size reopen the HTTP stream with a Range request
+	  instead of downloading and discarding payload. This is important when
+	  dropping video frames on slow links.
+
+config AVI_PLAYER_HTTP_TIMEOUT_S
+	int "HTTP operation timeout seconds"
+	range 1 15
+	default 3
+	depends on AVI_PLAYER_HTTP_RANGE
+	help
+	  Short timeout prevents the demux task from being blocked for many seconds
+	  when WiFi stalls during online playback.
+
+config AVI_PLAYER_HTTP_LOW_BANDWIDTH_FPS
+	int "HTTP low bandwidth video FPS"
+	range 1 15
+	default 5
+	depends on AVI_PLAYER_HTTP_RANGE
+	help
+	  Video FPS used when online playback must coexist with A2DP source traffic.
+
+config AVI_PLAYER_ONLINE_BT_AUDIO
+	bool "Route HTTP playback audio to Bluetooth A2DP"
+	default n
+	depends on AVI_PLAYER_HTTP_RANGE
+	help
+	  Enable this only for validation. 320x240 MJPEG HTTP streaming competes
+	  with A2DP source traffic on the same 2.4 GHz radio and can freeze or
+	  underfeed audio on this sample, so the stable default is speaker output
+	  for online playback while keeping Bluetooth for local playback.
+
 config AVI_PLAYER_WIFI_SSID
 	string "WiFi SSID"
 	default "your_wifi_ssid"

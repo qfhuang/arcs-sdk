@@ -445,6 +445,51 @@ static void video_thread_entry(void *arg)
     }
 }
 
+
+static void audio_write_silence_if_started(av_render_t *r)
+{
+    if (!r || !r->audio_started || !r->audio_stream_set || r->audio_info.sample_rate == 0U) {
+        return;
+    }
+
+    uint32_t channels = r->audio_info.channels ? r->audio_info.channels : 1U;
+    if (channels > 2U) {
+        channels = 2U;
+    }
+
+    uint32_t frames = r->audio_info.sample_rate / 100U; /* 10ms */
+    if (frames == 0U) {
+        frames = 1U;
+    }
+
+    uint32_t bytes = frames * channels * (uint32_t)sizeof(int16_t);
+    if (bytes > 1920U) {
+        bytes = 1920U;
+    }
+
+    uint8_t silence[1920] = {0};
+    av_render_audio_frame_t silent = {
+        .data = silence,
+        .size = bytes,
+        .pts_ms = 0,
+    };
+
+    const av_render_audio_renderer_ops_t *aops = NULL;
+    void *auser = NULL;
+    if (r->state_lock) {
+        lisa_mutex_lock(r->state_lock, LISA_WAIT_FOREVER);
+        aops = r->audio_renderer_ops;
+        auser = r->audio_renderer_user;
+        lisa_mutex_unlock(r->state_lock);
+    }
+
+    if (aops && aops->write_pcm_s16le) {
+        (void)aops->write_pcm_s16le(r, silent.data, silent.size, silent.pts_ms, auser);
+    } else {
+        (void)audio_render_write_pcm_s16le(r, &silent);
+    }
+}
+
 static void audio_thread_entry(void *arg)
 {
     av_render_t *r = (av_render_t *)arg;
@@ -473,6 +518,7 @@ static void audio_thread_entry(void *arg)
                 pop_ok = 0;
                 pop_timeout = 0;
             }
+            audio_write_silence_if_started(r);
             continue;
         }
 

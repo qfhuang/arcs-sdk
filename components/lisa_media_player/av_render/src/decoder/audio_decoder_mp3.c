@@ -392,38 +392,20 @@ int av_render_mp3_push(av_render_t *render,
                        void *free_user)
 {
     if (!render || !data || size == 0) {
-        if (data && free_fn) {
-            free_fn(data, free_user);
-        } else if (data) {
-            lisa_mem_free(data);
-        }
         return -EINVAL;
     }
 
 #if !defined(CONFIG_AVI_PLAYER_AUDIO_MP3)
-    if (free_fn) {
-        free_fn(data, free_user);
-    } else {
-        lisa_mem_free(data);
-    }
+    (void)free_fn;
+    (void)free_user;
     return -ENOTSUP;
 #else
     int oret = mp3_open(render);
     if (oret != 0) {
-        if (free_fn) {
-            free_fn(data, free_user);
-        } else {
-            lisa_mem_free(data);
-        }
         return oret;
     }
 
     if (!render->audio_codec_q) {
-        if (free_fn) {
-            free_fn(data, free_user);
-        } else {
-            lisa_mem_free(data);
-        }
         return -EIO;
     }
 
@@ -438,11 +420,6 @@ int av_render_mp3_push(av_render_t *render,
     /* Prefer not to drop audio; allow some waiting. */
     lisa_err_t err = lisa_queue_push(render->audio_codec_q, &pkt, sizeof(pkt), 200);
     if (err != LISA_OK) {
-        if (free_fn) {
-            free_fn(data, free_user);
-        } else {
-            lisa_mem_free(data);
-        }
         return -EAGAIN;
     }
 

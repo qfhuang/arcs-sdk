@@ -48,9 +48,11 @@
 #include "lvfs.h"
 
 #include "app_context.h"
+#include "bt_audio_route.h"
 #include "ui_main_menu.h"
 #include "ui_playback.h"
 #include "wifi_utils.h"
+#include "lisa_shell.h"
 
 #ifdef LOG_TAG
 #undef LOG_TAG
@@ -301,10 +303,13 @@ static void task_ui(void *pvParameters)
     /* Build our main menu (replaces lv_demo_widgets) */
     ui_main_menu_create();
 
-    LISA_LOGI(LOG_TAG, "UI ready");
-
     // 避免开机花屏
     lv_task_handler();
+    if (display_device) {
+        lisa_display_blanking_off(display_device);
+    }
+
+    LISA_LOGI(LOG_TAG, "UI ready");
 
     while (1) {
         /* During playback, refresh video frame from render context */
@@ -391,8 +396,6 @@ int main(int argc, char **argv)
         return -1;
     }
 
-    lisa_display_blanking_off(display_device);
-
     lisa_touch_bus_config_t bus_config = {
         .bus_type = LISA_TOUCH_BUS_I2C,
         .config = {
@@ -414,13 +417,24 @@ int main(int argc, char **argv)
 
     lisa_display_set_brightness(display_device, 90);
 
-    /* --- 3. App context + WiFi --- */
+    /* --- 3. App context + UI --- */
     app_ctx_init(display_device, lisa_device_get(AUDIO_DEVICE_NAME));
+
+    BaseType_t ui_ret = xTaskCreate(task_ui, "task_ui", 4 * 1024, NULL,
+                                    configMAX_PRIORITIES - 2, NULL);
+    if (ui_ret != pdPASS) {
+        LISA_LOGE(LOG_TAG, "Failed to create UI task");
+        return -1;
+    }
+    LISA_LOGI(LOG_TAG, "UI task started");
+
+    /* --- 4. Shell + WiFi ---
+     * Do not initialize/open Bluetooth at boot. Some headsets reconnect as soon
+     * as Classic BT page scan is enabled, and that cold-start A2DP path can
+     * starve HTTP playback. Bluetooth is initialized lazily by bt_open.
+     */
+    lisa_shell_init();
     wifi_utils_init();
 
-    /* --- 4. Start UI task (same pattern as lvgl8_widgets) --- */
-    xTaskCreate(task_ui, "task_ui", 4 * 1024, NULL, configMAX_PRIORITIES - 2, NULL);
-
-    LISA_LOGI(LOG_TAG, "UI task started");
     return 0;
 }
