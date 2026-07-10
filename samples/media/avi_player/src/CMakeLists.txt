@@ -5,6 +5,7 @@ listenai_library_sources(
     usb_descriptors.c
     app_context.c
     bt_audio_route.c
+    thread_cmd.c
     fs_utils.c
     wifi_utils.c
     playback_mgr.c
