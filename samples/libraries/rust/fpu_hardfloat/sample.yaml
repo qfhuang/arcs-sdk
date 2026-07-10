@@ -4,7 +4,7 @@ tests:
     skip: true
     programmer: arcs
     runner: uart
-    platform_allow:
+    platform:
       - arcs_evb
     log_analyzer:
       type: "regex"
