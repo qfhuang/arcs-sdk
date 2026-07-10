@@ -36,6 +36,7 @@ typedef struct {
 
 typedef struct {
     volatile bool bt_enabled;
+    volatile bool bt_pending;
     volatile bool speaker_fallback;
     volatile bool bt_recovering;
     bool bt_format_logged;
@@ -167,6 +168,17 @@ static int playback_audio_write_pcm_s16le(av_render_t *render,
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 
+    if (route->bt_pending) {
+        route->bt_pending = false;
+        if (bt_audio_route_open(5000) == 0) {
+            route->bt_enabled = true;
+            LISA_LOGI(LOG_TAG, "A2DP opened after HTTP startup");
+        } else {
+            route->speaker_fallback = true;
+            LISA_LOGW(LOG_TAG, "A2DP open failed after HTTP startup, fallback to speaker");
+        }
+    }
+
     if (route->bt_enabled) {
         const av_render_audio_renderer_ops_t *bt_ops = bt_audio_route_renderer_ops();
         bt_audio_format_t bt_format;
@@ -287,6 +299,9 @@ static void playback_audio_stop(av_render_t *render, void *user)
         bt_audio_route_close();
         route->bt_enabled = false;
     }
+    if (route) {
+        route->bt_pending = false;
+    }
     if (route && route->speaker_fallback) {
         audio_render_stop(render);
         route->speaker_fallback = false;
@@ -342,7 +357,13 @@ static void playback_task(void *param)
 #endif
 
     if (allow_bt_audio && bt_audio_route_is_ready()) {
-        if (bt_audio_route_open(5000) == 0) {
+        if (p->type == PLAYBACK_TYPE_HTTP_URL) {
+            audio_ops = &s_playback_audio_route_ops;
+            audio_route.bt_pending = true;
+            using_bt_audio = true;
+            LISA_LOGI(LOG_TAG, "Audio route[%s]: Bluetooth A2DP pending HTTP startup",
+                      playback_type_name(p->type));
+        } else if (bt_audio_route_open(5000) == 0) {
             audio_ops = &s_playback_audio_route_ops;
             audio_route.bt_enabled = true;
             using_bt_audio = true;
@@ -367,7 +388,17 @@ static void playback_task(void *param)
                   "Audio route[online]: speaker (Bluetooth connected, A2DP disabled to keep HTTP video moving)");
     }
     if (p->type == PLAYBACK_TYPE_HTTP_URL && using_bt_audio) {
-        LISA_LOGW(LOG_TAG, "Audio route[online]: Bluetooth A2DP without auto fallback");
+        LISA_LOGI(LOG_TAG, "Audio route[online]: Bluetooth A2DP priority");
+    }
+#endif
+
+    uint16_t video_fps_limit = 0;
+#if defined(CONFIG_AVI_PLAYER_FIXED_FPS)
+    video_fps_limit = (uint16_t)CONFIG_AVI_PLAYER_FIXED_FPS_VALUE;
+#endif
+#if defined(CONFIG_AVI_PLAYER_HTTP_RANGE)
+    if (p->type == PLAYBACK_TYPE_HTTP_URL) {
+        video_fps_limit = (uint16_t)CONFIG_AVI_PLAYER_HTTP_TARGET_FPS;
     }
 #endif
 
@@ -376,12 +407,7 @@ static void playback_task(void *param)
         .audio_dev = (void *)audio_dev,
         .sync_mode = AV_RENDER_SYNC_AUDIO,
         .rotate_mode = AV_RENDER_ROTATE_NONE, /* LVGL handles rotation */
-        .video_fps_limit =
-#if defined(CONFIG_AVI_PLAYER_FIXED_FPS)
-            (uint16_t)CONFIG_AVI_PLAYER_FIXED_FPS_VALUE,
-#else
-            0,
-#endif
+        .video_fps_limit = video_fps_limit,
         .max_video_ahead_ms = (uint32_t)CONFIG_AVI_PLAYER_MAX_VIDEO_AHEAD_MS,
         .video_queue_depth = 6,
         .audio_queue_depth = 24,

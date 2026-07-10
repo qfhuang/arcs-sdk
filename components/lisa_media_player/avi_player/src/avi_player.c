@@ -879,6 +879,17 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
     const uint8_t adaptive_conservative_down_max = is_http_source ? 8U : 2U;
     uint32_t adaptive_vframe_size_ref = 0;
     int adaptive_vframe_big_streak = 0;
+    if (is_http_source) {
+        uint32_t http_target_fps = (uint32_t)CONFIG_AVI_PLAYER_HTTP_TARGET_FPS;
+        if (http_target_fps == 0U) {
+            http_target_fps = 1U;
+        }
+        if (adaptive_target_fps == 0U || adaptive_target_fps > http_target_fps) {
+            adaptive_target_fps = http_target_fps;
+        }
+        LISA_LOGW(LOG_TAG, "HTTP target FPS cap: target_fps=%u",
+                  (unsigned)adaptive_target_fps);
+    }
     if (http_low_bandwidth) {
         uint32_t low_fps = (uint32_t)CONFIG_AVI_PLAYER_HTTP_LOW_BANDWIDTH_FPS;
         if (low_fps == 0U) {
@@ -1375,15 +1386,19 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
                      */
                     bool allow_audio_priority_drop = !is_http_source || http_low_bandwidth;
                     uint32_t min_audio_chunks = is_http_source ? 3U : 8U;
-                    int low_streak_need = is_http_source ? 1 : 2;
+                    uint32_t low_threshold_percent = is_http_source ? 60U :
+                                                   (uint32_t)CONFIG_AVI_PLAYER_LOCAL_AUDIO_GUARD_PERCENT;
+                    uint32_t good_threshold_percent = is_http_source ? 90U :
+                                                    (uint32_t)CONFIG_AVI_PLAYER_LOCAL_AUDIO_RECOVER_PERCENT;
+                    int low_streak_need = 1;
                     int good_streak_need = 2;
 
                     bool low = allow_audio_priority_drop && (delta_ms > 0) &&
                                (astat_chunks_window >= min_audio_chunks) &&
-                               (bps < (expected_audio_bps * 6U / 10U));
+                               (bps < (expected_audio_bps * low_threshold_percent / 100U));
                     bool good = allow_audio_priority_drop && (delta_ms > 0) &&
                                 (astat_chunks_window >= min_audio_chunks) &&
-                                (bps > (expected_audio_bps * 9U / 10U));
+                                (bps > (expected_audio_bps * good_threshold_percent / 100U));
 
                     if (low) {
                         drop_low_streak++;
@@ -1398,11 +1413,15 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
 
                     if (!drop_video_for_audio && drop_low_streak >= low_streak_need) {
                         drop_video_for_audio = 1;
-                        LISA_LOGW(LOG_TAG, "online demux low: drop video enabled (bps=%u exp=%u chunks=%u)",
+                        LISA_LOGW(LOG_TAG, "audio demux low: drop video enabled (bps=%u exp=%u low=%u%% chunks=%u)",
                                   (unsigned)bps, (unsigned)expected_audio_bps,
+                                  (unsigned)low_threshold_percent,
                                   (unsigned)astat_chunks_window);
                     } else if (drop_video_for_audio && drop_good_streak >= good_streak_need) {
                         drop_video_for_audio = 0;
+                        LISA_LOGI(LOG_TAG, "audio demux recovered: resume video (bps=%u exp=%u high=%u%%)",
+                                  (unsigned)bps, (unsigned)expected_audio_bps,
+                                  (unsigned)good_threshold_percent);
                     }
 
 #if defined(CONFIG_AVI_PLAYER_HTTP_RANGE)

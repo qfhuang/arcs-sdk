@@ -91,6 +91,24 @@ config AVI_PLAYER_HTTP_TIMEOUT_S
 	  Short timeout prevents the demux task from being blocked for many seconds
 	  when WiFi stalls during online playback.
 
+config AVI_PLAYER_HTTP_CONNECT_RETRIES
+	int "HTTP connect/request retry count"
+	range 1 5
+	default 3
+	depends on AVI_PLAYER_HTTP_RANGE
+	help
+	  Retry a failed HTTP open or request, including transient TLS negotiation
+	  failures caused by WiFi/A2DP coexistence.
+
+config AVI_PLAYER_HTTP_CONNECT_RETRY_DELAY_MS
+	int "HTTP connect/request retry base delay (ms)"
+	range 20 1000
+	default 200
+	depends on AVI_PLAYER_HTTP_RANGE
+	help
+	  Base backoff delay between HTTP connection retries. Each retry adds one
+	  more base-delay interval.
+
 config AVI_PLAYER_HTTP_LOW_BANDWIDTH_FPS
 	int "HTTP low bandwidth video FPS"
 	range 1 15
@@ -98,6 +116,15 @@ config AVI_PLAYER_HTTP_LOW_BANDWIDTH_FPS
 	depends on AVI_PLAYER_HTTP_RANGE
 	help
 	  Video FPS used when online playback must coexist with A2DP source traffic.
+
+config AVI_PLAYER_HTTP_TARGET_FPS
+	int "HTTP playback target FPS"
+	range 1 30
+	default 12
+	depends on AVI_PLAYER_HTTP_RANGE
+	help
+	  Caps online demux video FPS early so HTTP/A2DP playback does not start at
+	  the AVI file's original frame rate and then slowly adapt downward.
 
 config AVI_PLAYER_ONLINE_BT_AUDIO
 	bool "Route HTTP playback audio to Bluetooth A2DP"
@@ -132,6 +159,22 @@ config AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS
 	help
 	  Dynamically lower video target FPS when video push latency remains high,
 	  then recover FPS when pressure is reduced. This helps stabilize audio.
+
+config AVI_PLAYER_LOCAL_AUDIO_GUARD_PERCENT
+	int "Local playback audio guard threshold (%)"
+	range 60 95
+	default 88
+	help
+	  When local AVI audio demux throughput falls below this percentage of the
+	  stream requirement, skip video chunks immediately to protect A2DP audio.
+
+config AVI_PLAYER_LOCAL_AUDIO_RECOVER_PERCENT
+	int "Local playback audio recovery threshold (%)"
+	range 70 100
+	default 92
+	help
+	  Resume local video only after two audio demux windows exceed this
+	  percentage of the stream requirement.
 
 config AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS_MIN
 	int "Adaptive FPS minimum"

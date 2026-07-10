@@ -36,6 +36,14 @@
 #define CONFIG_AVI_PLAYER_HTTP_TIMEOUT_S 3
 #endif
 
+#ifndef CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRIES
+#define CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRIES 3
+#endif
+
+#ifndef CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRY_DELAY_MS
+#define CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRY_DELAY_MS 200
+#endif
+
 typedef struct {
     HTTPParameters params;
     char url[HTTP_CLIENT_MAX_URL_LENGTH];
@@ -50,6 +58,14 @@ typedef struct {
     uint32_t cache_cap;
     uint32_t cache_len;
     uint32_t cache_off;
+
+    /* Keep the initial stream prefix so the AVI header seek can avoid a new TLS session. */
+    uint8_t *rewind_cache;
+    uint32_t rewind_cap;
+    uint32_t rewind_len;
+    int64_t rewind_start;
+    uint32_t rewind_off;
+    bool rewind_active;
 } avi_http_range_ctx_t;
 
 /* httpclient header callback 不带参数：用一个全局指针指向“当前活跃实例”。 */
@@ -61,6 +77,47 @@ static void *http_range_get_header(void)
         return NULL;
     }
     return s_active_ctx->hdr_buf;
+}
+
+static void http_rewind_reset(avi_http_range_ctx_t *ctx)
+{
+    if (!ctx) {
+        return;
+    }
+    ctx->rewind_len = 0;
+    ctx->rewind_start = 0;
+    ctx->rewind_off = 0;
+    ctx->rewind_active = false;
+}
+
+static void http_rewind_store(avi_http_range_ctx_t *ctx, int64_t pos,
+                              const uint8_t *data, uint32_t len)
+{
+    if (!ctx || !ctx->rewind_cache || !data || len == 0U) {
+        return;
+    }
+    if (ctx->rewind_len == 0U) {
+        ctx->rewind_start = pos;
+    }
+    if (pos != ctx->rewind_start + (int64_t)ctx->rewind_len ||
+        len > (ctx->rewind_cap - ctx->rewind_len)) {
+        return;
+    }
+    memcpy(&ctx->rewind_cache[ctx->rewind_len], data, len);
+    ctx->rewind_len += len;
+}
+
+static bool http_rewind_seek(avi_http_range_ctx_t *ctx, int64_t current, int64_t target)
+{
+    if (!ctx || !ctx->rewind_cache || ctx->rewind_active ||
+        ctx->cache_off != ctx->cache_len || current != ctx->rewind_start + (int64_t)ctx->rewind_len ||
+        target < ctx->rewind_start || target >= current) {
+        return false;
+    }
+
+    ctx->rewind_off = (uint32_t)(target - ctx->rewind_start);
+    ctx->rewind_active = true;
+    return true;
 }
 
 static int http_open_at(avi_http_range_ctx_t *ctx, int64_t offset)
@@ -82,24 +139,7 @@ static int http_open_at(avi_http_range_ctx_t *ctx, int64_t offset)
     /* 每次 (re)open 时重置缓存 */
     ctx->cache_len = 0;
     ctx->cache_off = 0;
-
-    memset(&ctx->params, 0, sizeof(ctx->params));
-    strncpy(ctx->params.Uri, ctx->url, sizeof(ctx->params.Uri) - 1);
-    ctx->params.Uri[sizeof(ctx->params.Uri) - 1] = '\0';
-
-    ctx->params.HttpVerb = VerbGet;
-    ctx->params.Verbose = 0;
-    ctx->params.AuthType = AuthSchemaNone;
-    ctx->params.Flags = 0;
-    ctx->params.pData = NULL;
-    ctx->params.pLength = 0;
-    ctx->params.nTimeout = CONFIG_AVI_PLAYER_HTTP_TIMEOUT_S;
-
-    int ret = HTTPC_open(&ctx->params);
-    if (ret != 0) {
-        LISA_LOGE(LOG_TAG, "HTTPC_open failed ret=%d url=%s", ret, ctx->params.Uri);
-        return -EIO;
-    }
+    http_rewind_reset(ctx);
 
     /* 构造本次请求的自定义 header */
     ctx->hdr_buf[0] = '\0';
@@ -113,16 +153,48 @@ static int http_open_at(avi_http_range_ctx_t *ctx, int64_t offset)
         (void)snprintf(ctx->hdr_buf, sizeof(ctx->hdr_buf), "Accept-Encoding: identity\r\n");
     }
 
-    s_active_ctx = ctx;
-    ret = HTTPC_request(&ctx->params, http_range_get_header);
-    s_active_ctx = NULL;
+    int ret = -EIO;
+    const int retries = (CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRIES > 0) ?
+                        CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRIES : 1;
+    for (int attempt = 1; attempt <= retries; attempt++) {
+        bool session_opened = false;
+        memset(&ctx->params, 0, sizeof(ctx->params));
+        strncpy(ctx->params.Uri, ctx->url, sizeof(ctx->params.Uri) - 1);
+        ctx->params.Uri[sizeof(ctx->params.Uri) - 1] = '\0';
+        ctx->params.HttpVerb = VerbGet;
+        ctx->params.Verbose = 0;
+        ctx->params.AuthType = AuthSchemaNone;
+        ctx->params.Flags = 0;
+        ctx->params.pData = NULL;
+        ctx->params.pLength = 0;
+        ctx->params.nTimeout = CONFIG_AVI_PLAYER_HTTP_TIMEOUT_S;
+
+        ret = HTTPC_open(&ctx->params);
+        if (ret == 0) {
+            session_opened = true;
+            s_active_ctx = ctx;
+            ret = HTTPC_request(&ctx->params, http_range_get_header);
+            s_active_ctx = NULL;
+        }
+        if (ret == 0) {
+            break;
+        }
+
+        LISA_LOGW(LOG_TAG,
+                  "HTTP request retry: attempt=%d/%d ret=%d pos=%lld",
+                  attempt, retries, ret, (long long)offset);
+        if (session_opened) {
+            (void)HTTPC_close(&ctx->params);
+        }
+        if (attempt < retries) {
+            lisa_thread_mdelay((uint32_t)CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRY_DELAY_MS *
+                               (uint32_t)attempt);
+        }
+    }
     if (ret != 0) {
         LISA_LOGE(LOG_TAG,
                   "HTTPC_request failed ret=%d url=%s hdr=\"%s\"",
-                  ret,
-                  ctx->params.Uri,
-                  ctx->hdr_buf);
-        (void)HTTPC_close(&ctx->params);
+                  ret, ctx->url, ctx->hdr_buf);
         ctx->opened = 0;
         return -EIO;
     }
@@ -215,16 +287,37 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
         }
         ctx->cache_len = 0;
         ctx->cache_off = 0;
+
+        ctx->rewind_cache = (uint8_t *)lisa_mem_alloc(ctx->cache_cap);
+        if (ctx->rewind_cache) {
+            ctx->rewind_cap = ctx->cache_cap;
+            http_rewind_reset(ctx);
+        }
     }
 
     uint8_t *out = (uint8_t *)buf;
     size_t remain = size;
 
     while (remain > 0) {
+        if (ctx->rewind_active) {
+            uint32_t avail = ctx->rewind_len - ctx->rewind_off;
+            uint32_t to_copy = (remain < (size_t)avail) ? (uint32_t)remain : avail;
+            memcpy(out, &ctx->rewind_cache[ctx->rewind_off], to_copy);
+            ctx->rewind_off += to_copy;
+            out += to_copy;
+            remain -= (size_t)to_copy;
+            io->pos += (int64_t)to_copy;
+            if (ctx->rewind_off == ctx->rewind_len) {
+                ctx->rewind_active = false;
+            }
+            continue;
+        }
+
         /* Serve from cache first */
         if (ctx->cache_off < ctx->cache_len) {
             uint32_t avail = ctx->cache_len - ctx->cache_off;
             uint32_t to_copy = (remain < (size_t)avail) ? (uint32_t)remain : avail;
+            http_rewind_store(ctx, io->pos, &ctx->cache[ctx->cache_off], to_copy);
             memcpy(out, &ctx->cache[ctx->cache_off], to_copy);
             ctx->cache_off += to_copy;
             out += to_copy;
@@ -391,6 +484,13 @@ static int http_seek_cb(avi_io_t *io, int64_t offset, avi_io_seek_whence_t whenc
         return 0;
     }
 
+    if (whence == AVI_IO_SEEK_SET && http_rewind_seek(ctx, io->pos, target)) {
+        LISA_LOGI(LOG_TAG, "HTTP rewind cache hit: pos=%lld -> %lld",
+                  (long long)io->pos, (long long)target);
+        io->pos = target;
+        return 0;
+    }
+
 do_reopen_seek:
     /* Reconnect with a new Range */
     io->pos = target;
@@ -419,6 +519,13 @@ static int http_close_cb(avi_io_t *io)
         ctx->cache_cap = 0;
         ctx->cache_len = 0;
         ctx->cache_off = 0;
+    }
+
+    if (ctx->rewind_cache) {
+        lisa_mem_free(ctx->rewind_cache);
+        ctx->rewind_cache = NULL;
+        ctx->rewind_cap = 0;
+        http_rewind_reset(ctx);
     }
 
     lisa_mem_free(ctx);

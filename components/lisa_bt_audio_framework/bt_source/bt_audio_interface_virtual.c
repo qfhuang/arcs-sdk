@@ -1364,7 +1364,6 @@ int vintf_playback_write(const void *buffer, size_t size)
             written = -BT_AUDIO_ERR_CODEC_FAILED;
             goto exit;
         }
-        LISA_LOGD(TAG, "Playback write (passthrough): %zu bytes", size);
     } else {
         /* 编码模式：写入PCM数据，由session编码 */
         ret = bt_audio_session_capture_write_pcm(uplink.session, buffer, size);
@@ -1373,7 +1372,6 @@ int vintf_playback_write(const void *buffer, size_t size)
             written = -BT_AUDIO_ERR_CODEC_FAILED;
             goto exit;
         }
-        LISA_LOGD(TAG, "Playback write (encode): %zu bytes PCM", size);
     }
 
 exit:
