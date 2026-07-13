@@ -132,17 +132,25 @@ typedef void (*lisa_ble_key_req_cb_t)(uint8_t conidx, uint8_t key_type, uint32_t
 int lisa_bluetooth_set_local_addr(const gap_bdaddr_t *addr);
 
 /**
- * @brief Initialize bluetooth stack once.
+ * @brief Initialize the bluetooth stack synchronously.
  *
- *        This creates BT/BLE tasks and registers built-in stack callbacks.
- *        It leaves bluetooth APIs closed; call lisa_bluetooth_open() when the
- *        UI/user actually enables bluetooth. Calling it again only updates the
- *        BLE enable-complete callback.
+ *        This creates the BT/BLE tasks and waits up to five seconds for the
+ *        configured stack to become ready. A successful return guarantees that
+ *        bluetooth APIs can be used immediately. The optional BLE callback is
+ *        still invoked from the BT task when BLE initialization completes.
+ *
+ *        Calling it again updates the BLE callback. While initialization is in
+ *        progress it returns -EINPROGRESS; otherwise it returns the cached
+ *        success or failure. A timeout does not restart
+ *        the stack, and a later completion updates the cached result.
  *
  * @param cb  Optional callback invoked when BLE stack initialization completes.
  *            This is the proper place to register custom GATT services.
  *            Pass NULL if no callback is needed.
- * @return 0 on success, non-zero on failure
+ * @return 0 on success, -ENOMEM if the completion object cannot be created,
+ *         -EINPROGRESS if another caller is initializing the stack,
+ *         -ETIMEDOUT if initialization does not complete in time, or -1 on
+ *         other failures
  */
 int lisa_bluetooth_init(lisa_bluetooth_enable_cmp_cb_t cb);
 

@@ -414,7 +414,9 @@ void bt_stack_classic_enable_cmp(uint16_t status)
 #if BT_CALL_PRESENT
     bt_stack_hfp_enable(&hfp_cfg);
 #endif
-    stack_env->bt_open = BT_STATE_OPENED;
+    if (status == 0) {
+        stack_env->bt_open = BT_STATE_OPENED;
+    }
     lisa_bluetooth_notify_classic_enabled(status);
     CLOGD("bt classic enable cmp, status:%d", status);
 }

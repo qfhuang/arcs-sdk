@@ -279,6 +279,12 @@ void bt_stack_ble_enable_cmp(uint16_t status)
     ble_gap_set_con_param_dis(1);
 #endif
 
+#if !BT_STACK_PRESENT
+    if (status == 0) {
+        bt_stack_if_get_env()->bt_open = BT_STATE_OPENED;
+    }
+#endif
+
     /// notify user that BLE stack is ready for custom GATT services
     lisa_ble_notify_enable_cmp(status);
 }
