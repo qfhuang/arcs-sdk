@@ -4,7 +4,7 @@
 
 本示例用于验证双核系统下 Flash 擦写时对另一个核心的保护流程：CP 核执行 `lisa_flash_erase()`、`lisa_flash_write()` 和 `lisa_flash_read()`，AP 核在 CP 擦写 Flash 期间进入停止或等待状态，CP 完成后 AP 恢复运行。
 
-示例默认保持 ARCS 平台原有 halt/resume 机制；VenusA 平台通过独立配置文件启用 `ic_message` + `lisa_flash_*_hook` 流程，避免影响 ARCS 的运行方式。
+示例默认保持 ARCS 平台原有 halt/resume 机制；VenusA 平台通过 `board_configs/venusa_rd_evb.conf` 启用 `ic_message` + `lisa_flash_*_hook` 流程，避免影响 ARCS 的运行方式。
 
 ## 硬件连接
 
@@ -20,7 +20,7 @@
 
 ### ARCS 默认流程
 
-默认 `prj.conf` 和 `remote/prj.conf` 保持 ARCS 原有配置：
+`board_configs/arcs_evb.conf` 和 `remote/board_configs/arcs_evb.conf` 保持 ARCS 原有配置：
 
 - CP 侧启用 `CONFIG_LISA_FLASH_ARCS_HALT_REMOTE_CORE`
 - AP 侧启用 `CONFIG_LISA_FLASH_ARCS_HALT_BY_REMOTE_CORE`
@@ -28,7 +28,7 @@
 
 ### VenusA 适配流程
 
-VenusA 使用 `prj_venusa.conf` 和 `remote/prj_venusa.conf`，不会改写 ARCS 默认配置：
+VenusA 使用 `board_configs/venusa_rd_evb.conf` 和 `remote/board_configs/venusa_rd_evb.conf`，不会改写 ARCS 默认配置：
 
 1. AP/CP 两侧只需启用 `CONFIG_LISA_FLASH_HALT_REMOTE_CORE`，该配置会根据 SoC 弱使能对应底层依赖；VenusA 下会弱使能 `CONFIG_IPC_CIDU` 与 `CONFIG_IC_MESSAGE_AUTO_INIT`
 2. LISA Flash VenusA 驱动初始化时调用 `lisa_flash_hook_init()` 注册 `IC_MESSAGE_ID_FLASH_MSG`
@@ -50,13 +50,13 @@ ARCS 默认构建命令：
 ./build.sh -C -S samples/drivers/devices/lisa_flash/halt_remote_core -B build/lisa_flash_halt_remote_core_arcs -DBOARD=arcs_evb -j4
 ```
 
-VenusA 构建需要显式选择 VenusA 配置文件：
+VenusA 构建只需要选择 VenusA 板型，构建系统会自动叠加 `board_configs/venusa_rd_evb.conf`：
 
 ```bash
-./build.sh -C -S samples/drivers/devices/lisa_flash/halt_remote_core -B build/lisa_flash_halt_remote_core_venusa -c prj_venusa.conf -DBOARD=venusa_rd_evb -j4
+./build.sh -C -S samples/drivers/devices/lisa_flash/halt_remote_core -B build/lisa_flash_halt_remote_core_venusa -DBOARD=venusa_rd_evb -j4
 ```
 
-示例构建会同时生成 AP/CP 两个镜像，并合并为 `merged.bin`。VenusA 构建时，根工程使用 `prj_venusa.conf`，AP 外部工程自动使用 `remote/prj_venusa.conf`；ARCS 构建时仍使用原有 `prj.conf` 和 `remote/prj.conf`。
+示例构建会同时生成 AP/CP 两个镜像，并合并为 `merged.bin`。构建时公共配置来自 `prj.conf` 和 `remote/prj.conf`，APP 级板型差异配置由 CMake/Kconfig 按 `-DBOARD=<board>` 自动叠加 `board_configs/<board>.conf`；AP 外部工程会同步叠加 `remote/board_configs/<board>.conf`。`board_configs/` 仅用于 APP 配置覆盖，若 APP 需要自定义板型定义，仍应使用 `boards/<BOARD>/` 并通过 `-DBOARD_SEARCH_PATH` 指定。
 
 ## 烧录
 
@@ -176,7 +176,7 @@ VenusA 的 `AP flash wait before disable` / `AP flash wait after enable` 成对�
 
 ## 注意事项
 
-1. **平台兼容**: ARCS 使用默认 `prj.conf`；VenusA 必须通过 `-c prj_venusa.conf` 显式启用，避免影响 ARCS 默认行为。
+1. **平台兼容**: 公共配置放在 `prj.conf`；APP 级板型差异放在 `board_configs/<board>.conf`，构建时通过 `-DBOARD=<board>` 自动选择，避免手动传错配置文件。
 2. **实板验证**: 本示例需要双核板卡实测，主机侧构建通过不能替代串口日志验证。
 3. **测试区域**: Flash 测试偏移为 `0x100000`，VenusA CP 物理地址为 `0x30180000`。
 4. **VenusA 等待代码**: AP 等待函数位于 SRAM，mailbox 当前放在 .data 对应的 SRAM/RAM 区域，等待期间避免执行会访问 Flash 的代码。
