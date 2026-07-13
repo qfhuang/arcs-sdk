@@ -402,7 +402,7 @@ macro(listenai_add_boot_only name)
     include(ExternalProject)
 
     if(NOT DEFINED BOOT_STANDALONE_UBOOT_ROOT)
-        set(BOOT_STANDALONE_UBOOT_ROOT "${ARCS_SDK_BASE}/system/uboot")
+        set(BOOT_STANDALONE_UBOOT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
 
     if(NOT DEFINED BOOT_STANDALONE_CONFIG_DEFAULT)
