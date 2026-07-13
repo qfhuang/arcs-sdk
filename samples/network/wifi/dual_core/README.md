@@ -142,15 +142,14 @@ static void user_wifi_manager_init(void)
 
 ### 4. WiFi 初始化完成回调
 
-在 WiFi 初始化完成后，初始化文件系统、KV 存储和 WiFi Manager：
+在 WiFi 初始化完成后，初始化 EasyFlash KV 存储和 WiFi Manager：
 
 ```c
 static void cb_wifi_init_done(void)
 {
     LOGI("[user_wifi]wifi init done\n");
 
-    // 初始化文件系统和 KV 存储
-    user_fs_init();
+    // 初始化 EasyFlash KV 存储
     lisa_kv_init();
     
     // 初始化 WiFi Manager

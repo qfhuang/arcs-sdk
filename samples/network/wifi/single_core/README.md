@@ -158,8 +158,7 @@ int main(int argc, char **argv)
     };
     lisa_wifi_init(&ops);
 
-    // 4. 初始化文件系统、KV 存储和 WiFi Manager
-    user_fs_init();
+    // 4. 初始化 EasyFlash KV 存储和 WiFi Manager
     lisa_kv_init();
     user_wifi_manager_init();
 
@@ -193,4 +192,3 @@ wifi wifi?
 1. **WiFi 配置**：默认连接 SSID 为 "listenai"，密码为 "listenai"，可在 `main.c` 中修改 `TARGET_WIFI_SSID` 和 `TARGET_WIFI_PWD`
 2. **Shell 命令**：输入 `wifi wifi?` 可查看支持的 WiFi 调试命令。如需要从 Shell 中控制，请先注释 `wifi_mgr_auto_connect_start`，否则 wifi_manager 会自动连接目标 AP
 3. **同步初始化**：单核模式下 WiFi 初始化是同步的，可以在 `lisa_wifi_init()` 返回后直接初始化依赖模块
-

@@ -15,7 +15,6 @@
 #include "mac_manager.h"
 #include "mac_manager_ops.h"
 #include "wifi_manager/wifi_manager.h"
-#include "user_fs.h"
 #include "lisa_wifi.h"
 #include "net_al.h"
 #include "net_def.h"
@@ -67,7 +66,6 @@ static void cb_lisa_wifi_init_done(void)
 {
     LOGI("lisa_wifi_init_done");
 
-    user_fs_init();
     lisa_kv_init();
     user_wifi_manager_init();
 }

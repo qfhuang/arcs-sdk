@@ -1,7 +1,6 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
-#include "user_fs.h"
 #include "lisa_kv.h"
 
 #define TAG "user_wifi"
@@ -131,8 +130,7 @@ static void cb_wifi_init_done(void)
 {
     LOGI("[user_wifi]wifi init done\n");
 
-    // Initialize file system and key-value storage
-    user_fs_init();
+    // Initialize EasyFlash-backed key-value storage
     lisa_kv_init();
     
     // Initialize the user wifi manager after wifi init done
