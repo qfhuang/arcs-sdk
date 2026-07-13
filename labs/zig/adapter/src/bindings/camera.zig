@@ -51,6 +51,10 @@ pub const BusDvpConfig = extern struct {
     hsync_polarity: u8,
     data_align: u8,
     dma_dev: ?*device.Device,
+    stream_jpeg_enable: bool,
+    stream_jpeg_slice_count: u16,
+    stream_jpeg_raw_buffer_count: u8,
+    stream_jpeg_output_max_size: u32,
 };
 
 pub const BusSpiConfig = extern struct {
@@ -103,6 +107,7 @@ pub const Config = extern struct {
     enable_colorbar: bool,
     mem_pool: ?*anyopaque,
     mem_pool_size: u32,
+    fb_size: u32,
 };
 
 pub const FrameBuffer = extern struct {

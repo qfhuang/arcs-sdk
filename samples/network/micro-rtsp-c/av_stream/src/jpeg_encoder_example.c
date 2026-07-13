@@ -1,10 +1,10 @@
 /* JPEG编码器使用示例
  *
  * 这个示例展示了如何使用JPEG编码接口
- * 相比原来的jpeg_encoder_ext函数，这个接口避免了每次编码都重复初始化硬件
+ * 使用 lisa_jpeg 组件接口，避免每次编码都重复初始化硬件
  */
 
-#include "jpeg_encoder_ext.h"
+#include "lisa_jpeg.h"
 #include <stdlib.h>
 #include "IOMuxManager.h"
 #include "lisa_device.h"
@@ -14,7 +14,7 @@
 #include <lisa_log.h>
 
 /* 全局编码器上下文 */
-static jpeg_enc_ctx_t g_jpeg_encoder_ctx;
+static lisa_jpeg_encoder_t g_jpeg_encoder_ctx;
 static uint8_t g_encoder_initialized = 0;
 
 /* ========================================================================
@@ -105,13 +105,13 @@ static void serial_send(const uint8_t *data, uint32_t len)
  */
 int32_t app_jpeg_encoder_init(uint16_t width, uint16_t height, uint8_t format)
 {
-    jpeg_enc_cfg_t cfg = {
+    lisa_jpeg_encoder_cfg_t cfg = {
         .width = width,
         .height = height,
         .input_format = format,
     };
 
-    int32_t ret = jpeg_encoder_init(&g_jpeg_encoder_ctx, &cfg);
+    int32_t ret = lisa_jpeg_encoder_init(&g_jpeg_encoder_ctx, &cfg);
     if (ret == 0) {
         g_encoder_initialized = 1;
     }
@@ -133,7 +133,7 @@ int32_t app_jpeg_encode_frame(void *in_buf, void *out_buf, uint32_t *out_size)
         return -1;
     }
 
-    return jpeg_encoder_encode(&g_jpeg_encoder_ctx, in_buf, out_buf, out_size);
+    return lisa_jpeg_encode(&g_jpeg_encoder_ctx, in_buf, out_buf, out_size);
 }
 
 /**
@@ -147,7 +147,7 @@ int32_t app_jpeg_encoder_stop(void)
         return -1;
     }
 
-    int32_t ret = jpeg_encoder_stop(&g_jpeg_encoder_ctx);
+    int32_t ret = lisa_jpeg_encoder_deinit(&g_jpeg_encoder_ctx);
     if (ret == 0) {
         // g_encoder_initialized = 0;
     }

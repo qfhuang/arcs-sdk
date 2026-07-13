@@ -1,4 +1,4 @@
-#include "lisa_jpeg.h"
+#include "lisa_jpeg_internal.h"
 
 
 #define CSK_JPEG_GPDMA_ADDR_ALIGNMENT                   32       /* gpdma addr alignment requirements about psram */
@@ -1326,130 +1326,35 @@ error1:
 
 uint32_t jpeg_encoder_ext(void *in_buf, void *out_buf, uint32_t *out_size, Jpeg_EncoderCfg enc_cfg)
 {
-    int32_t ret = CSK_DRIVER_OK;
-    uint32_t timeout = 0;
-    uint8_t i = 0;
-    uint8_t *pipo_buf[2] = {NULL, NULL};
-    uint8_t *pipo_buf_ori[2] = {NULL, NULL};
-    uint8_t *ecs_output_buffer = NULL;
-    uint8_t *ecs_output_buffer_ori = NULL;
-    uint32_t ecs_len = 0;
-    uint32_t pipo_buf_len = 0;
-    uint8_t pixel_bw = 3;
-    Jpeg_InitTypeDef jpeg_enc_cfg = {
-            .mode = JPEG_MODE_ENCODE,
-            .format_in = JPEG_DECODE_IN_FORMAT_YUV420,
-            .format_out = JPEG_DECODE_IN_FORMAT_YUV420,
-            .ecs_size = 0,
-            .rst_enable = 0,
-            .rst_num = 0,
-            .sampling_h = 2*CSK_JPEG_BLOCK_BASIC_PIXEL_NUM,
-            .sampling_v = 2*CSK_JPEG_BLOCK_BASIC_PIXEL_NUM,
-            .qt_index = {0x00,0x01,0x01,0x00},
-            .ht_index = {0x00,0x11,0x11,0x00}
+    lisa_jpeg_encoder_t ctx;
+    lisa_jpeg_encoder_cfg_t cfg = {
+        .width = enc_cfg.width,
+        .height = enc_cfg.height,
+        .input_format = (uint8_t)enc_cfg.input_format,
+        .quality = (enc_cfg.q_factor <= 99U) ? (uint8_t)enc_cfg.q_factor : LISA_JPEG_ENCODER_QUALITY_DEFAULT,
     };
+    int32_t ret;
+    int32_t deinit_ret;
 
-    //CHECK_POINT_NOT_NULL(in_buf);
-    //CHECK_POINT_NOT_NULL(out_buf);
-    //CHECK_POINT_NOT_NULL(out_size);
-
-    /* switch image to mcu block */
-    if (JPEG_PIXEL_FORMAT_GRAY == enc_cfg.input_format)
-    {
-        jpeg_enc_cfg.format_in = JPEG_DECODE_IN_FORMAT_GRAY;
-        jpeg_enc_cfg.sampling_h = CSK_JPEG_BLOCK_BASIC_PIXEL_NUM;
-        jpeg_enc_cfg.sampling_v = CSK_JPEG_BLOCK_BASIC_PIXEL_NUM;
-        pixel_bw = 1;
-    }
-    else if (JPEG_PIXEL_FORMAT_YUV422 == enc_cfg.input_format)
-    {
-        jpeg_enc_cfg.format_in = JPEG_DECODE_IN_FORMAT_YUV422;
-        jpeg_enc_cfg.sampling_h = 2*CSK_JPEG_BLOCK_BASIC_PIXEL_NUM;
-        jpeg_enc_cfg.sampling_v = CSK_JPEG_BLOCK_BASIC_PIXEL_NUM;
-        pixel_bw = 2;
-    }
-    else if (JPEG_PIXEL_FORMAT_YUV444 == enc_cfg.input_format)
-    {
-        jpeg_enc_cfg.format_in = JPEG_DECODE_IN_FORMAT_YUV444;
-        jpeg_enc_cfg.sampling_h = CSK_JPEG_BLOCK_BASIC_PIXEL_NUM;
-        jpeg_enc_cfg.sampling_v = CSK_JPEG_BLOCK_BASIC_PIXEL_NUM;
-        pixel_bw = 3;
-    }
-    jpeg_enc_cfg.img_width = enc_cfg.width;
-    jpeg_enc_cfg.img_height = enc_cfg.height;
-    jpeg_enc_cfg.img_width_align = CSK_JPEG_BLOCK_ALIGN(jpeg_enc_cfg.img_width, jpeg_enc_cfg.sampling_h);
-    jpeg_enc_cfg.img_height_align = CSK_JPEG_BLOCK_ALIGN(jpeg_enc_cfg.img_height, jpeg_enc_cfg.sampling_v);
-    jpeg_enc_cfg.pixel_size = jpeg_image_size(jpeg_enc_cfg.img_width_align, jpeg_enc_cfg.img_height_align, jpeg_enc_cfg.format_in);
-    jpeg_enc_cfg.src_size = jpeg_enc_cfg.pixel_size;
-    jpeg_init(&jpeg_enc_cfg);
-    jpeg_send_huffman_table(jpeg_enc_htable_golden, sizeof(jpeg_enc_htable_golden)/sizeof(uint32_t));
-    jpeg_send_quantization_table(jpeg_enc_qtable_golden, sizeof(jpeg_enc_qtable_golden)/sizeof(uint32_t));
-    jpeg_start();
-
-    pipo_buf_len = jpeg_enc_cfg.img_width_align * pixel_bw * jpeg_enc_cfg.sampling_v;
-    for (i = 0; i < 2; i++)
-    {
-        if (NULL == (pipo_buf_ori[i] = (uint8_t*)malloc(pipo_buf_len + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1)))
-        {
-            CLOGD("[%s:%d]malloc pipo_buf failed:size=%u", __func__, __LINE__, pipo_buf_len);
-            goto error1;
-        }
-        pipo_buf[i] = (uint8_t*)(((size_t)pipo_buf_ori[i] + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1) & ~(CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1));
-        memset(pipo_buf[i], 0, pipo_buf_len);
-    }
-    ecs_len = jpeg_enc_cfg.pixel_size;
-    if (NULL == (ecs_output_buffer_ori = (uint8_t*)malloc(ecs_len + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1)))
-    {
-        CLOGD("[%s:%d]malloc ecs_output_buffer failed:size=%u", __func__, __LINE__, ecs_len);
-        goto error1;
-    }
-    ecs_output_buffer = (uint8_t*)(((size_t)ecs_output_buffer_ori + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1) & ~(CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1));
-    memset(ecs_output_buffer, 0, ecs_len);
-    jpeg_encode_dma2d_init(LISA_JPEG_ENCODE_EXT_DMA2D_IN_CH, LISA_JPEG_ENCODE_EXT_DMA2D_TRANSFER_CH, LISA_JPEG_ENCODE_EXT_DMA2D_OUT_CH, &enc_cfg);
-    jpeg_encode_dma2d_start(LISA_JPEG_ENCODE_EXT_DMA2D_IN_CH, in_buf, jpeg_enc_cfg.pixel_size/sizeof(uint32_t), LISA_JPEG_ENCODE_EXT_DMA2D_TRANSFER_CH, (void**)pipo_buf, pipo_buf_len/sizeof(uint32_t), LISA_JPEG_ENCODE_EXT_DMA2D_OUT_CH, (void*)ecs_output_buffer, ecs_len/sizeof(uint32_t));
-
-    /* wait done */
-    timeout = 1000000; // us
-    CHECK_EQ_TIMEOUT_EXIT(jpeg_gpdma_output_finish_cnt_get(), 0, timeout, error0);
-    ecs_len = IP_JPEG->REG_RESULT_DATA_LENGTH.bit.RESULT_LEN;
-
-    HAL_FlushDCache_by_Addr((uint32_t*)ecs_output_buffer, ecs_len);
-    jpeg_encoder_jpeg_build(ecs_output_buffer, ecs_len, out_buf, out_size, &jpeg_enc_cfg);
-
-error0:
-    //gpdma_reg_dump(LISA_JPEG_ENCODE_EXT_DMA2D_IN_CH);
-    //gpdma_reg_dump(LISA_JPEG_ENCODE_EXT_DMA2D_TRANSFER_CH);
-    //gpdma_reg_dump(LISA_JPEG_ENCODE_EXT_DMA2D_OUT_CH);
-    jpeg_encode_dma2d_stop(LISA_JPEG_ENCODE_EXT_DMA2D_IN_CH, LISA_JPEG_ENCODE_EXT_DMA2D_TRANSFER_CH, LISA_JPEG_ENCODE_EXT_DMA2D_OUT_CH);
-error1:
-    jpeg_reg_dump();
-    jpeg_stop();
-    jpeg_deinit();
-
-    CLOGD("jpeg_enc_input_buffer:  0x%08x", in_buf);
-    CLOGD("jpeg_enc_pipo_buffer:   0x%08x,0x%08x,0x%08x,0x%08x", pipo_buf[0], pipo_buf_ori[0], pipo_buf[1], pipo_buf_ori[1]);
-    CLOGD("jpeg_enc_ecsout_buffer: 0x%08x,0x%08x,len=%u", ecs_output_buffer, ecs_output_buffer_ori, ecs_len);
-    CLOGD("jpeg_enc_out_buffer:    0x%08x,len=%u", out_buf, *out_size);
-
-    if(ret == 0)
-        CLOGD("[%s:%d] test SUCCESS", __func__, __LINE__);
-    else
-        CLOGD("[%s:%d] test FAILED", __func__, __LINE__);
-
-    /* release mem */
-    for (i = 0; i < 2; i++)
-    {
-        if (pipo_buf_ori[i])
-        {
-            free(pipo_buf_ori[i]);
-        }
-    }
-    if (ecs_output_buffer_ori)
-    {
-        free(ecs_output_buffer_ori);
+    if (in_buf == NULL || out_buf == NULL || out_size == NULL || *out_size == 0U) {
+        CLOGD("[%s:%d] invalid jpeg_encoder_ext parameters", __func__, __LINE__);
+        return 1U;
     }
 
-    return ret;
+    memset(&ctx, 0, sizeof(ctx));
+
+    ret = lisa_jpeg_encoder_init(&ctx, &cfg);
+    if (ret != 0) {
+        return 1U;
+    }
+
+    ret = lisa_jpeg_encode(&ctx, in_buf, out_buf, out_size);
+    deinit_ret = lisa_jpeg_encoder_deinit(&ctx);
+    if (ret == 0) {
+        ret = deinit_ret;
+    }
+
+    return (ret == 0) ? 0U : 1U;
 }
 
 uint32_t jpeg_decoder_pixel_build_gray(const uint8_t *in_buf, uint8_t *out_buf, Jpeg_DecoderCfg *dec_cfg, Jpeg_InitTypeDef *jpeg_dec_cfg)
@@ -2239,4 +2144,3 @@ error1:
 
     return ret;
 }
-

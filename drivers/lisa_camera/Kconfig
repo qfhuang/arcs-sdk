@@ -27,6 +27,85 @@ choice LISA_CAMERA_BUS_TYPE
 
 endchoice
 
+config LISA_CAMERA_DVP_STREAM_JPEG
+	bool "Enable DVP stream JPEG capture"
+	depends on LISA_CAMERA_BUS_DVP && (CATEGORY_EVB || BOARD_ARCS_EVB)
+	select LISA_JPEG
+	help
+		Encode DVP RGB565/YUV422 input as one JPEG frame by feeding normal-mode DMA
+		slices into the JPEG hardware. The delivered camera frame is JPEG.
+
+config LISA_CAMERA_DVP_STREAM_JPEG_SLICE_COUNT
+	int "DVP stream JPEG DMA slice count"
+	depends on LISA_CAMERA_DVP_STREAM_JPEG
+	range 1 2160
+	default 4
+	help
+		Number of slices used to split one DVP frame before feeding it to the
+		JPEG hardware. More slices reduce the raw DMA buffer size required for
+		each slice, but increase scheduling and JPEG feed overhead.
+
+config LISA_CAMERA_DVP_STREAM_JPEG_RAW_BUFFER_COUNT
+	int "DVP stream JPEG raw slice buffer count"
+	depends on LISA_CAMERA_DVP_STREAM_JPEG
+	range 2 4
+	default 3
+	help
+		Number of raw slice DMA buffers used by DVP stream JPEG capture. At
+		least two buffers are required so DVP capture and JPEG encoding can
+		alternate buffers.
+
+config LISA_CAMERA_DVP_STREAM_JPEG_QUALITY
+	int "DVP stream JPEG quality"
+	depends on LISA_CAMERA_DVP_STREAM_JPEG
+	range 1 99
+	default 50
+	help
+		JPEG hardware quantization quality factor. Larger values keep more
+		image detail and generate larger frames. The previous fixed table is
+		equivalent to about 75.
+
+config LISA_CAMERA_DVP_STREAM_JPEG_RAW_BUFFER_PSRAM
+	bool "Use PSRAM heap for DVP stream JPEG raw buffers"
+	depends on LISA_CAMERA_DVP_STREAM_JPEG && PSRAM_HEAP
+	help
+		Allocate DVP stream JPEG raw slice DMA buffers from PSRAM heap.
+		Disable this option to use SRAM heap or the static SRAM buffer option.
+		If this option and the static SRAM buffer option are both enabled,
+		PSRAM heap is used and the static SRAM pool is not reserved.
+
+config LISA_CAMERA_DVP_STREAM_JPEG_STATIC_RAW_BUFFER
+	bool "Reserve static SRAM raw DMA buffers for DVP stream JPEG"
+	depends on LISA_CAMERA_DVP_STREAM_JPEG
+	help
+		Reserve the DVP stream JPEG raw slice DMA buffers in SRAM at link time.
+		This avoids runtime allocation failures caused by SRAM heap fragmentation.
+
+config LISA_CAMERA_DVP_STREAM_JPEG_STATIC_RAW_BUFFER_COUNT
+	int "DVP stream JPEG static raw DMA buffer count"
+	depends on LISA_CAMERA_DVP_STREAM_JPEG_STATIC_RAW_BUFFER
+	range 1 4
+	default LISA_CAMERA_DVP_STREAM_JPEG_RAW_BUFFER_COUNT
+
+config LISA_CAMERA_DVP_STREAM_JPEG_STATIC_RAW_BUFFER_SIZE
+	int "DVP stream JPEG static raw DMA buffer size"
+	depends on LISA_CAMERA_DVP_STREAM_JPEG_STATIC_RAW_BUFFER
+	range 32 1048576
+	default 32768
+	help
+		Size in bytes of each reserved static raw DMA buffer. It must be at
+		least width * bytes_per_pixel * aligned_slice_rows.
+
+config LISA_CAMERA_DVP_STREAM_JPEG_TASK_STACK
+	int "DVP stream JPEG task stack words"
+	depends on LISA_CAMERA_DVP_STREAM_JPEG
+	default 4096
+
+config LISA_CAMERA_DVP_STREAM_JPEG_TASK_PRIORITY
+	int "DVP stream JPEG task priority"
+	depends on LISA_CAMERA_DVP_STREAM_JPEG
+	default 6
+
 config LISA_CAMERA_SENSOR_BF3901
 	bool "BF3901"
 
@@ -38,6 +117,11 @@ config LISA_CAMERA_SENSOR_GC0328
 
 config LISA_CAMERA_SENSOR_SC030IOT
 	bool "SC030IOT"
+
+config LISA_CAMERA_SENSOR_OV2659
+	bool "OV2659"
+	help
+		Enable OV2659 camera sensor support (640x480 YUV422 by default, RGB565 selectable)
 
 config LISA_CAMERA_SENSOR_TC6036
 	bool "TC6036"

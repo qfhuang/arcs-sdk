@@ -2,3 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 osource "$ARCS_BASE/Kconfig"
+
+config LISA_CAMERA_SAMPLE_PIXFMT_RGB565
+	bool "Use RGB565 pixel format in LISA camera sample"
+	help
+		Use RGB565 as the sample camera output format. If disabled, the
+		sample keeps the default YUV422 output format.

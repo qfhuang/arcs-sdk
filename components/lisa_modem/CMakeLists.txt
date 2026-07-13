@@ -16,6 +16,12 @@ if (CONFIG_LISA_MODEM_DRIVER_EC801E)
     list(APPEND MODEM_DRIVER_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/drivers/ec801e)
 endif()
 
+if (CONFIG_LISA_MODEM_DRIVER_LIERDA_NT26)
+    file(GLOB LIERDA_NT26_DRIVER_SOURCES drivers/lierda_nt26/*.c)
+    list(APPEND MODEM_DRIVER_SOURCES ${LIERDA_NT26_DRIVER_SOURCES})
+    list(APPEND MODEM_DRIVER_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/drivers/lierda_nt26)
+endif()
+
 listenai_library_sources(
     at_mem.c
     at_client.c

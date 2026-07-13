@@ -35,6 +35,9 @@
 #if CONFIG_LISA_CAMERA_SENSOR_GC0328
 #include "gc0328.h"
 #endif
+#if CONFIG_LISA_CAMERA_SENSOR_OV2659
+#include "ov2659.h"
+#endif
 #if CONFIG_LISA_CAMERA_SENSOR_BF3901
 #include "bf3901.h"
 #endif
@@ -63,6 +66,9 @@ static const sensor_func_t camera_sensors[] = {
 #endif
 #if CONFIG_LISA_CAMERA_SENSOR_OV2640
     {CAMERA_OV2640, ov2640_detect, ov2640_init},
+#endif
+#if CONFIG_LISA_CAMERA_SENSOR_OV2659
+    {CAMERA_OV2659, ov2659_detect, ov2659_init},
 #endif
 #if CONFIG_LISA_CAMERA_SENSOR_OV3660
     {CAMERA_OV3660, ov3660_detect, ov3660_init},
@@ -154,6 +160,69 @@ typedef struct {
 
 static camera_priv_t camera_priv;
 
+#define LISA_CAMERA_JPEG_OUTPUT_MARGIN 2048U
+
+static uint32_t lisa_camera_default_frame_size(uint16_t width, uint16_t height, lisa_camera_pixel_format_t format)
+{
+    uint32_t pixels = (uint32_t)width * (uint32_t)height;
+
+    if (format == LISA_CAMERA_PIXFMT_GRAY) {
+        return pixels;
+    }
+    if (format == LISA_CAMERA_PIXFMT_YUV420) {
+        return (pixels * 3U) / 2U;
+    }
+    if (format == LISA_CAMERA_PIXFMT_RGB888) {
+        return pixels * 3U;
+    }
+    return pixels * 2U;
+}
+
+static uint32_t lisa_camera_configured_frame_size(camera_priv_t *priv, uint16_t width, uint16_t height,
+                                                  lisa_camera_pixel_format_t format)
+{
+    if (priv && priv->config.fb_size != 0U) {
+        return priv->config.fb_size;
+    }
+
+    return lisa_camera_default_frame_size(width, height, format);
+}
+
+static uint32_t lisa_camera_default_jpeg_output_size(uint16_t width, uint16_t height)
+{
+    uint32_t pixels = (uint32_t)width * (uint32_t)height;
+
+    return ((pixels + 1U) / 2U) + LISA_CAMERA_JPEG_OUTPUT_MARGIN;
+}
+
+static bool lisa_camera_bus_outputs_jpeg(const lisa_camera_bus_config_t *bus_config)
+{
+#if CONFIG_LISA_CAMERA_DVP_STREAM_JPEG
+    return (bus_config != NULL) &&
+           (bus_config->bus_type == LISA_CAMERA_BUS_DVP) &&
+           bus_config->config.dvp.stream_jpeg_enable;
+#else
+    (void)bus_config;
+    return false;
+#endif
+}
+
+static uint32_t lisa_camera_stream_jpeg_output_size(const lisa_camera_bus_config_t *bus_config)
+{
+#if CONFIG_LISA_CAMERA_DVP_STREAM_JPEG
+    if (lisa_camera_bus_outputs_jpeg(bus_config)) {
+        if (bus_config->config.dvp.stream_jpeg_output_max_size != 0U) {
+            return bus_config->config.dvp.stream_jpeg_output_max_size;
+        }
+        return lisa_camera_default_jpeg_output_size(bus_config->width, bus_config->height);
+    }
+#else
+    (void)bus_config;
+#endif
+
+    return 384U * 1024U;
+}
+
 /**
  * @brief 将 sensor pixformat 掩码转换为 lisa_camera pixformat 掩码
  */
@@ -201,7 +270,11 @@ static void lisa_camera_frame_done_callback(const lisa_camera_fb_t *fb_in, void 
 
     /* 设置时间戳 */
     fb->timestamp = lisa_os_get_tick_ms();
-    fb->format = priv->pixel_format;
+    if (lisa_camera_bus_outputs_jpeg(&priv->last_bus_config)) {
+        fb->format = LISA_CAMERA_PIXFMT_JPEG;
+    } else {
+        fb->format = priv->pixel_format;
+    }
 
     /* 将已填充的帧放入 filled 队列 */
     if (lisa_queue_push(priv->queue_filled, (void *)&fb, sizeof(fb), LISA_NO_WAIT) != LISA_OK) {
@@ -274,7 +347,7 @@ static lisa_camera_fb_t *lisa_camera_get_free_fb_from_isr_wrapper(void *ctx)
 /**
  * @brief 初始化帧缓冲区
  */
-static int lisa_camera_fb_reinit(camera_priv_t *priv);
+static int lisa_camera_fb_reinit(camera_priv_t *priv, uint32_t frame_size);
 
 static int lisa_camera_fb_init(camera_priv_t *priv, uint32_t frame_size)
 {
@@ -379,7 +452,7 @@ static int lisa_camera_refresh_fb_metadata(camera_priv_t *priv, uint32_t frame_s
     }
 
     uint32_t slot_size = (frame_size + 31U) & ~31U;
-    if (slot_size > priv->fb_slot_size) {
+    if (slot_size != priv->fb_slot_size) {
         if (priv->config.mem_pool != NULL) {
             uint32_t required = slot_size * priv->fb_count;
             if (required > priv->config.mem_pool_size) {
@@ -387,7 +460,7 @@ static int lisa_camera_refresh_fb_metadata(camera_priv_t *priv, uint32_t frame_s
                 return LISA_DEVICE_ERR_NO_MEM;
             }
         } else {
-            return lisa_camera_fb_reinit(priv);
+            return lisa_camera_fb_reinit(priv, frame_size);
         }
         priv->fb_slot_size = slot_size;
     }
@@ -411,13 +484,9 @@ static int lisa_camera_refresh_fb_metadata(camera_priv_t *priv, uint32_t frame_s
 /**
  * @brief 重新初始化帧缓冲区
  */
-static int lisa_camera_fb_reinit(camera_priv_t *priv)
+static int lisa_camera_fb_reinit(camera_priv_t *priv, uint32_t frame_size)
 {
-    uint32_t frame_size = priv->frame_width * priv->frame_height * 2;  /* 默认 RGB565/YUV422 */
     uint32_t slot_size;
-    if (priv->pixel_format == LISA_CAMERA_PIXFMT_GRAY) {
-        frame_size = priv->frame_width * priv->frame_height;
-    }
     slot_size = (frame_size + 31U) & ~31U;
 
     /* 仅重新分配缓冲区内存，不销毁队列 */
@@ -459,6 +528,8 @@ static int lisa_camera_fb_reinit(camera_priv_t *priv)
         priv->fb_list[i].len = frame_size;
         priv->fb_list[i].width = priv->frame_width;
         priv->fb_list[i].height = priv->frame_height;
+        priv->fb_list[i].format = priv->pixel_format;
+        priv->fb_list[i].timestamp = 0;
     }
 
     priv->fb_slot_size = slot_size;
@@ -564,6 +635,13 @@ static int lisa_camera_attach_bus_ops(lisa_device_t *dev, const lisa_camera_bus_
         ret = api->init(bus_dev, bus_config);
     }
     if (ret == LISA_DEVICE_OK) {
+        if (lisa_camera_bus_outputs_jpeg(bus_config)) {
+            uint32_t frame_size = lisa_camera_stream_jpeg_output_size(bus_config);
+            ret = lisa_camera_refresh_fb_metadata(priv, frame_size);
+            if (ret != LISA_DEVICE_OK) {
+                return ret;
+            }
+        }
         memcpy(&priv->last_bus_config, bus_config, sizeof(priv->last_bus_config));
         priv->has_bus_config = true;
     }
@@ -642,10 +720,7 @@ static int lisa_camera_set_pixformat_ops(lisa_device_t *dev, lisa_camera_pixel_f
         priv->pixel_format = format;
         lisa_camera_sync_active_sensor_cache(priv);
 
-        uint32_t frame_size = priv->frame_width * priv->frame_height * 2U;
-        if (format == LISA_CAMERA_PIXFMT_GRAY) {
-            frame_size = priv->frame_width * priv->frame_height;
-        }
+        uint32_t frame_size = lisa_camera_configured_frame_size(priv, priv->frame_width, priv->frame_height, format);
         ret = lisa_camera_refresh_fb_metadata(priv, frame_size);
         if (ret != LISA_DEVICE_OK) {
             priv->pixel_format = old_format;
@@ -861,7 +936,8 @@ static int lisa_camera_set_crop_ops(lisa_device_t *dev, const lisa_camera_crop_t
         priv->frame_width = crop->width;
         priv->frame_height = crop->height;
         lisa_camera_sync_active_sensor_cache(priv);
-        return lisa_camera_refresh_fb_metadata(priv, priv->frame_width * priv->frame_height * 2U);
+        return lisa_camera_refresh_fb_metadata(
+            priv, lisa_camera_configured_frame_size(priv, priv->frame_width, priv->frame_height, priv->pixel_format));
     }
 
     return LISA_DEVICE_OK;
@@ -1369,10 +1445,8 @@ static int lisa_camera_setup_ops(lisa_device_t *dev, const lisa_camera_config_t 
     }
 
     /* 4. 初始化帧缓冲区 */
-    uint32_t frame_size = priv->frame_width * priv->frame_height * 2;  /* 默认 RGB565/YUV422 */
-    if (priv->pixel_format == LISA_CAMERA_PIXFMT_GRAY) {
-        frame_size = priv->frame_width * priv->frame_height;
-    }
+    uint32_t frame_size = lisa_camera_configured_frame_size(priv, priv->frame_width, priv->frame_height,
+                                                            priv->pixel_format);
 
     ret = lisa_camera_fb_init(priv, frame_size);
     if (ret != LISA_DEVICE_OK) {
@@ -1601,10 +1675,8 @@ static int lisa_camera_switch_sensor_ops(lisa_device_t *dev, lisa_camera_sensor_
         return ret;
     }
 
-    uint32_t frame_size = priv->frame_width * priv->frame_height * 2U;
-    if (priv->pixel_format == LISA_CAMERA_PIXFMT_GRAY) {
-        frame_size = priv->frame_width * priv->frame_height;
-    }
+    uint32_t frame_size = lisa_camera_configured_frame_size(priv, priv->frame_width, priv->frame_height,
+                                                            priv->pixel_format);
     ret = lisa_camera_refresh_fb_metadata(priv, frame_size);
     if (ret != LISA_DEVICE_OK) {
         return ret;

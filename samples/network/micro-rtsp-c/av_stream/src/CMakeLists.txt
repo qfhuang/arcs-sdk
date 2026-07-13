@@ -4,7 +4,6 @@ listenai_library_sources(
     audio.c
     camera.c
     # jpeg_encoder_example.c
-    jpeg_encoder_ext.c
      fs/user_fs.c
 )
 

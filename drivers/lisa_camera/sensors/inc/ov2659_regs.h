@@ -1,0 +1,61 @@
+/*
+ * OV2659 register definitions.
+ */
+#ifndef __OV2659_REGS_H__
+#define __OV2659_REGS_H__
+
+#define OV2659_REG_SOFTWARE_RESET       0x0103
+#define OV2659_REG_STREAMING            0x0100
+
+#define OV2659_REG_CHIP_ID_HIGH         0x300A
+#define OV2659_REG_CHIP_ID_LOW          0x300B
+#define OV2659_REG_SCCB_ID              0x302B
+
+#define OV2659_REG_X_ADDR_START_H       0x3800
+#define OV2659_REG_X_ADDR_START_L       0x3801
+#define OV2659_REG_Y_ADDR_START_H       0x3802
+#define OV2659_REG_Y_ADDR_START_L       0x3803
+#define OV2659_REG_X_ADDR_END_H         0x3804
+#define OV2659_REG_X_ADDR_END_L         0x3805
+#define OV2659_REG_Y_ADDR_END_H         0x3806
+#define OV2659_REG_Y_ADDR_END_L         0x3807
+#define OV2659_REG_X_OUTPUT_SIZE_H      0x3808
+#define OV2659_REG_X_OUTPUT_SIZE_L      0x3809
+#define OV2659_REG_Y_OUTPUT_SIZE_H      0x380A
+#define OV2659_REG_Y_OUTPUT_SIZE_L      0x380B
+#define OV2659_REG_X_TOTAL_SIZE_H       0x380C
+#define OV2659_REG_X_TOTAL_SIZE_L       0x380D
+#define OV2659_REG_Y_TOTAL_SIZE_H       0x380E
+#define OV2659_REG_Y_TOTAL_SIZE_L       0x380F
+#define OV2659_REG_X_OFFSET_L           0x3811
+#define OV2659_REG_Y_OFFSET_L           0x3813
+
+#define OV2659_REG_TIMING_FORMAT_V      0x3820
+#define OV2659_REG_TIMING_FORMAT_H      0x3821
+#define OV2659_TIMING_VFLIP_BITS        0x06
+#define OV2659_TIMING_HMIRROR_BITS      0x06
+#define OV2659_TIMING_BINNING_BIT       0x01
+
+#define OV2659_REG_FORMAT_CTRL00        0x4300
+#define OV2659_FORMAT_MASK              0xF0
+#define OV2659_FORMAT_ORDER_MASK        0x0F
+#define OV2659_FORMAT_YUV422            0x30
+#define OV2659_FORMAT_YUYV              0x00
+#define OV2659_FORMAT_RGB565            0x60
+
+#define OV2659_REG_ISP_CTRL01           0x5001
+#define OV2659_ISP_CTRL01_UV_AVG_ENABLE 0x04
+#define OV2659_ISP_CTRL01_CMX_ENABLE    0x02
+
+#define OV2659_REG_DVP_CTRL02           0x4708
+#define OV2659_DVP_HREF_POLARITY        0x04
+#define OV2659_DVP_VSYNC_POLARITY       0x02
+
+#define OV2659_REG_DVP_CTRL03           0x4709
+
+#define OV2659_REG_PRE_ISP_CTRL00       0x50A0
+#define OV2659_COLOR_BAR_ENABLE         0x80
+
+#define OV2659_REG_DLY                  0xFFFF
+
+#endif // __OV2659_REGS_H__

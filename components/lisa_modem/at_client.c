@@ -1004,6 +1004,15 @@ static void at_client_process_line(at_client_t *client, const char *line, size_t
         at_client_log_io(client, "RX-OK", (const uint8_t *)line, line_len);
         xEventGroupSetBits(client->event_group, AT_EVENT_COMMAND_DONE);
         return;
+    } else if (line_len == 7U && memcmp(line, "SEND OK", 7U) == 0) {
+        client->perf_last_ok_tick = xTaskGetTickCount();
+        at_client_log_io(client, "RX-SEND-OK", (const uint8_t *)line, line_len);
+        xEventGroupSetBits(client->event_group, AT_EVENT_COMMAND_DONE);
+        return;
+    } else if (line_len == 9U && memcmp(line, "SEND FAIL", 9U) == 0) {
+        at_client_log_io(client, "RX-SEND-FAIL", (const uint8_t *)line, line_len);
+        xEventGroupSetBits(client->event_group, AT_EVENT_COMMAND_ERROR);
+        return;
     } else if (line_len == 5U && memcmp(line, "ERROR", 5U) == 0) {
         at_client_log_io(client, "RX-ERR", (const uint8_t *)line, line_len);
         xEventGroupSetBits(client->event_group, AT_EVENT_COMMAND_ERROR);

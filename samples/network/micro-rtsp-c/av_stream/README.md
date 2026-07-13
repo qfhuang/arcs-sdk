@@ -134,9 +134,9 @@ ffplay -rtsp_transport tcp rtsp://192.168.137.166:8554/mjpeg/1 -fflags nobuffer 
 
 | API | 说明 |
 |-----|------|
-| `jpeg_encoder_init()` | 初始化 JPEG 编码器 |
-| `jpeg_encoder_encode()` | 编码一帧图像 |
-| `jpeg_encoder_stop()` | 停止编码器 |
+| `lisa_jpeg_encoder_init()` | 初始化 JPEG 编码器 |
+| `lisa_jpeg_encode()` | 编码一帧图像 |
+| `lisa_jpeg_encoder_deinit()` | 停止编码器 |
 
 ### 音频编码 API
 
@@ -185,13 +185,13 @@ streamer->audio_timestamp = elapsed_ms * 8;  // 8000/1000 = 8
 **初始化 JPEG 编码器：**
 
 ```c
-jpeg_enc_cfg_t jpeg_cfg = {
+lisa_jpeg_encoder_cfg_t jpeg_cfg = {
     .width = 320,
     .height = 240,
-    .input_format = 0x00  // YUV422
+    .input_format = LISA_JPEG_PIXEL_FORMAT_YUV422,
 };
 
-jpeg_encoder_init(&jpeg_enc_ctx, &jpeg_cfg);
+lisa_jpeg_encoder_init(&jpeg_enc_ctx, &jpeg_cfg);
 ```
 
 **编码并发送视频帧：**
@@ -201,7 +201,7 @@ jpeg_encoder_init(&jpeg_enc_ctx, &jpeg_cfg);
 camera_capture(yuv_buffer, &yuv_len);
 
 // JPEG 硬件编码
-jpeg_encoder_encode(&jpeg_enc_ctx, yuv_buffer, jpeg_buffer, &jpeg_len);
+lisa_jpeg_encode(&jpeg_enc_ctx, yuv_buffer, jpeg_buffer, &jpeg_len);
 
 // 发送 RTSP 视频流
 rtsp_streamer_stream_frame(&streamer, jpeg_buffer, jpeg_len, current_time_ms);

@@ -1,0 +1,140 @@
+# Copyright (c) 2025, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+osource "$ARCS_BASE/Kconfig"
+
+config IMAGE_WIDTH
+	int "image output width"
+	default 640
+	help
+	  Final DVP/UVC output width. The sensor input window can be larger and
+	  cropped by the sensor register table.
+
+config IMAGE_HEIGHT
+	int "image output height"
+	default 480
+	help
+	  Final DVP/UVC output height. The sensor input window can be larger and
+	  cropped by the sensor register table.
+
+config IMAGE_FPS
+	int "image fps"
+	default 15
+
+choice UVC_JPEG_OUTPUT_MODE
+	prompt "UVC output processing mode"
+	default UVC_JPEG_OUTPUT_DIRECT
+	help
+	  Select how a frame is prepared before updating the UVC cache.
+
+config UVC_JPEG_OUTPUT_DIRECT
+	bool "send camera frame directly"
+	help
+	  Send the camera frame without JPEG decoding. If DVP stream JPEG is
+	  enabled, UVC advertises and sends MJPEG. Otherwise UVC sends raw YUY2.
+
+config UVC_JPEG_OUTPUT_DECODE
+	bool "decode JPEG to YUY2"
+	depends on LISA_CAMERA_DVP_STREAM_JPEG
+	help
+	  Decode a JPEG frame with the JPEG hardware and send the decoded YUY2
+	  frame through UVC without downscaling.
+
+config UVC_JPEG_OUTPUT_DECODE_SCALE
+	bool "decode JPEG and scale to YUY2"
+	depends on LISA_CAMERA_DVP_STREAM_JPEG
+	help
+	  Decode a JPEG frame with the JPEG hardware, then use DMA2D to scale the
+	  decoded YUY2 frame before sending it through UVC.
+
+endchoice
+
+config UVC_JPEG_CAPTURE_INTERVAL_MS
+	int "camera capture interval (ms)"
+	default 0
+	range 0 60000
+	help
+	  Camera capture interval. 0 keeps the camera running continuously and
+	  updates UVC from each callback. A non-zero value captures one frame,
+	  stops the camera, processes the frame, waits this interval, and repeats.
+
+config UVC_JPEG_CAMERA_WARMUP_FRAME_COUNT
+	int "camera warm-up frame count for interval capture"
+	default 4
+	range 0 30
+	help
+	  Number of frames to drop before copying the frame used by interval
+	  capture. Ignored when UVC_JPEG_CAPTURE_INTERVAL_MS is 0.
+
+config UVC_JPEG_DECODE_SCALE_DENOM
+	int "JPEG decode downscale denominator"
+	default 4
+	range 1 4
+	depends on UVC_JPEG_OUTPUT_DECODE_SCALE
+	help
+	  JPEG decode output scale denominator. Scaling is implemented only by
+	  DMA2D. Supported values are 1, 2, 3 and 4, and the decoded MCU-row
+	  height must also be divisible by the denominator.
+	  For example, 1280x960 with value 4 outputs 320x240.
+
+config UVC_JPEG_DECODE_SCALE_FULL_FRAME
+	bool "use full-frame DMA2D scaling"
+	depends on UVC_JPEG_OUTPUT_DECODE_SCALE
+	help
+	  Decode the complete JPEG hardware output into a full-frame MCU buffer,
+	  rebuild it into a full linear YUY2 frame, then scale once by DMA2D.
+	  Disable this option to use the normal low-memory MCU-row streaming DMA2D
+	  scaling path.
+
+config UVC_JPEG_DECODE_DMA2D_STRIP_MCU_ROWS
+	int "DMA2D MCU-row strip batch count"
+	default 1
+	range 1 16
+	depends on UVC_JPEG_OUTPUT_DECODE_SCALE && !UVC_JPEG_DECODE_SCALE_FULL_FRAME
+	help
+	  Number of decoded MCU rows to rebuild into one linear YUY2 strip before
+	  starting DMA2D scaling in MCU-row mode. OV/JPEG YUV422 normally has 8
+	  input lines per MCU row; the default value 1 builds an 8-line strip and
+	  scales it to 2 output lines when scale is 1/4. Full-frame DMA mode
+	  ignores this option.
+
+config UVC_JPEG_DECODE_DMA2D_CH
+	int "JPEG decode DMA2D scale channel"
+	default 9
+	range 6 9
+	depends on UVC_JPEG_OUTPUT_DECODE || UVC_JPEG_OUTPUT_DECODE_SCALE
+	help
+	  DMA2D channel used by the JPEG decode YUY2 output path. Channel 9 avoids
+	  the common JPEG encoder DMA2D channels 6/7/8.
+
+config UVC_JPEG_DECODE_GPDMA_IN_CH
+	int "JPEG decode GPDMA input channel"
+	default 5
+	range 0 15
+	depends on UVC_JPEG_OUTPUT_DECODE || UVC_JPEG_OUTPUT_DECODE_SCALE
+
+config UVC_JPEG_DECODE_GPDMA_OUT_CH
+	int "JPEG decode GPDMA output channel"
+	default 4
+	range 0 15
+	depends on UVC_JPEG_OUTPUT_DECODE || UVC_JPEG_OUTPUT_DECODE_SCALE
+
+config UVC_OUTPUT_WIDTH
+	int "UVC output width"
+	default IMAGE_WIDTH if UVC_JPEG_OUTPUT_DIRECT
+	default IMAGE_WIDTH if UVC_JPEG_OUTPUT_DECODE
+	default 320 if UVC_JPEG_OUTPUT_DECODE_SCALE
+	default IMAGE_WIDTH
+	help
+	  Final UVC frame width. In decode-scale mode this is normally smaller
+	  than the camera JPEG input width.
+
+config UVC_OUTPUT_HEIGHT
+	int "UVC output height"
+	default IMAGE_HEIGHT if UVC_JPEG_OUTPUT_DIRECT
+	default IMAGE_HEIGHT if UVC_JPEG_OUTPUT_DECODE
+	default 240 if UVC_JPEG_OUTPUT_DECODE_SCALE
+	default IMAGE_HEIGHT
+	help
+	  Final UVC frame height. In decode-scale mode this is normally smaller
+	  than the camera JPEG input height.

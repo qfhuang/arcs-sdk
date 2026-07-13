@@ -86,6 +86,10 @@ typedef struct {
     uint8_t hsync_polarity;                   /* 水平同步极性 (0: 低电平, 1: 高电平) */
     uint8_t data_align;                       /* 数据对齐方式 (0: right aligned[bit7~0], 1: left aligned[bit11~4])*/
     lisa_device_t *dma_dev;                    /* DMA设备指针（可选）*/
+    bool stream_jpeg_enable;                  /* DVP RGB565/YUV422输入流式JPEG输出 */
+    uint16_t stream_jpeg_slice_count;         /* 一帧拆分的DMA分片数量, 0使用默认值 */
+    uint8_t stream_jpeg_raw_buffer_count;     /* raw slice缓冲数量, 0使用默认值 */
+    uint32_t stream_jpeg_output_max_size;     /* JPEG输出帧最大字节数, 0使用默认值 */
 } lisa_camera_bus_dvp_config_t;
 
 /**
@@ -153,6 +157,7 @@ typedef struct {
     bool enable_colorbar;                    /* 测试模式 (colorbar) */
     void *mem_pool;                          /* 内存地址指针,如果外部有传递内存地址,则使用外部内存进行buffer分配*/
     uint32_t mem_pool_size;                 /* 内存池大小 (字节) */
+    uint32_t fb_size;                       /* 帧缓冲区大小覆盖, 为 0 时按像素格式自动计算 */
 } lisa_camera_config_t;
 
 /**

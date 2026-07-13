@@ -16,10 +16,10 @@
 
 #if USE_HARDWARE_JPEG_ENCODER
 /* 硬件JPEG编码头文件 */
-#include "jpeg_encoder_ext.h"
+#include "lisa_jpeg.h"
 
 /* 硬件JPEG编码全局变量 */
-static jpeg_enc_ctx_t g_jpeg_encoder_ctx;
+static lisa_jpeg_encoder_t g_jpeg_encoder_ctx;
 static uint8_t *g_hw_jpeg_output_buffer = NULL;
 static uint32_t g_hw_jpeg_output_size = 0;
 #endif
@@ -164,7 +164,7 @@ static int encode_to_jpeg_hardware(const uint8_t *raw_data, int width, int heigh
 #endif
 
     /* 调用新的硬件编码接口 */
-    ret = jpeg_encoder_encode(&g_jpeg_encoder_ctx,
+    ret = lisa_jpeg_encode(&g_jpeg_encoder_ctx,
                               (void *)raw_data,
                               (void *)g_hw_jpeg_output_buffer,
                               &g_hw_jpeg_output_size);
@@ -291,7 +291,7 @@ static int encode_to_jpeg(const uint8_t *raw_data, int width, int height,
 /**
  * @brief 初始化 JPEG 编码器
  */
-static int jpeg_init(void)
+static int camera_jpeg_init(void)
 {
 #if USE_HARDWARE_JPEG_ENCODER
     /* 硬件JPEG编码器初始化 */
@@ -307,15 +307,15 @@ static int jpeg_init(void)
     g_hw_jpeg_output_size = 0;
 
     /* 初始化硬件JPEG编码器上下文 */
-    jpeg_enc_cfg_t enc_cfg = {
+    lisa_jpeg_encoder_cfg_t enc_cfg = {
         .width = g_camera_width,
         .height = g_camera_height,
-        .input_format = 0x00,  /* YUV422格式 */
+        .input_format = LISA_JPEG_PIXEL_FORMAT_YUV422,
     };
     g_jpeg_encoder_ctx.in_ch = dma_2d_ch6;
     g_jpeg_encoder_ctx.out_ch = dma_2d_ch8;
     g_jpeg_encoder_ctx.transfer_ch = dma_2d_ch7;
-    int32_t ret = jpeg_encoder_init(&g_jpeg_encoder_ctx, &enc_cfg);
+    int32_t ret = lisa_jpeg_encoder_init(&g_jpeg_encoder_ctx, &enc_cfg);
     if (ret != 0) {
         LOGE("Failed to initialize JPEG encoder: %d", ret);
         free(g_hw_jpeg_output_buffer);
@@ -457,7 +457,7 @@ int camera_init(void)
     LOGI("Camera initialized successfully");
 
     /* 初始化 JPEG 编码器 */
-    if (jpeg_init() != 0) {
+    if (camera_jpeg_init() != 0) {
         LOGE("Failed to initialize JPEG encoder");
         return -1;
     }

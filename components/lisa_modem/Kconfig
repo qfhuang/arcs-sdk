@@ -23,4 +23,11 @@ config LISA_MODEM_DRIVER_EC801E
 	  Build and register the EC801E modem driver.
 	  This driver can coexist with ML307 and relies on runtime probe selection.
 
+config LISA_MODEM_DRIVER_LIERDA_NT26
+	bool "Enable Lierda NT26 driver"
+	help
+	  Build and register the Lierda NT26 modem driver.
+	  This driver can coexist with other modem drivers and relies on runtime
+	  probe selection.
+
 endif

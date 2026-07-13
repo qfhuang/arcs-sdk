@@ -297,6 +297,10 @@ comptime {
     assertFieldOffset(c_camera.BusDvpConfig, c.lisa_camera_bus_dvp_config_t, "pixel_offset");
     assertFieldOffset(c_camera.BusDvpConfig, c.lisa_camera_bus_dvp_config_t, "data_align");
     assertFieldOffset(c_camera.BusDvpConfig, c.lisa_camera_bus_dvp_config_t, "dma_dev");
+    assertFieldOffset(c_camera.BusDvpConfig, c.lisa_camera_bus_dvp_config_t, "stream_jpeg_enable");
+    assertFieldOffset(c_camera.BusDvpConfig, c.lisa_camera_bus_dvp_config_t, "stream_jpeg_slice_count");
+    assertFieldOffset(c_camera.BusDvpConfig, c.lisa_camera_bus_dvp_config_t, "stream_jpeg_raw_buffer_count");
+    assertFieldOffset(c_camera.BusDvpConfig, c.lisa_camera_bus_dvp_config_t, "stream_jpeg_output_max_size");
     assertSizeAlign(c_camera.BusSpiConfig, c.lisa_camera_bus_spi_config_t);
     assertFieldOffset(c_camera.BusSpiConfig, c.lisa_camera_bus_spi_config_t, "spi_dev");
     assertFieldOffset(c_camera.BusSpiConfig, c.lisa_camera_bus_spi_config_t, "spi_freq");

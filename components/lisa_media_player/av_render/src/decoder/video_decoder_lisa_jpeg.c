@@ -37,6 +37,24 @@
 
 #if defined(CONFIG_AVI_PLAYER_VIDEO_DECODER_LISA_JPEG)
 
+#if defined(CONFIG_LISA_JPEG_DECODE_GPDMA_IN_CH)
+#define AV_RENDER_LISA_JPEG_DECODE_GPDMA_IN_CH ((csk_gpdma_ch_t)CONFIG_LISA_JPEG_DECODE_GPDMA_IN_CH)
+#else
+#define AV_RENDER_LISA_JPEG_DECODE_GPDMA_IN_CH gp_dma_ch2
+#endif
+
+#if defined(CONFIG_LISA_JPEG_DECODE_GPDMA_OUT_CH)
+#define AV_RENDER_LISA_JPEG_DECODE_GPDMA_OUT_CH ((csk_gpdma_ch_t)CONFIG_LISA_JPEG_DECODE_GPDMA_OUT_CH)
+#else
+#define AV_RENDER_LISA_JPEG_DECODE_GPDMA_OUT_CH gp_dma_ch3
+#endif
+
+#if defined(CONFIG_LISA_JPEG_DECODE_DMA2D_CH)
+#define AV_RENDER_LISA_JPEG_DECODE_DMA2D_CH ((csk_dma2d_ch_t)CONFIG_LISA_JPEG_DECODE_DMA2D_CH)
+#else
+#define AV_RENDER_LISA_JPEG_DECODE_DMA2D_CH dma_2d_ch9
+#endif
+
 typedef struct {
     uint8_t *jpeg;
     uint32_t size;
@@ -184,8 +202,14 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
 
     uint16_t dec_w = 0;
     uint16_t dec_h = 0;
-    lisa_jpeg_decoder_cfg_t dec_cfg = {
-        .output_format = LISA_JPEG_PIXEL_FORMAT_RGB565,
+    lisa_jpeg_decoder_t dec_ctx;
+    lisa_jpeg_decode_cfg_t dec_cfg = {
+        .scale = LISA_JPEG_SCALE_NONE,
+        .out_format = LISA_JPEG_PIXEL_FORMAT_RGB565,
+        .gpdma_in_ch = AV_RENDER_LISA_JPEG_DECODE_GPDMA_IN_CH,
+        .gpdma_out_ch = AV_RENDER_LISA_JPEG_DECODE_GPDMA_OUT_CH,
+        .dma2d_strip_mcu_rows = 1U,
+        .dma2d_ch = AV_RENDER_LISA_JPEG_DECODE_DMA2D_CH,
     };
 
 #if defined(CONFIG_AVI_PLAYER_LISA_JPEG_SOFT_FALLBACK) && AV_RENDER_HW_FALLBACK_HAVE_JPEGLIB
@@ -195,10 +219,23 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
     JSAMPROW row_pointer[1];
 #endif
 
-    uint32_t ret = 0;
+    int32_t ret;
     dec_w = 0;
     dec_h = 0;
-    ret = lisa_jpeg_decoder(jpeg_data, jpeg_size, rgb, &dec_w, &dec_h, dec_cfg);
+    memset(&dec_ctx, 0, sizeof(dec_ctx));
+    ret = lisa_jpeg_decoder_init(&dec_ctx, &dec_cfg);
+    if (ret == 0) {
+        ret = lisa_jpeg_decode(&dec_ctx, jpeg_data, jpeg_size, rgb, out_size, &dec_w, &dec_h);
+        lisa_jpeg_decoder_deinit(&dec_ctx);
+    }
+    if (ret == 0 && dec_w != 0 && dec_h != 0 && (dec_w != exp_w || dec_h != exp_h)) {
+        LISA_LOGW(LOG_TAG, "unexpected jpeg decode size %ux%u, expect %ux%u",
+                  (unsigned int)dec_w,
+                  (unsigned int)dec_h,
+                  (unsigned int)exp_w,
+                  (unsigned int)exp_h);
+        ret = -EIO;
+    }
     if (ret != 0 || dec_w == 0 || dec_h == 0) {
 #if defined(CONFIG_AVI_PLAYER_LISA_JPEG_SOFT_FALLBACK) && AV_RENDER_HW_FALLBACK_HAVE_JPEGLIB
         if (allow_sw_fallback) {
@@ -230,7 +267,7 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
             jpeg_destroy_decompress(&cinfo);
 
             if (sw_fallback_ok) {
-                LISA_LOGW(LOG_TAG, "hw jpeg decode failed(ret=%u), fallback to sw decoder", (unsigned)ret);
+                LISA_LOGW(LOG_TAG, "hw jpeg decode failed(ret=%d), fallback to sw decoder", ret);
                 *out_rgb = rgb;
                 *out_w = dec_w;
                 *out_h = dec_h;
@@ -240,7 +277,7 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
         }
 #endif
 
-        LISA_LOGW(LOG_TAG, "hw jpeg decode failed(ret=%u), drop frame", (unsigned)ret);
+        LISA_LOGW(LOG_TAG, "hw jpeg decode failed(ret=%d), drop frame", ret);
         if (from_pool) {
             rgb565_pool_release(rgb, r);
         } else {

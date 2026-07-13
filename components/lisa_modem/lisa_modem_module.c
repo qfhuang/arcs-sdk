@@ -16,6 +16,9 @@
 #if CONFIG_LISA_MODEM_DRIVER_EC801E
 #include "drivers/ec801e/ec801e_endpoint.h"
 #endif
+#if CONFIG_LISA_MODEM_DRIVER_LIERDA_NT26
+#include "drivers/lierda_nt26/lierda_nt26_endpoint.h"
+#endif
 #if defined(CONFIG_LISA_NET) && CONFIG_LISA_NET
 #include "netdev.h"
 #endif
@@ -1415,7 +1418,8 @@ static const modem_driver_ops_t *lisa_modem_detect_driver(at_client_t *client,
                                                           modem_probe_result_t *probe_result,
                                                           lisa_modem_status_t *status)
 {
-#if !CONFIG_LISA_MODEM_DRIVER_ML307 && !CONFIG_LISA_MODEM_DRIVER_EC801E
+#if !CONFIG_LISA_MODEM_DRIVER_ML307 && !CONFIG_LISA_MODEM_DRIVER_EC801E && \
+    !CONFIG_LISA_MODEM_DRIVER_LIERDA_NT26
     (void)client;
     (void)probe_result;
     if (status) {
@@ -1430,6 +1434,9 @@ static const modem_driver_ops_t *lisa_modem_detect_driver(at_client_t *client,
 #endif
 #if CONFIG_LISA_MODEM_DRIVER_EC801E
         ec801e_endpoint_get_ops(),
+#endif
+#if CONFIG_LISA_MODEM_DRIVER_LIERDA_NT26
+        lierda_nt26_endpoint_get_ops(),
 #endif
     };
     const modem_driver_ops_t *best_ops = NULL;

@@ -1,6 +1,6 @@
 # LISA Modem
 
-`lisa_modem` 为 ARCS 提供基于 AT modem 的蜂窝网络接入能力。当前默认支持 `ML307`，并可按配置启用 `EC801E` runtime。
+`lisa_modem` 为 ARCS 提供基于 AT modem 的蜂窝网络接入能力。当前默认支持 `ML307`，并可按配置启用 `EC801E`、`Lierda NT26` runtime。
 
 ## 当前架构
 
@@ -25,6 +25,7 @@
 可选启用：
 
 - `CONFIG_LISA_MODEM_DRIVER_EC801E=y`
+- `CONFIG_LISA_MODEM_DRIVER_LIERDA_NT26=y`
 
 ## 配置
 
@@ -47,6 +48,10 @@ http 拉流速率测试：
 ML307/串口AT/921600：文本格式传输：45KB/s左右，16进制格式传输：25KB/s左右。
 ec801e/USB/AT/：文本格式传输：145KB/s左右，16进制格式传输：28KB/s左右。
 USB/ECM:300~400KB/s
+
+Lierda NT26 使用 `Standard(Q)` TCP/IP AT 指令集，当前按缓存模式适配
+`QICSGP/QIACT/QIOPEN/QISEND/QIRD/QIDNSGIP`。若通过 USB AT 接入，需要按
+实际模组 USB VID/PID/接口号补充平台侧 USB 扫描配置。
 
 ## 公开接口
 

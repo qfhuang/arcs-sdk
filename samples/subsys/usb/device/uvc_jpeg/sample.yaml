@@ -1,0 +1,3 @@
+tests:
+  samples.usb.device.uvc_jpeg:
+    build_only: true
