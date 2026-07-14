@@ -93,6 +93,23 @@ void lisa_player_set_loglev(int level);
 const char * lisa_player_get_version();
 
 /**
+ * @brief 设置播放器Prepared所需的解码帧数
+ * @param h 句柄
+ * @param count 解码帧数，0为非法参数
+ * @note 当前开源基线保持编译期 DECODE_PREPARED_COUNT 行为。
+ */
+PlayerErr lisa_player_set_decode_prepared_count(PLAYER_HANDLE h, uint32_t count);
+
+/**
+ * @brief 设置当前播放器实例的 readstream 缓存大小
+ * @param h 句柄
+ * @param size 缓存大小，单位 byte；0 表示关闭缓存
+ * @return PlayerErr
+ * @note 当前开源基线提供 ABI 兼容入口；动态缓冲实现需合入 player-buffering 分支。
+ */
+PlayerErr lisa_player_set_readstream_buf_size(PLAYER_HANDLE h, uint32_t size);
+
+/**
  * @brief 创建播放器
  * @param name 播放器名称
  * @param id 播放器id
@@ -122,27 +139,29 @@ void lisa_player_destory(PLAYER_HANDLE h);
 PlayerErr lisa_player_set_callback(PLAYER_HANDLE h, player_callback cb);
 
 /**
- * @brief 设置播放器Prepared所需的解码帧数
- * @param h 句柄
- * @param count 解码帧数，0为非法参数
- * @note 需要在prepare前设置，已创建的decode实例不会立即生效
- */
-PlayerErr lisa_player_set_decode_prepared_count(PLAYER_HANDLE h, uint32_t count);
-
-/**
- * @brief 设置当前播放器实例的 readstream 缓存大小
- * @param h 句柄
- * @param size 缓存大小，单位 byte；0 表示关闭缓存
- * @note 需要在prepare前设置，已创建的readstream实例不会立即生效
- */
-PlayerErr lisa_player_set_readstream_buf_size(PLAYER_HANDLE h, uint32_t size);
-
-/**
  * @brief 设置资源路径
  * @param h 句柄
  * @param url 资源路径
  */
 PlayerErr lisa_player_seturl(PLAYER_HANDLE h, const char *url);
+
+/**
+ * @brief 获取音频格式
+ * @param h 句柄
+ * @return 音频格式
+ * @note 返回值为音频格式
+ *       0: PCM
+ *       1: WAV
+ *       2: MP3
+ *       3: RESERVED
+ *       4: RESERVED
+ *       5: HLS
+ *       6: TS
+ *       7: OGG (optional)
+ *       8: UNKNOW
+ *      -1: 错误
+ */
+ int lisa_player_get_format(PLAYER_HANDLE h);
 
 /**
  * @brief 写音频数据

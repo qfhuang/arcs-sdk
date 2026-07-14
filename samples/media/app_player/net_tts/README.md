@@ -199,13 +199,13 @@ PA 控制引脚在代码中定义：
 const char *url = "https://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/weather.mp3";
 ```
 
-可以替换为其他支持的音频格式 URL（PCM、MP3、WAV、AAC、M4A）。
+可以替换为其他支持的音频格式 URL（PCM、MP3、WAV；HLS/TS 场景仅覆盖 MP3 音频子流）。
 
 ## 注意事项
 
 1. **网络连接**: 必须先确保设备成功连接到网络，否则无法播放网络音频
 2. **URL 格式**: 支持 HTTP 和 HTTPS 协议的音频 URL
-3. **音频格式**: 支持 PCM、MP3、WAV、AAC、M4A 格式，推荐使用 16kHz、16bit 的音频
+3. **音频格式**: 支持 PCM、MP3、WAV；HLS/TS 场景仅覆盖 MP3 音频子流。推荐使用 16kHz、16bit 的音频
 4. **PA 回调必填**: `app_player_init()` 时必须提供 `pa_ctrl_callback`，用于控制功放开关
 5. **返回值检查**: 所有 API 调用后务必检查返回值，确保操作成功
 6. **网络稳定性**: 网络不稳定可能导致播放中断或失败，建议添加重试机制

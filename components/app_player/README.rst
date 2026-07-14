@@ -14,7 +14,7 @@ app_player 是一个轻量级的音频播放器模块，支持多种音频源的
   - **内存数据播放**：支持从内存直接播放音频数据，URL格式：``mem://addr=<地址>size=<大小>``
   - **PCM 流式播放**：支持实时 PCM 数据流播放
 
-- **多种音频格式**：支持 PCM、MP3、WAV、AAC、M4A 格式
+- **多种音频格式**：支持 PCM、MP3、WAV 格式；HLS/TS 场景仅覆盖 MP3 音频子流
 - **内置重采样**：支持多种采样率自动转换，推荐 16 kHz 以获得最佳性能
 - **播放控制**：播放、暂停、恢复、停止、跳转（seek）
 - **事件回调**：支持准备完成、播放中、暂停、停止、播放完成、错误等事件通知
@@ -110,8 +110,7 @@ Kconfig 配置
 - LISA_AUDIO_DEVICE - 音频设备驱动
 - LISA_DEVICE - 设备抽象层
 - SDK_MODULE_SPEEXDSP - SpeexDSP 音频处理库
-- SDK_MODULE_MP3_DECODER - MP3 解码器
-- SDK_MODULE_AAC_DECODER - AAC 解码器
+- SDK_MODULE_LISA_PLAYER - lisa_player 播放器模块
 - SDK_MODULE_MEMPOOL - 内存池管理
 - MODULE_ZE_TLS - TLS 安全传输层
 - MODULE_HTTPCLIENT - HTTP 客户端（用于网络音频）
@@ -299,7 +298,7 @@ Kconfig 配置
 
    - **位深度**：16 bit（硬件固定，不可更改）。
    - **采样率**：16 kHz（推荐）。播放器内部支持重采样，可处理其他采样率，但为了最佳性能建议使用 16 kHz。
-   - **格式**：支持 PCM、MP3、WAV、AAC、M4A。
+   - **格式**：支持 PCM、MP3、WAV；HLS/TS 场景仅覆盖 MP3 音频子流。
 
 5. **内存音频播放**：
 

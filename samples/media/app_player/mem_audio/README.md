@@ -96,5 +96,5 @@ app_player_play(player, mem_url);
 1. **地址对齐**: Flash 地址 `AUDIO_FLASH_ADDR` 必须与烧录工具的地址一致
 2. **文件大小**: `AUDIO_DATA_SIZE` 必须设置为实际文件大小，否则可能导致播放失败
 3. **分区冲突**: 确保音频存储地址不与固件或其他数据的 Flash 分区冲突
-4. **音频格式**: 支持 MP3、WAV、AAC、M4A、PCM 格式，推荐 16kHz、16bit、单声道
+4. **音频格式**: 支持 MP3、WAV、PCM；HLS/TS 场景仅覆盖 MP3 音频子流。推荐 16kHz、16bit、单声道
 5. **PA 回调必填**: `app_player_init()` 时必须提供 `pa_ctrl_callback`，用于控制功放开关

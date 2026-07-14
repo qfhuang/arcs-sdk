@@ -56,7 +56,7 @@ stat -f%z 001_network_suc.mp3
 
 ## 音频格式要求
 
-- **格式**：MP3、WAV、AAC、M4A、PCM
+- **格式**：MP3、WAV、PCM；HLS/TS 场景仅覆盖 MP3 音频子流
 - **采样率**：16 kHz（推荐）
 - **位深度**：16 bit
 - **声道**：单声道（推荐）

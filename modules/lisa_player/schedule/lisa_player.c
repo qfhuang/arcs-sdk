@@ -1,0 +1,1822 @@
+// Sys include
+#include <stdio.h>
+#include <fcntl.h>
+#include <string.h>
+// Player interface
+#include "lisa_player.h"
+#include "player.h"
+// lisa porting
+#include <player_log.h>
+#include <lisa_mem.h>
+#include <lisa_queue.h>
+#include <lisa_thread.h>
+#include <lisa_mutex.h>
+#include <lisa_semaphore.h>
+// lisa player inner include
+#include "lisa_play.h"
+#include "lisa_demux.h"
+#include "lisa_decode.h"
+#include "lisa_track.h"
+#include "flow_base.h"
+#include "mempool_util.h"
+#include "url.h"
+#include "player_common.h"
+#include "avformat/avformat.h"
+#include "lisa_auth.h"
+
+#define TAG "lisa-player"
+
+// 其它地方使用内存池地方
+#ifndef LISA_PLAYER_MEMPOOL_OTHER
+#define LISA_PLAYER_MEMPOOL_OTHER (60 * 1024)
+#endif
+// 内存池大小
+#define LISA_PLAYER_MEMORYPOOL_SIZE \
+	(DEMUX_DATA_QUE_SIZE + DECODE_DATA_QUE_SIZE + LISA_PLAYER_MEMPOOL_OTHER)
+// 默认音量最大
+#define LISA_PLAYER_DEFAULT_VOLUME (100)
+// 最大音量
+#define LISA_PLAYER_MAX_VOLUME (100)
+// 最小音量
+#define LISA_PLAYER_MIN_VOLUME (0)
+
+// Lisa Player Version
+static const char __lisa_player_ver__[] =
+				PLY2STR(LISA_PLAYER_VER_MAJOR)"."
+				PLY2STR(LISA_PLAYER_VER_MINOR)"."
+				PLY2STR(LISA_PLAYER_VER_RESVE)"."
+				PLY2STR(LISA_PLAYER_VER_BUILD)"_"
+				PLY2STR(LISA_PLAYER_GIT_REVISION);
+
+// 主消息处理函数
+void _player_td_func(void *arg);
+// 播放器Reset
+PlayerErr _player_reset(PLAYER_HANDLE h, player_reset_type by);
+// 播放器错误处理
+void _player_error(lisa_player_t *handle, int err_code);
+// 播放器Reset
+PlayerErr _player_prepare(PLAYER_HANDLE h);
+// 播放器play
+PlayerErr _player_play(PLAYER_HANDLE h);
+// 播放器seek
+PlayerErr _player_seek(PLAYER_HANDLE h, int seek_ms);
+
+void lisa_player_set_loglev(int level)
+{
+	lisa_player_log_set_level(level);
+}
+
+const char * lisa_player_get_version()
+{
+#ifdef LISA_PLAYER_VERSION
+	static char *player_version = LISA_PLAYER_VERSION;
+	return player_version;
+#else
+	return __lisa_player_ver__;
+#endif
+}
+
+PLAYER_HANDLE lisa_player_create_by_card(const char *name, int id, const char *const card_name)
+{
+	LISA_PLY_LOGI(TAG, "lisa player create [in]");
+#ifdef LISA_PLAYER_VERSION
+	LISA_PLY_LOGI(TAG, "lisa player version %s", LISA_PLAYER_VERSION);
+#else
+	LISA_PLY_LOGI(TAG, "lisa player version %s", __lisa_player_ver__);
+#endif
+
+	LISA_PLY_LOGD(TAG, "mempool size: %d, stack size: %d",
+						LISA_PLAYER_MEMPOOL_OTHER, LISA_PLAYER_TD_STACK_SIZE);
+
+	lisa_player_t *handle = (lisa_player_t *)lisa_mem_calloc(1, sizeof(lisa_player_t));
+	if (!handle) {
+		LISA_PLY_LOGE(TAG, "malloc player fail");
+		return NULL;
+	}
+
+	if (mempool_init(LISA_PLAYER_MEMORYPOOL_SIZE) < 0) {
+		LISA_PLY_LOGE(TAG, "init memory pool fail");
+		goto PLAYER_ERR_MEMPOOL_INIT;
+	}
+
+#ifdef PLAYER_PLATFORM_FREERTOS
+	handle->m_demux_task_mem = lisa_mem_alloc(DEMUX_DATA_TD_STACK_SIZE);
+	if (!handle->m_demux_task_mem) {
+		LISA_PLY_LOGE(TAG, "malloc demux task memory %d fail", DEMUX_DATA_TD_STACK_SIZE);
+		goto PLAYER_ERR_DEMUX_TASK_INIT;
+	}
+
+	#ifdef VENUSA_PLATFORM
+		// if (id == 1) {
+			handle->m_decode_task_mem = lisa_mem_sram_alloc_plus(DECODE_DATA_TD_STACK_SIZE);
+		// } else {
+			// handle->m_decode_task_mem = lisa_mem_alloc(DECODE_DATA_TD_STACK_SIZE);
+		// }
+	#else
+		handle->m_decode_task_mem = lisa_mem_alloc(DECODE_DATA_TD_STACK_SIZE);
+	#endif
+	if (!handle->m_decode_task_mem) {
+		LISA_PLY_LOGE(TAG, "malloc decode task memory %d fail", DECODE_DATA_TD_STACK_SIZE);
+		goto PLAYER_ERR_DECODE_TASK_INIT;
+	}
+	handle->m_play_task_mem = lisa_mem_alloc(PLAY_DATA_TD_STACK_SIZE);
+	if (!handle->m_play_task_mem) {
+		LISA_PLY_LOGE(TAG, "malloc play task memory %d fail", PLAY_DATA_TD_STACK_SIZE);
+		goto PLAYER_ERR_PLAY_TASK_INIT;
+	}
+#else
+	handle->m_demux_task_mem = NULL;
+	handle->m_decode_task_mem = NULL;
+	handle->m_play_task_mem = NULL;
+#endif
+
+#if defined(VENUSA_PLATFORM)
+	handle->m_demux_quebuf_mem = lisa_mem_sram_alloc(DEMUX_DATA_QUE_SIZE);
+#else
+	handle->m_demux_quebuf_mem = mempool_malloc(DEMUX_DATA_QUE_SIZE);
+#endif
+	if (!(handle->m_demux_quebuf_mem)) {
+		LISA_PLY_LOGE(TAG, "malloc demux quebuf %d from mempool fail", DEMUX_DATA_QUE_SIZE);
+		goto LISA_DEMUX_ERR_DEMUX_QUEBUF;
+	}
+
+#if defined(VENUSA_PLATFORM)
+	handle->m_decode_quebuf_mem = lisa_mem_sram_alloc(DECODE_DATA_QUE_SIZE);
+#else
+	handle->m_decode_quebuf_mem = mempool_malloc(DECODE_DATA_QUE_SIZE);
+#endif
+	if (!(handle->m_decode_quebuf_mem)) {
+		LISA_PLY_LOGE(TAG, "malloc decode quebuf %d from mempool fail", DECODE_DATA_QUE_SIZE);
+		goto LISA_DECODE_ERR_DECODE_QUEBUF;
+	}
+
+	handle->m_decode_buf_get_param.user_buf_size = 4096;
+	handle->m_decode_buf_get_param.user_buf = NULL;
+#if defined(VENUSA_PLATFORM)
+	handle->m_decode_buf_get_param.user_buf = lisa_mem_sram_alloc(handle->m_decode_buf_get_param.user_buf_size);
+	handle->m_decode_buf_get_param.user_realloc = lisa_mem_sram_realloc;
+#else
+	handle->m_decode_buf_get_param.user_buf = lisa_mem_alloc(handle->m_decode_buf_get_param.user_buf_size);
+	handle->m_decode_buf_get_param.user_realloc = lisa_mem_realloc;
+#endif
+	if (!(handle->m_decode_buf_get_param.user_buf)) {
+		LISA_PLY_LOGE(TAG, "malloc get param buf %d fail", handle->m_decode_buf_get_param.user_buf_size);
+		goto LISA_DECODE_ERR_PREPARE;
+	}
+
+	handle->m_track = lisa_track_create(card_name);
+	if (handle->m_track == NULL) {
+		LISA_PLY_LOGE(TAG, "create track fail");
+		goto PLAYER_ERR_TRACK_INIT;
+	}
+
+	lisa_player_auth_init();
+
+	handle->m_init = false;
+	handle->m_throw_time = 0;
+	handle->m_prob_fmt = -1;
+	handle->m_cb = NULL;
+	handle->m_url_ctx = NULL;
+	const int name_len = strlen(name);
+	handle->m_name = lisa_mem_alloc(name_len + 1);
+	memcpy(handle->m_name, name, name_len + 1);
+
+	handle->m_que = (struct lisa_queue_t *)lisa_queue_create(
+			LISA_PLAYER_MSG_QUE_COUNT, (uint8_t *)(LISA_PLAYER_MSG_QUE_NAME), sizeof(player_msg_t));
+	if (!handle->m_que) {
+		LISA_PLY_LOGE(TAG, "create player queue fail");
+		goto PLAYER_ERR_QUE_CREATE;
+	}
+
+	handle->m_sem = (struct lisa_semaphore_t *)lisa_semaphore_create(2);
+	if (!handle->m_sem) {
+		LISA_PLY_LOGE(TAG, "create player semaphore fail");
+		goto PLAYER_ERR_SEM_CREATE;
+	}
+
+	handle->m_reset_sem = (struct lisa_semaphore_t *)lisa_semaphore_create(2);
+	if (!handle->m_reset_sem) {
+		LISA_PLY_LOGE(TAG, "create player reset semaphore fail");
+		goto PLAYER_ERR_RESET_SEM_CREATE;
+	}
+
+	handle->m_stop_sem = (struct lisa_semaphore_t *)lisa_semaphore_create(2);
+	if (!handle->m_stop_sem) {
+		LISA_PLY_LOGE(TAG, "create player stop semaphore fail");
+		goto PLAYER_ERR_RESET_STOP_SEM_CREATE;
+	}
+
+	handle->m_resume_sem = (struct lisa_semaphore_t *)lisa_semaphore_create(2);
+	if (!handle->m_resume_sem) {
+		LISA_PLY_LOGE(TAG, "create player resume semaphore fail");
+		goto PLAYER_ERR_RESET_RESUME_SEM_CREATE;
+	}
+
+	handle->m_stream_opened = false;
+	handle->m_stream_prot_created = false;
+	handle->m_stream_prot_sem = (struct lisa_semaphore_t *)lisa_semaphore_create(1);
+	if (!handle->m_stream_prot_sem) {
+		LISA_PLY_LOGE(TAG, "create stream protocol semaphore fail");
+		goto PLAYER_ERR_STREAM_PROT_SEM_CREATE;
+	}
+
+	handle->m_lock = (struct lisa_mutex_t *)lisa_mutex_create();
+	if (!(handle->m_lock)) {
+		LISA_PLY_LOGE(TAG, "create player lock fail");
+		goto PLAYER_ERR_LOCK_CREATE;
+	}
+
+	handle->m_run = true;
+	lisa_thread_attr_t attr;
+	char main_thread_name[32] = {0};
+	snprintf(main_thread_name, sizeof(main_thread_name), "%s_%d_td", LISA_PLAYER_TD_NAME, id);
+
+	attr.name = (uint8_t *)main_thread_name;
+	attr.priority = LISA_PLAYER_TD_PRIORITY;
+	attr.stack_size = LISA_PLAYER_TD_STACK_SIZE;
+	handle->m_td = (struct lisa_thread_t *)lisa_thread_create(&attr, _player_td_func, handle);
+	if (!handle->m_td) {
+		LISA_PLY_LOGE(TAG, "create player thread fail");
+		goto PLAYER_ERR_TD_CREATE;
+	}
+
+	handle->m_init = true;
+	handle->m_player_state = PLAYER_ST_NONE;
+	handle->m_seeking = false;
+	handle->m_id = id;
+	handle->m_app_data_hook = NULL;
+	handle->m_app_hook_type = PLAYER_HOOK_NONE;
+
+	LISA_PLY_LOGI(TAG, "lisa player create [out]");
+	return handle;
+
+PLAYER_ERR_TD_CREATE:
+	if (handle->m_lock) lisa_mutex_delete((lisa_mutex_t *)(handle->m_lock));
+PLAYER_ERR_LOCK_CREATE:
+	if (handle->m_stream_prot_sem) lisa_semaphore_delete((lisa_semaphore_t *)handle->m_stream_prot_sem);
+PLAYER_ERR_STREAM_PROT_SEM_CREATE:
+	if (handle->m_resume_sem) lisa_semaphore_delete((lisa_semaphore_t *)handle->m_resume_sem);
+PLAYER_ERR_RESET_RESUME_SEM_CREATE:
+	if (handle->m_stop_sem) lisa_semaphore_delete((lisa_semaphore_t *)handle->m_stop_sem);
+PLAYER_ERR_RESET_STOP_SEM_CREATE:
+	if (handle->m_reset_sem) lisa_semaphore_delete((lisa_semaphore_t *)handle->m_reset_sem);
+PLAYER_ERR_RESET_SEM_CREATE:
+	if (handle->m_sem) lisa_semaphore_delete((lisa_semaphore_t *)handle->m_sem);
+PLAYER_ERR_SEM_CREATE:
+	if (handle->m_que) lisa_queue_delete((lisa_queue_t *)handle->m_que);
+PLAYER_ERR_QUE_CREATE:
+	if (handle->m_name) lisa_mem_free(handle->m_name);
+	lisa_track_destory(handle->m_track);
+	lisa_player_auth_uninit();
+PLAYER_ERR_TRACK_INIT:
+	if (handle->m_decode_buf_get_param.user_buf) {
+#if defined(VENUSA_PLATFORM)
+		lisa_mem_sram_free(handle->m_decode_buf_get_param.user_buf);
+#else
+		lisa_mem_free(handle->m_decode_buf_get_param.user_buf);
+#endif
+	}
+LISA_DECODE_ERR_PREPARE:
+	if (handle->m_decode_quebuf_mem) {
+#if defined(VENUSA_PLATFORM)
+		lisa_mem_sram_free(handle->m_decode_quebuf_mem);
+#else
+		mempool_free(handle->m_decode_quebuf_mem);
+#endif
+	}
+LISA_DECODE_ERR_DECODE_QUEBUF:
+	if (handle->m_demux_quebuf_mem) {
+#if defined(VENUSA_PLATFORM)
+		lisa_mem_sram_free(handle->m_demux_quebuf_mem);
+#else
+		mempool_free(handle->m_demux_quebuf_mem);
+#endif
+	}
+LISA_DEMUX_ERR_DEMUX_QUEBUF:
+	if (handle->m_play_task_mem) lisa_mem_free(handle->m_play_task_mem);
+PLAYER_ERR_PLAY_TASK_INIT:
+	if (handle->m_decode_task_mem) lisa_mem_free(handle->m_decode_task_mem);
+PLAYER_ERR_DECODE_TASK_INIT:
+	if (handle->m_demux_task_mem) lisa_mem_free(handle->m_demux_task_mem);
+PLAYER_ERR_DEMUX_TASK_INIT:
+	mempool_uninit();
+PLAYER_ERR_MEMPOOL_INIT:
+	if (handle) lisa_mem_free(handle);
+	LISA_PLY_LOGE(TAG, "lisa player create [err]");
+	return NULL;
+}
+
+PLAYER_HANDLE lisa_player_create(const char *name, int id)
+{
+	return lisa_player_create_by_card(name, id, "");
+}
+
+void lisa_player_destory(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "player destory [in]");
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	if (!handle) return;
+
+	int ret = PLAYER_PUSH_MSG_WITH_T_A2(
+			handle, PLAYER_MSG_RESET, PLAYER_RESET_BY_DESTORY, ((void *)handle));
+	if (ret != LISA_OK) {
+		LISA_PLY_LOGE(TAG, "push reset msg to queue fail");
+	} else {
+		LISA_PLY_LOGD(TAG, "wait reset ...");
+		lisa_semaphore_take((lisa_semaphore_t *)(handle->m_reset_sem), LISA_OS_WAIT_FOREVER);
+		LISA_PLY_LOGD(TAG, "reset complete ...");
+	}
+
+	handle->m_run = false;
+	ret = PLAYER_PUSH_MSG_WITH_T(handle, PLAYER_MSG_EXIT);
+	if (ret != LISA_OK) {
+		LISA_PLY_LOGW(TAG, "push exit msg to queue fail");
+	} else {
+		ret = lisa_semaphore_take((lisa_semaphore_t *)handle->m_sem, LISA_OS_WAIT_FOREVER);
+		if (ret != LISA_OK) LISA_PLY_LOGW(TAG, "take exit msg sem fail");
+	}
+	if (handle->m_lock) lisa_mutex_delete((lisa_mutex_t *)handle->m_lock);
+#if !defined(CSK6_PLATFORM) && !defined(ARCS_PLATFORM) && !defined(VENUSA_PLATFORM)
+	if (handle->m_td) lisa_thread_delete((lisa_thread_t *)handle->m_td);
+#endif
+	if (handle->m_reset_sem) lisa_semaphore_delete((lisa_semaphore_t *)(handle->m_reset_sem));
+	if (handle->m_stop_sem) lisa_semaphore_delete((lisa_semaphore_t *)(handle->m_stop_sem));
+	if (handle->m_resume_sem) lisa_semaphore_delete((lisa_semaphore_t *)(handle->m_resume_sem));
+	if (handle->m_stream_prot_sem) lisa_semaphore_delete((lisa_semaphore_t *)(handle->m_stream_prot_sem));
+	if (handle->m_sem) lisa_semaphore_delete((lisa_semaphore_t *)handle->m_sem);
+	if (handle->m_que) lisa_queue_delete((lisa_queue_t *)handle->m_que);
+	if (handle->m_name) lisa_mem_free(handle->m_name);
+	// track释放
+	if (handle->m_track) lisa_track_destory(handle->m_track);
+	if (handle->m_play_task_mem) lisa_mem_free(handle->m_play_task_mem);
+#ifdef VENUSA_PLATFORM
+	if (handle->m_decode_task_mem) {
+		if (handle->m_id == 1) {
+			lisa_mem_sram_free_plus(handle->m_decode_task_mem);
+		} else {
+			lisa_mem_free(handle->m_decode_task_mem);
+		}
+	}
+#else
+	if (handle->m_decode_task_mem) lisa_mem_free(handle->m_decode_task_mem);
+#endif
+	if (handle->m_demux_task_mem) lisa_mem_free(handle->m_demux_task_mem);
+	if (handle->m_demux_quebuf_mem) mempool_free(handle->m_demux_quebuf_mem);
+	if (handle->m_decode_quebuf_mem) mempool_free(handle->m_decode_quebuf_mem);
+	if (handle->m_decode_buf_get_param.user_buf) {
+#ifdef VENUSA_PLATFORM
+		lisa_mem_sram_free(handle->m_decode_buf_get_param.user_buf);
+#else
+		lisa_mem_free(handle->m_decode_buf_get_param.user_buf);
+#endif
+	}
+	if (handle) lisa_mem_free(handle);
+
+	// 内存池释放
+	mempool_uninit();
+	lisa_player_auth_uninit();
+
+	LISA_PLY_LOGI(TAG, "player destory [out]");
+}
+
+PlayerErr lisa_player_set_callback(PLAYER_HANDLE h, player_callback cb)
+{
+	PLAYER_CODE_HANDLE_CHECK(h, "set player callback");
+	((lisa_player_t *)h)->m_cb = cb;
+
+	return PLAYER_OK;
+}
+
+PlayerErr lisa_player_set_decode_prepared_count(PLAYER_HANDLE h, uint32_t count)
+{
+	PLAYER_CODE_HANDLE_CHECK(h, "set decode prepared count");
+	if (count == 0) {
+		return PLAYER_INVALID_PARAM;
+	}
+
+	LISA_PLY_LOGW(TAG, "decode prepared count is fixed by DECODE_PREPARED_COUNT in this source baseline");
+	return PLAYER_OK;
+}
+
+PlayerErr lisa_player_set_readstream_buf_size(PLAYER_HANDLE h, uint32_t size)
+{
+	PLAYER_CODE_HANDLE_CHECK(h, "set readstream buf size");
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	if (handle->m_url_ctx != NULL || handle->m_player_state != PLAYER_ST_NONE) {
+		LISA_PLY_LOGW(TAG, "current state is %d, can't set readstream buf size",
+				handle->m_player_state);
+		return PLAYER_INVALID_STATE;
+	}
+
+	if (size != 0) {
+		LISA_PLY_LOGW(TAG, "readstream cache size is not dynamically configurable in this source baseline");
+	}
+	return PLAYER_OK;
+}
+
+PlayerErr lisa_player_seturl(PLAYER_HANDLE h, const char *url)
+{
+	LISA_PLY_LOGI(TAG, "lisa player seturl [in]");
+
+	PLAYER_CODE_HANDLE_CHECK(h, "set url");
+	PLAYER_CODE_ARG_CHECK(url, "url", PLAYER_INVALID_PARAM);
+
+	if (!lisa_player_auth_can_play()) {
+		LISA_PLY_LOG(TAG, "!!!!!! LISA PLAYER AUTH CHECK FAIL !!!!!!");
+		return PLAYER_AUTH_FAIL;
+	}
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+
+	if (handle->m_player_state == PLAYER_ST_STOPED) {
+		LISA_PLY_LOGI(TAG, "player stoped, now reset before seturl");
+		int ret = PLAYER_PUSH_MSG_WITH_T_A2(
+				handle, PLAYER_MSG_RESET, PLAYER_RESET_BY_REPLAY, ((void *)handle));
+		if (ret != LISA_OK) {
+			LISA_PLY_LOGE(TAG, "push reset msg to queue fail");
+			return PLAYER_ERR;
+		}
+
+		LISA_PLY_LOGD(TAG, "wait reset ...");
+		lisa_semaphore_take((lisa_semaphore_t *)(handle->m_reset_sem), LISA_OS_WAIT_FOREVER);
+		LISA_PLY_LOGD(TAG, "reset complete ...");
+	}
+
+	if (handle->m_player_state != PLAYER_ST_NONE) {
+		LISA_PLY_LOGW(TAG, "current state is %d, can't set url", handle->m_player_state);
+		return PLAYER_INVALID_STATE;
+	}
+
+	if (handle->m_url_ctx != NULL ||
+		handle->m_demux != NULL ||
+		handle->m_decode != NULL ||
+		handle->m_play != NULL) {
+		LISA_PLY_LOGW(TAG, "maybe has memory leak");
+	}
+
+	// 构建Context
+	URLContext *ctx = buildURLContext(url, NULL, 0);
+	if (!ctx) {
+		LISA_PLY_LOGE(TAG, "build url context fail");
+		return PLAYER_INVALID_CTX;
+	}
+	handle->m_url_ctx = ctx;
+
+	// 标记流数据未打开
+	handle->m_stream_opened = false;
+
+	// Ready Prepare
+	int ret = PLAYER_PUSH_MSG_WITH_T(handle, PLAYER_MSG_PREPARE);
+	if (ret != LISA_OK) {
+		LISA_PLY_LOGE(TAG, "push prepare msg to queue fail");
+		destoryURLContext(ctx);
+		return PLAYER_ERR;
+	}
+
+	LISA_PLY_LOGI(TAG, "lisa player seturl [out]");
+	return PLAYER_OK;
+}
+
+int lisa_player_get_format(PLAYER_HANDLE h)
+{
+	PLAYER_CODE_HANDLE_CHECK(h, "get format");
+	lisa_player_t *handle = (lisa_player_t *)h;
+
+	return handle->m_prob_fmt;
+}
+
+PlayerErr lisa_player_seturl_with_header(PLAYER_HANDLE h, const char *url, const char *headers, int header_len)
+{
+	LISA_PLY_LOGI(TAG, "lisa player seturl [in]");
+
+	PLAYER_CODE_HANDLE_CHECK(h, "set url");
+	PLAYER_CODE_ARG_CHECK(url, "url", PLAYER_INVALID_PARAM);
+
+	if (!lisa_player_auth_can_play()) {
+		LISA_PLY_LOG(TAG, "!!!!!! LISA PLAYER AUTH CHECK FAIL !!!!!!");
+		return PLAYER_AUTH_FAIL;
+	}
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+
+	if (handle->m_player_state == PLAYER_ST_STOPED) {
+		LISA_PLY_LOGI(TAG, "player stoped, now reset before seturl");
+		int ret = PLAYER_PUSH_MSG_WITH_T_A2(
+				handle, PLAYER_MSG_RESET, PLAYER_RESET_BY_REPLAY, ((void *)handle));
+		if (ret != LISA_OK) {
+			LISA_PLY_LOGE(TAG, "push reset msg to queue fail");
+			return PLAYER_ERR;
+		}
+
+		LISA_PLY_LOGD(TAG, "wait reset ...");
+		lisa_semaphore_take((lisa_semaphore_t *)(handle->m_reset_sem), LISA_OS_WAIT_FOREVER);
+		LISA_PLY_LOGD(TAG, "reset complete ...");
+	}
+
+	if (handle->m_player_state != PLAYER_ST_NONE) {
+		LISA_PLY_LOGW(TAG, "current state is %d, can't set url", handle->m_player_state);
+		return PLAYER_INVALID_STATE;
+	}
+
+	if (handle->m_url_ctx != NULL ||
+		handle->m_demux != NULL ||
+		handle->m_decode != NULL ||
+		handle->m_play != NULL) {
+		LISA_PLY_LOGW(TAG, "maybe has memory leak");
+	}
+
+	// 构建Context
+	URLContext *ctx = buildURLContext(url, headers, header_len);
+	if (!ctx) {
+		LISA_PLY_LOGE(TAG, "build url context fail");
+		return PLAYER_INVALID_CTX;
+	}
+	handle->m_url_ctx = ctx;
+
+	// Ready Prepare
+	int ret = PLAYER_PUSH_MSG_WITH_T(handle, PLAYER_MSG_PREPARE);
+	if (ret != LISA_OK) {
+		LISA_PLY_LOGE(TAG, "push prepare msg to queue fail");
+		destoryURLContext(ctx);
+		return PLAYER_ERR;
+	}
+
+	LISA_PLY_LOGI(TAG, "lisa player seturl [out]");
+	return PLAYER_OK;
+}
+
+int lisa_player_put_stream_data(PLAYER_HANDLE h, uint8_t *data, uint32_t size, uint32_t wait_ms)
+{
+	lisa_player_t *handle = (lisa_player_t *)h;
+	PLAYER_CODE_HANDLE_CHECK(handle, "put_stream_data");
+
+	lisa_mutex_lock((lisa_mutex_t *)(handle->m_lock), LISA_OS_WAIT_FOREVER);
+
+	URLContext *ctx = handle->m_url_ctx;
+	PLAYER_CODE_ARG_CHECK_UNLOCK(ctx, "put_stream_data ctx", PLAYER_INVALID_PARAM, handle->m_lock);
+
+	if (!handle->m_stream_opened) {
+		LISA_PLY_LOGI(TAG, "wait stream open...");
+		handle->m_stream_prot_created = true;
+		lisa_mutex_unlock((lisa_mutex_t *)(handle->m_lock));
+		lisa_semaphore_take((lisa_semaphore_t *)(handle->m_stream_prot_sem), LISA_OS_WAIT_FOREVER);
+		// 重新获得锁
+		lisa_mutex_lock((lisa_mutex_t *)(handle->m_lock), LISA_OS_WAIT_FOREVER);
+		handle->m_stream_prot_created = false;
+		LISA_PLY_LOGI(TAG, "stream has opened");
+	}
+
+	if (ctx->prot) {
+		if (ctx->prot->hook.put) {
+			int written = ctx->prot->hook.put(ctx, (char *)data, size, wait_ms);
+			lisa_mutex_unlock((lisa_mutex_t *)(handle->m_lock));
+			return written;
+		}
+	} else {
+		LISA_PLY_LOGE(TAG, "protocol is null for put stream data");
+	}
+
+	lisa_mutex_unlock((lisa_mutex_t *)(handle->m_lock));
+	return PLAYER_INVALID_HANDLE;
+}
+
+PlayerErr lisa_player_play(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "lisa player play [in]");
+
+	PLAYER_CODE_HANDLE_CHECK(h, "play");
+	lisa_player_t *handle = (lisa_player_t *)h;
+
+	if (handle->m_player_state == PLAYER_ST_PREPARED ||
+			handle->m_player_state == PLAYER_ST_STOPED) {
+		int err_code = _player_play(handle);
+		if (err_code == PLAYER_OK) {
+			handle->m_player_state = PLAYER_ST_PLAYING;
+			player_flow_msg_t *flow_msg = (player_flow_msg_t *)lisa_mem_alloc(sizeof(player_flow_msg_t));
+			flow_msg->type = FLOW_PLAY;
+			flow_msg->evt = FLOW_EVT_AUDIO_START;
+			flow_msg->arg1 = 0;
+			flow_msg->arg = handle;
+			int ret = PLAYER_PUSH_MSG_WITH_T_A2(handle, PLAYER_MSG_FLOW_EVT, 0, flow_msg);
+			if (ret != LISA_OK) {
+				LISA_PLY_LOGE(TAG, "push play event to queue fail");
+				lisa_mem_free(flow_msg);
+				return PLAYER_ERR;
+			}
+			// PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PLAYING, 0, 0);
+		} else {
+			handle->m_player_state = PLAYER_ST_ERROR;
+			// 内部reset
+			_player_reset(handle, PLAYER_RESET_BY_PLAY_ERROR);
+			player_flow_msg_t *flow_msg = (player_flow_msg_t *)lisa_mem_alloc(sizeof(player_flow_msg_t));
+			flow_msg->type = FLOW_PLAY;
+			flow_msg->evt = FLOW_EVT_PLAY_ERROR;
+			flow_msg->arg1 = err_code;
+			flow_msg->arg = handle;
+			int ret = PLAYER_PUSH_MSG_WITH_T_A2(handle, PLAYER_MSG_FLOW_EVT, 0, flow_msg);
+			if (ret != LISA_OK) {
+				LISA_PLY_LOGE(TAG, "push error event to queue fail");
+				lisa_mem_free(flow_msg);
+				return PLAYER_ERR;
+			} else {
+				// Play Operation Fail
+				return PLAYER_OP_FAIL;
+			}
+		}
+
+		LISA_PLY_LOGI(TAG, "lisa player play [out]");
+		return PLAYER_OK;
+	} else {
+		LISA_PLY_LOGW(TAG, "current state %d not support play", handle->m_player_state);
+		return PLAYER_INVALID_STATE;
+	}
+}
+
+PlayerErr lisa_player_pause(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "lisa player pause [in]");
+
+	PLAYER_CODE_HANDLE_CHECK(h, "pause");
+	lisa_player_t *handle = (lisa_player_t *)h;
+
+	if (handle->m_seeking) {
+		LISA_PLY_LOGW(TAG, "player seeking, can't pause");
+		return PLAYER_OP_FAIL;
+	}
+
+	if (handle->m_player_state == PLAYER_ST_PLAYING ||
+		handle->m_player_state == PLAYER_ST_PREPARED) {
+		// Ready Pause
+		int ret = PLAYER_PUSH_MSG_WITH_T(handle, PLAYER_MSG_PAUSE);
+		if (ret != LISA_OK) {
+			LISA_PLY_LOGE(TAG, "push pause msg to queue fail");
+			return PLAYER_ERR;
+		}
+		LISA_PLY_LOGI(TAG, "lisa player pause [out]");
+		return PLAYER_OK;
+	} else {
+		LISA_PLY_LOGW(TAG, "current state %d not support pause", handle->m_player_state);
+		return PLAYER_INVALID_STATE;
+	}
+}
+
+PlayerErr lisa_player_resume(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "lisa player resume [in]");
+
+	PLAYER_CODE_HANDLE_CHECK(h, "resume");
+	lisa_player_t *handle = (lisa_player_t *)h;
+
+	if (handle->m_player_state == PLAYER_ST_PAUSED) {
+		// Ready Resume
+		int ret = PLAYER_PUSH_MSG_WITH_T(handle, PLAYER_MSG_REUSME);
+		if (ret != LISA_OK) {
+			LISA_PLY_LOGE(TAG, "push resume msg to queue fail");
+			return PLAYER_ERR;
+		}
+		LISA_PLY_LOGI(TAG, "lisa player resume [out]");
+		return PLAYER_OK;
+	} else {
+		LISA_PLY_LOGW(TAG, "current state %d not support resume", handle->m_player_state);
+		return PLAYER_INVALID_STATE;
+	}
+}
+
+PlayerErr lisa_player_resume_sync(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "lisa player sync resume [in]");
+
+	PLAYER_CODE_HANDLE_CHECK(h, "sync_resume");
+	lisa_player_t *handle = (lisa_player_t *)h;
+
+	if (handle->m_player_state == PLAYER_ST_PAUSED) {
+		// Ready Resume
+		int ret = PLAYER_PUSH_MSG_WITH_T(handle, PLAYER_MSG_REUSME);
+		if (ret != LISA_OK) {
+			LISA_PLY_LOGE(TAG, "push resume msg to queue fail");
+			return PLAYER_ERR;
+		} else {
+			LISA_PLY_LOGD(TAG, "wait sync resume ...");
+			lisa_semaphore_take((lisa_semaphore_t *)(handle->m_resume_sem), LISA_OS_WAIT_FOREVER);
+			LISA_PLY_LOGD(TAG, "sync resume complete ...");
+		}
+
+		LISA_PLY_LOGI(TAG, "lisa player sync resume [out]");
+		return PLAYER_OK;
+	} else {
+		LISA_PLY_LOGW(TAG, "current state %d not support sync resume", handle->m_player_state);
+		return PLAYER_INVALID_STATE;
+	}
+}
+
+PlayerErr lisa_player_stop(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "lisa player stop [in]");
+
+	PLAYER_CODE_HANDLE_CHECK(h, "stop");
+	lisa_player_t *handle = (lisa_player_t *)h;
+	URLContext *ctx = handle->m_url_ctx;
+
+	if (handle->m_seeking) {
+		LISA_PLY_LOGW(TAG, "player seeking, can't stop");
+		return PLAYER_OP_FAIL;
+	}
+
+	if (handle->m_demux) {
+		lisa_demux_mark_stop(handle->m_demux, true);
+	}
+
+	if (ctx && ctx->prot && ctx->prot->url_pre_close) {
+		ctx->prot->url_pre_close(ctx);
+	}
+
+	if (handle->m_player_state == PLAYER_ST_PLAYING || handle->m_player_state == PLAYER_ST_PAUSED) {
+		// Ready Stop
+		int ret = PLAYER_PUSH_MSG_WITH_T(handle, PLAYER_MSG_STOP);
+		if (ret != LISA_OK) {
+			LISA_PLY_LOGE(TAG, "push stop msg to queue fail");
+			return PLAYER_ERR;
+		}
+		LISA_PLY_LOGI(TAG, "lisa player stop [out]");
+		return PLAYER_OK;
+	} else {
+		LISA_PLY_LOGW(TAG, "current state %d not support stop", handle->m_player_state);
+		return PLAYER_INVALID_STATE;
+	}
+}
+
+PlayerErr lisa_player_stop_sync(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "lisa player sync stop [in]");
+
+	PLAYER_CODE_HANDLE_CHECK(h, "sync_stop");
+	lisa_player_t *handle = (lisa_player_t *)h;
+	URLContext *ctx = handle->m_url_ctx;
+
+	if (handle->m_seeking) {
+		LISA_PLY_LOGW(TAG, "player seeking, can't sync stop");
+		return PLAYER_OP_FAIL;
+	}
+
+	if (handle->m_demux) {
+		lisa_demux_mark_stop(handle->m_demux, true);
+	}
+
+	if (ctx && ctx->prot && ctx->prot->url_pre_close) {
+		ctx->prot->url_pre_close(ctx);
+	}
+
+	if (handle->m_player_state == PLAYER_ST_PLAYING || handle->m_player_state == PLAYER_ST_PAUSED || handle->m_player_state == PLAYER_ST_READY_TO_PLAY) {
+		// Ready Stop
+		int ret = PLAYER_PUSH_MSG_WITH_T(handle, PLAYER_MSG_STOP);
+		if (ret != LISA_OK) {
+			LISA_PLY_LOGE(TAG, "push stop msg to queue fail");
+			return PLAYER_ERR;
+		} else {
+			LISA_PLY_LOGD(TAG, "wait sync stop ...");
+			lisa_semaphore_take((lisa_semaphore_t *)(handle->m_stop_sem), LISA_OS_WAIT_FOREVER);
+			LISA_PLY_LOGD(TAG, "sync stop complete ...");
+		}
+		LISA_PLY_LOGI(TAG, "lisa player sync stop [out]");
+		return PLAYER_OK;
+	} else {
+		LISA_PLY_LOGW(TAG, "current state %d not support sync stop", handle->m_player_state);
+		return PLAYER_INVALID_STATE;
+	}
+}
+
+PlayerErr lisa_player_reset(PLAYER_HANDLE h)
+{
+	PLAYER_CODE_HANDLE_CHECK(h, "reset");
+	lisa_player_t *handle = (lisa_player_t *)h;
+
+	lisa_mutex_lock((lisa_mutex_t *)(handle->m_lock), LISA_OS_WAIT_FOREVER);
+
+	URLContext *ctx = handle->m_url_ctx;
+
+	if (ctx && ctx->prot && ctx->prot->url_pre_close) {
+		ctx->prot->url_pre_close(ctx);
+	}
+
+	PlayerState state = handle->m_player_state;
+	lisa_mutex_unlock((lisa_mutex_t *)(handle->m_lock));
+
+	if (state == PLAYER_ST_NONE) {
+		LISA_PLY_LOGW(TAG, "player has reseted");
+		return PLAYER_OP_FAIL;
+	}
+	if (state == PLAYER_ST_READY_TO_PLAY) {
+		LISA_PLY_LOGW(TAG, "player ready to play, not reset");
+		return PLAYER_OP_FAIL;
+	}
+
+	int ret = PLAYER_PUSH_MSG_WITH_T_A2(
+			handle, PLAYER_MSG_RESET, PLAYER_RESET_BY_USR, ((void *)handle));
+	if (ret != LISA_OK) {
+		LISA_PLY_LOGE(TAG, "push reset msg to queue fail");
+		return PLAYER_ERR;
+	}
+
+	LISA_PLY_LOGI(TAG, "wait reset ...");
+	lisa_semaphore_take((lisa_semaphore_t *)(handle->m_reset_sem), LISA_OS_WAIT_FOREVER);
+	LISA_PLY_LOGI(TAG, "reset complete ...");
+	return PLAYER_OK;
+}
+
+PlayerErr lisa_player_seek(PLAYER_HANDLE h, int seek_ms)
+{
+	LISA_PLY_LOGI(TAG, "lisa player seek [in]");
+
+	PLAYER_CODE_HANDLE_CHECK(h, "seek");
+	lisa_player_t *handle = (lisa_player_t *)h;
+
+	if (handle->m_prob_fmt == AVCodec_PCM) {
+		LISA_PLY_LOGW(TAG, "pcm mode not support seek");
+		return PLAYER_DEMUX_SEEK_UNSUPPORT;
+	}
+
+	PLAYER_CODE_ARG_CHECK(handle->m_url_ctx, "url ctx", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_url_ctx->prot, "url prot", PLAYER_ERR);
+
+	if (!(handle->m_url_ctx->prot->url_seekable(handle->m_url_ctx))) {
+		LISA_PLY_LOGW(TAG, "player not support seek");
+		return PLAYER_DEMUX_SEEK_UNSUPPORT;
+	}
+
+	if (handle->m_seeking) {
+		LISA_PLY_LOGW(TAG, "player seeking, can't seek");
+		return PLAYER_OP_FAIL;
+	}
+
+	PLAYER_CODE_ARG_CHECK(handle->m_demux, "demux", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_decode, "decode", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_play, "play", PLAYER_ERR);
+
+	if (handle->m_player_state == PLAYER_ST_PLAYING ||
+		handle->m_player_state == PLAYER_ST_PAUSED ||
+		handle->m_player_state == PLAYER_ST_PREPARED) {
+		// Ready Seek
+		int ret = PLAYER_PUSH_MSG_WITH_T_A1(handle, PLAYER_MSG_SEEK, seek_ms);
+		if (ret != LISA_OK) {
+			LISA_PLY_LOGE(TAG, "push seek msg to queue fail");
+			return PLAYER_ERR;
+		}
+		handle->m_seeking = true;
+		LISA_PLY_LOGI(TAG, "lisa player seek [out]");
+		return PLAYER_OK;
+	} else {
+		LISA_PLY_LOGW(TAG, "current state %d not support seek", handle->m_player_state);
+		return PLAYER_INVALID_STATE;
+	}
+}
+
+PlayerErr lisa_player_seek_sync(PLAYER_HANDLE h, int seek_ms)
+{
+	LISA_PLY_LOGI(TAG, "lisa player seek sync [in]");
+
+	PLAYER_CODE_HANDLE_CHECK(h, "seek");
+	lisa_player_t *handle = (lisa_player_t *)h;
+
+	if (handle->m_prob_fmt == AVCodec_PCM) {
+		LISA_PLY_LOGW(TAG, "pcm mode not support seek");
+		return PLAYER_DEMUX_SEEK_UNSUPPORT;
+	}
+
+	PLAYER_CODE_ARG_CHECK(handle->m_url_ctx, "url ctx", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_url_ctx->prot, "url prot", PLAYER_ERR);
+
+	if (!(handle->m_url_ctx->prot->url_seekable(handle->m_url_ctx))) {
+		LISA_PLY_LOGW(TAG, "player not support seek");
+		return PLAYER_DEMUX_SEEK_UNSUPPORT;
+	}
+
+	if (handle->m_seeking) {
+		LISA_PLY_LOGW(TAG, "player seeking, can't seek");
+		return PLAYER_OP_FAIL;
+	}
+
+	PLAYER_CODE_ARG_CHECK(handle->m_demux, "demux", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_decode, "decode", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_play, "play", PLAYER_ERR);
+
+	if (handle->m_player_state == PLAYER_ST_PLAYING ||
+		handle->m_player_state == PLAYER_ST_PAUSED ||
+		handle->m_player_state == PLAYER_ST_PREPARED) {
+
+		// 开始Seek
+		PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_SEEKING, 0, 0);
+		// Seeking
+		int err_code = _player_seek(handle, seek_ms);
+		if (err_code != PLAYER_OK) {
+			_player_error(handle, err_code);
+		}
+		LISA_PLY_LOGI(TAG, "lisa player seek sync [out]");
+		return PLAYER_OK;
+	} else {
+		LISA_PLY_LOGW(TAG, "current state %d not support seek", handle->m_player_state);
+		return PLAYER_INVALID_STATE;
+	}
+}
+
+PlayerState lisa_player_get_state(PLAYER_HANDLE h)
+{
+	PLAYER_CODE_HANDLE_CHECK(h, "get_state");
+	return ((lisa_player_t *)h)->m_player_state;
+}
+
+int32_t lisa_player_get_duration(PLAYER_HANDLE h)
+{
+	PLAYER_CODE_HANDLE_CHECK(h, "duration");
+	lisa_player_t *handle = (lisa_player_t *)h;
+
+	lisa_mutex_lock((lisa_mutex_t *)(handle->m_lock), LISA_OS_WAIT_FOREVER);
+
+	PLAYER_CODE_ARG_CHECK_UNLOCK(handle->m_demux, "demux", PLAYER_ERR, handle->m_lock);
+	PLAYER_CODE_ARG_CHECK_UNLOCK(handle->m_url_ctx, "url_context", PLAYER_ERR, handle->m_lock);
+
+	uint32_t dur = lisa_demux_get_duration(handle->m_demux);
+
+	lisa_mutex_unlock((lisa_mutex_t *)(handle->m_lock));
+	return dur;
+}
+
+int32_t lisa_player_get_pos(PLAYER_HANDLE h)
+{
+	PLAYER_CODE_HANDLE_CHECK(h, "pos");
+	lisa_player_t *handle = (lisa_player_t *)h;
+
+	lisa_mutex_lock((lisa_mutex_t *)(handle->m_lock), LISA_OS_WAIT_FOREVER);
+
+	PLAYER_CODE_ARG_CHECK_UNLOCK(handle->m_demux, "demux", PLAYER_ERR, handle->m_lock);
+	PLAYER_CODE_ARG_CHECK_UNLOCK(handle->m_play, "play", PLAYER_ERR, handle->m_lock);
+
+	// Seek位置
+	uint32_t seek_pos = lisa_demux_get_seek(handle->m_demux);
+	// 已经播放时间
+	uint32_t play_ms = lisa_play_get_play_ms(handle->m_play);
+
+	lisa_mutex_unlock((lisa_mutex_t *)handle->m_lock);
+	return seek_pos + play_ms;
+}
+
+PlayerErr lisa_player_set_vol(PLAYER_HANDLE h, int vol)
+{
+	PLAYER_CODE_HANDLE_CHECK(h, "set_vol");
+
+	if (vol < LISA_PLAYER_MIN_VOLUME || vol > LISA_PLAYER_MAX_VOLUME) {
+		LISA_PLY_LOGE(TAG, "vol %d is invalid", vol);
+		return PLAYER_ERR;
+	}
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	return lisa_track_set_vol(handle->m_track, vol);
+}
+
+PlayerErr lisa_player_pre_close(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "player pre close ...");
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	PLAYER_CODE_HANDLE_CHECK(handle, "pre_close");
+
+	URLContext *ctx = handle->m_url_ctx;
+	PLAYER_CODE_ARG_CHECK(ctx, "url context", PLAYER_INVALID_CTX);
+
+	int ret = PLAYER_OK;
+	if (ctx->prot->url_pre_close) {
+		ret = ctx->prot->url_pre_close(ctx);
+	}
+	if (ret != PLAYER_OK) {
+		LISA_PLY_LOGW(TAG, "player pre close exception %d", ret);
+	}
+	return ret;
+}
+
+PlayerErr lisa_player_throw_begin_data(PLAYER_HANDLE h, int throw_time_ms)
+{
+	PLAYER_CODE_HANDLE_CHECK(h, "throw data");
+	lisa_player_t *handle = (lisa_player_t *)h;
+	handle->m_throw_time = throw_time_ms;
+	return PLAYER_OK;
+}
+
+PlayerErr lisa_player_throw_low_energy(PLAYER_HANDLE h, int max_ms)
+{
+	PLAYER_CODE_HANDLE_CHECK(h, "throw data");
+	lisa_player_t *handle = (lisa_player_t *)h;
+	lisa_track_set_max_throw_size(handle->m_track, max_ms);
+	return PLAYER_OK;
+}
+
+PlayerErr lisa_player_hook_data(PLAYER_HANDLE h, flow_data_hook hook, int type)
+{
+	if (type != PLAYER_HOOK_DEMUX && type != PLAYER_HOOK_DECODE) {
+		LISA_PLY_LOGW(TAG, "not support hook type %d", type);
+		return PLAYER_ERR;
+	}
+
+	PLAYER_CODE_HANDLE_CHECK(h, "set decode data hook");
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	handle->m_app_data_hook = hook;
+	handle->m_app_hook_type = type;
+	return PLAYER_OK;
+}
+
+int _flow_evt_cb(flow_type t, flow_evt evt, int arg1, void *arg)
+{
+	lisa_player_t *handle = (lisa_player_t *)arg;
+
+	player_flow_msg_t *flow_msg = (player_flow_msg_t *)lisa_mem_alloc(sizeof(player_flow_msg_t));
+	flow_msg->type = t;
+	flow_msg->evt = evt;
+	flow_msg->arg1 = arg1;
+	flow_msg->arg = arg;
+	int ret = PLAYER_PUSH_MSG_WITH_T_A2(handle, PLAYER_MSG_FLOW_EVT, 0, flow_msg);
+	if (ret != LISA_OK) {
+		LISA_PLY_LOGE(TAG, "push flow msg to queue fail");
+		lisa_mem_free(flow_msg);
+		return -1;
+	}
+	return 0;
+}
+
+/** 资源预加载 */
+PlayerErr _player_prepare(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "player prepare ...");
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	PLAYER_CODE_HANDLE_CHECK(handle, "prepare");
+
+	URLContext *ctx = handle->m_url_ctx;
+	PLAYER_CODE_ARG_CHECK(ctx, "url context", PLAYER_INVALID_CTX);
+
+	int ret = PLAYER_ERR;
+	unsigned char *buf = NULL;
+	int read_len = 0;
+	int probe_fmt = -1;
+	if (probe_pcm((const uint8_t *)ctx->filename, strlen(ctx->filename)) == 0) {
+		ret = ctx->prot->url_open(ctx, ctx->filename, O_RDONLY);
+
+		lisa_mutex_lock((lisa_mutex_t *)(handle->m_lock), LISA_OS_WAIT_FOREVER);
+		// 标记流数据已打开
+		handle->m_stream_opened = true;
+		if (handle->m_stream_prot_created) {
+			lisa_semaphore_give((lisa_semaphore_t *)(handle->m_stream_prot_sem));
+		}
+		lisa_mutex_unlock((lisa_mutex_t *)(handle->m_lock));
+		if (ret != 0) {
+			LISA_PLY_LOGE(TAG, "open pcm probe url fail %d", ret);
+			return PLAYER_ERR;
+		}
+
+		probe_fmt = AVCodec_PCM;
+	} else {
+		buf = lisa_mem_alloc(LISA_PLAYER_PROBE_BUF_SIZE);
+		if (!buf) {
+			LISA_PLY_LOGE(TAG, "malloc probe buf fail");
+			return PLAYER_NO_MEMORY;
+		}
+
+		ret = ctx->prot->url_open(ctx, ctx->filename, O_RDONLY);
+		if (ret != 0) {
+			LISA_PLY_LOGE(TAG, "open probe url fail %d", ret);
+			lisa_mem_free(buf);
+			return PLAYER_ERR;
+		}
+
+		read_len = ctx->prot->url_read(ctx, buf, LISA_PLAYER_PROBE_BUF_SIZE);
+		if (read_len > 0) {
+			if (probe_wav((const uint8_t *)buf, read_len) == 0) {
+				probe_fmt = AVCodec_WAV;
+	#ifdef _LISA_PLAYER_HLS_ENABLE_
+			} else if (probe_hls((const uint8_t *)buf, read_len) == 0) {
+				probe_fmt = AVCodec_HLS;
+	#endif
+			} else if (probe_mp3((const uint8_t *)buf, read_len) == 0) {
+				probe_fmt = AVCodec_MP3;
+		#ifdef _LISA_PLAYER_TS_ENABLE_
+			} else if (probe_ts((const uint8_t *)buf, read_len) == 0) {
+				probe_fmt = AVCodec_TS;
+		#endif
+		#ifdef _LISA_PLAYER_OGG_ENABLE_
+			} else if (probe_ogg((const uint8_t *)buf, read_len) == 0) {
+				probe_fmt = AVCodec_OGG;
+		#endif
+			}  else {  // 未侦测到格式
+				LISA_PLY_LOGE(TAG, "not find support format");
+				ctx->prot->url_close(ctx);
+				lisa_mem_free(buf);
+				return PLAYER_ERR;
+			}
+			// 释放Buffer
+			lisa_mem_free(buf);
+		} else {
+			// 侦测格式错误时关闭且退出
+			LISA_PLY_LOGE(TAG, "probe error, close url");
+			ctx->prot->url_close(ctx);
+			lisa_mem_free(buf);
+			return PLAYER_ERR;
+		}
+
+		// 关闭数据
+		LISA_PLY_LOGI(TAG, "probe end, reseek data");
+		ret = ctx->prot->url_seek(ctx, 0, SEEK_SET);
+		if (ret < 0) {
+			// Seek出错关闭且退出
+			LISA_PLY_LOGE(TAG, "probe reseek error, close url");
+			ctx->prot->url_close(ctx);
+
+			ret = ctx->prot->url_open(ctx, ctx->filename, O_RDONLY);
+			// lisa_mem_free(buf);
+			if (ret != 0) {
+				LISA_PLY_LOGE(TAG, "probe open again error");
+				return PLAYER_ERR;
+			}
+		}
+	}
+
+	handle->m_prob_fmt = probe_fmt;
+	LISA_PLY_LOGI(TAG, "probe format %d", handle->m_prob_fmt);
+
+	// 初始化Demux模块
+	if (handle->m_demux_task_mem) {
+		memset(handle->m_demux_task_mem, 0, DEMUX_DATA_TD_STACK_SIZE);
+	}
+	if (handle->m_demux_quebuf_mem) {
+		memset(handle->m_demux_quebuf_mem, 0, DEMUX_DATA_QUE_SIZE);
+	}
+	handle->m_demux = lisa_demux_create(handle->m_id,
+										ctx,
+										handle->m_prob_fmt,
+										_flow_evt_cb,
+										handle->m_demux_quebuf_mem,
+										handle->m_demux_task_mem,
+										h);
+	if (!handle->m_demux) {
+		LISA_PLY_LOGE(TAG, "create demux fail");
+		goto PLAYER_PREPARE_END;
+	}
+
+	// 初始化Decode模块
+	if (handle->m_decode_task_mem) {
+		memset(handle->m_decode_task_mem, 0, DECODE_DATA_TD_STACK_SIZE);
+	}
+	if (handle->m_decode_quebuf_mem) {
+		memset(handle->m_decode_quebuf_mem, 0, DECODE_DATA_QUE_SIZE);
+	}
+	handle->m_decode = lisa_decode_create(handle->m_id,
+											ctx,
+											handle->m_demux,
+											handle->m_prob_fmt,
+											handle->m_throw_time,
+											handle->m_track,
+											_flow_evt_cb,
+											handle->m_decode_quebuf_mem,
+											handle->m_decode_task_mem,
+											&handle->m_decode_buf_get_param,
+											h);
+	if (!handle->m_decode) {
+		LISA_PLY_LOGE(TAG, "create decode fail");
+		goto PLAYER_PREPARE_ERR_DECODE;
+	}
+	// 初始化Play模块
+	if (handle->m_play_task_mem) {
+		memset(handle->m_play_task_mem, 0, PLAY_DATA_TD_STACK_SIZE);
+	}
+	handle->m_play = lisa_play_create(handle->m_id,
+										handle->m_decode,
+										handle->m_prob_fmt,
+										handle->m_track,
+										_flow_evt_cb,
+										handle->m_play_task_mem,
+										h);
+	if (!handle->m_play) {
+		LISA_PLY_LOGE(TAG, "create play fail");
+		goto PLAYER_PREPARE_ERR_PLAY;
+	}
+
+	if (handle->m_app_data_hook != NULL) {
+		switch(handle->m_app_hook_type) {
+			case PLAYER_HOOK_DEMUX: {
+				flow_base_t demux_base = handle->m_demux->base;
+				demux_base.vt.data_func.set_app_data_hook(&demux_base, handle->m_app_data_hook);
+			} break;
+			case PLAYER_HOOK_DECODE: {
+				flow_base_t decode_base = handle->m_decode->base;
+				decode_base.vt.data_func.set_app_data_hook(&decode_base, handle->m_app_data_hook);
+			} break;
+			default: break;
+		}
+	}
+
+	ret = PLAYER_OK;
+	goto PLAYER_PREPARE_END;
+
+PLAYER_PREPARE_ERR_PLAY:
+	if (handle->m_decode) lisa_decode_destory(handle->m_decode);
+PLAYER_PREPARE_ERR_DECODE:
+	if (handle->m_demux) lisa_demux_destory(handle->m_demux);
+PLAYER_PREPARE_END:
+	return ret;
+}
+
+/** 资源播放 */
+PlayerErr _player_play(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "player play ...");
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	PLAYER_CODE_HANDLE_CHECK(handle, "play");
+
+	PLAYER_CODE_ARG_CHECK(handle->m_demux, "demux", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_decode, "decode", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_play, "play", PLAYER_ERR);
+
+	flow_base_t decode_base = handle->m_decode->base;
+	int ret = decode_base.vt.ctrl_func.start(&decode_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "start decode fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+
+	flow_base_t play_base = handle->m_play->base;
+	ret = play_base.vt.ctrl_func.start(&play_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "start play fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+	return PLAYER_OK;
+}
+
+/** 资源暂停 */
+PlayerErr _player_pause(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "player pause ...");
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	PLAYER_CODE_HANDLE_CHECK(handle, "pause");
+
+	PLAYER_CODE_ARG_CHECK(handle->m_demux, "demux", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_decode, "decode", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_play, "play", PLAYER_ERR);
+
+	int ret = -1;
+	flow_base_t demux_base = handle->m_demux->base;
+	flow_base_t decode_base = handle->m_decode->base;
+	flow_base_t play_base = handle->m_play->base;
+
+	ret = lisa_demux_data_interrupt(handle->m_demux, false);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "interrupt demux data fail");
+		return PLAYER_OP_FAIL;
+	}
+
+	if (demux_base.vt.data_func.data_full(&demux_base) == 0) {
+		ret = lisa_demux_continue(handle->m_demux);
+		if (ret != 0) {
+			LISA_PLY_LOGE(TAG, "continue demux fail");
+			return PLAYER_OP_FAIL;
+		}
+	}
+
+	ret = play_base.vt.ctrl_func.pause(&play_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "pause play fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+
+	ret = decode_base.vt.ctrl_func.pause(&decode_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "pause decode fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+
+	ret = demux_base.vt.ctrl_func.pause(&demux_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "pause demux fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+	return PLAYER_OK;
+}
+
+/** 资源恢复 */
+PlayerErr _player_resume(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "player resume ...");
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	PLAYER_CODE_HANDLE_CHECK(handle, "resume");
+
+	PLAYER_CODE_ARG_CHECK(handle->m_demux, "demux", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_decode, "decode", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_play, "play", PLAYER_ERR);
+
+	int ret = -1;
+	flow_base_t demux_base = handle->m_demux->base;
+	flow_base_t decode_base = handle->m_decode->base;
+	flow_base_t play_base = handle->m_play->base;
+
+	ret = demux_base.vt.ctrl_func.resume(&demux_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "resume demux fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+	ret = decode_base.vt.ctrl_func.resume(&decode_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "resume decode fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+	ret = play_base.vt.ctrl_func.resume(&play_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "resume play fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+	return PLAYER_OK;
+}
+
+/** 资源停止 */
+PlayerErr _player_stop(PLAYER_HANDLE h)
+{
+	LISA_PLY_LOGI(TAG, "player stop ...");
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	PLAYER_CODE_HANDLE_CHECK(handle, "stop");
+
+	PLAYER_CODE_ARG_CHECK(handle->m_demux, "demux", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_decode, "decode", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_play, "play", PLAYER_ERR);
+
+	int ret = -1;
+	flow_base_t demux_base = handle->m_demux->base;
+	flow_base_t decode_base = handle->m_decode->base;
+	flow_base_t play_base = handle->m_play->base;
+
+	URLContext *ctx = handle->m_url_ctx;
+
+	if (ctx && ctx->prot && ctx->prot->hook.stop) {
+		ctx->prot->hook.stop(handle->m_url_ctx);
+	}
+
+	ret = lisa_demux_data_interrupt(handle->m_demux, true);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "interrupt demux data fail");
+		return PLAYER_OP_FAIL;
+	}
+
+	ret = lisa_decode_stop_decode(handle->m_decode);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "stop decode data fail");
+		return PLAYER_OP_FAIL;
+	}
+
+	// 先清空队列
+	// 防止demux满, continue送不进去
+	demux_base.vt.data_func.clear_data(&demux_base);
+	// 送一个continue数据进入流程中
+	ret = lisa_demux_continue(handle->m_demux);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "continue demux fail");
+		return PLAYER_OP_FAIL;
+	}
+
+	ret = play_base.vt.ctrl_func.stop(&play_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "stop play fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+	ret = decode_base.vt.ctrl_func.stop(&decode_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "stop decode fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+	ret = demux_base.vt.ctrl_func.stop(&demux_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "stop demux fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+
+	LISA_PLY_LOGI(TAG, "player stop end");
+	return PLAYER_OK;
+}
+
+/** 播放器重置 */
+PlayerErr _player_reset(PLAYER_HANDLE h, player_reset_type by)
+{
+	LISA_PLY_LOGI(TAG, "player reset by \"%s\" start", PRINT_RESET_T(by));
+
+	PLAYER_CODE_HANDLE_CHECK(h, "reset");
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	URLContext *ctx = handle->m_url_ctx;
+
+	PLAYER_CODE_ARG_CHECK(ctx, "url context", PLAYER_INVALID_CTX);
+
+	lisa_mutex_lock((lisa_mutex_t *)(handle->m_lock), LISA_OS_WAIT_FOREVER);
+
+	LISA_PLY_LOGD(TAG, "player ready reset by \"%s\"", PRINT_RESET_T(by));
+
+	if (ctx && ctx->prot && ctx->prot->url_pre_close) {
+		ctx->prot->url_pre_close(ctx);
+	}
+
+	if (handle->m_demux) {
+		LISA_PLY_LOGD(TAG, "clear demux data");
+		flow_base_t demux_base = handle->m_demux->base;
+		// 清空 demux 队列
+		demux_base.vt.data_func.clear_data(&demux_base);
+		demux_base.vt.data_func.reset_flag(&demux_base);
+	}
+
+	if (handle->m_decode) {
+		LISA_PLY_LOGD(TAG, "clear decode data");
+		flow_base_t decode_base = handle->m_decode->base;
+		// 清空 decode 队列
+		decode_base.vt.data_func.clear_data(&decode_base);
+		decode_base.vt.data_func.reset_flag(&decode_base);
+	}
+
+	if (handle->m_play) {
+		LISA_PLY_LOGD(TAG, "clear play data");
+		flow_base_t play_base = handle->m_play->base;
+		// 清空 play 队列
+		play_base.vt.data_func.clear_data(&play_base);
+		play_base.vt.data_func.reset_flag(&play_base);
+	}
+
+	// 送 Exit 消息到队列中
+	if (handle->m_demux) {
+		// 清空 demux 队列
+		flow_base_t demux_base = handle->m_demux->base;
+		demux_base.vt.data_func.clear_data(&demux_base);
+		LISA_PLY_LOGD(TAG, "put exit data to demux buf");
+		lisa_demux_exit_data_link(handle->m_demux);
+	}
+
+	// Fix: 系统调用时序导致 Play 线程无法退出
+	// 		> Demux 模块获取数据出错
+	//			>> 送 Exit Msg 消息到 Demux 队列 (后续 Decode 线程会从 Demux 队列获取到该消息)
+	//			>> 退出 Demux 线程
+	//			exception:
+	// 				此处 Demux 线程先退出, 紧接着 Decode 线程也退出了
+	//		> Player 主消息线程收到错误回调
+	//			>> Reset 各模块
+	// 				>>> 清空 Demux/Decode/Play 队列
+	//					此时 Play 线程没调度到, Decode 队列存有的 Exit Msg 无法被 Play 线程拿到
+	//					此处又清空了各模块的队列
+	//				>>> 送一个 Exit Msg到 Demux 队列
+	//					此时 Demux/Decode 线程已经退出, 该消息无法流转下去了
+	//				>>> 逆初始化 Play 模块
+	//					此处需要退出 Play 线程
+	//			exception:
+	//				此时 Demux/Decode 线程已经退出了, Exit Msg 无法流转到 Play 线程, 因此 Play 线程无法退出
+	// Solve: 此处送一个退出消息到 Decode 队列, 则 Play 线程肯定能获取到退出消息来退出 Play 线程
+
+	if (handle->m_decode) {
+		// 送 Exit 消息到 Decode 队列中, 确保 Play 线程肯定能收到退出消息
+		LISA_PLY_LOGD(TAG, "put exit data to decode buf");
+		lisa_decode_exit_data_link(handle->m_decode);
+	}
+
+	if (handle->m_decode) {
+		LISA_PLY_LOGD(TAG, "continue decode thread");
+		flow_base_t decode_base = handle->m_decode->base;
+		decode_base.vt.ctrl_func.continuee(&decode_base);
+	}
+
+	LISA_PLY_LOGD(TAG, "ready destory all module");
+	//////// 恢复Play模块   ////////
+	if (handle->m_play) {
+		lisa_play_destory(handle->m_play);
+		handle->m_play = NULL;
+	}
+	//////// 恢复Decode模块 ////////
+	if (handle->m_decode) {
+		lisa_decode_destory(handle->m_decode);
+		handle->m_decode = NULL;
+	}
+	//////// 恢复Demux模块  ////////
+	if (handle->m_demux) {
+		lisa_demux_destory(handle->m_demux);
+		handle->m_demux = NULL;
+	}
+
+	//////// 恢复上下文 ////////
+	if (handle->m_url_ctx) {
+		// if (handle->m_prob_fmt != AVCodec_PCM) {
+			// Note: URL Close
+			int ret = handle->m_url_ctx->prot->url_close(handle->m_url_ctx);
+			if (ret != 0) {
+				LISA_PLY_LOGE(TAG, "url context close fail %d", ret);
+			}
+		// }
+		destoryURLContext(handle->m_url_ctx);
+		handle->m_url_ctx = NULL;
+	}
+	// 恢复探测格式
+	handle->m_prob_fmt = -1;
+	// 恢复播放器状态
+	handle->m_player_state = PLAYER_ST_NONE;
+	// 非Seek状态
+	handle->m_seeking = false;
+	// 恢复流打开状态
+	handle->m_stream_opened = false;
+
+	lisa_mutex_unlock((lisa_mutex_t *)handle->m_lock);
+	LISA_PLY_LOGI(TAG, "player reset by \"%s\" end", PRINT_RESET_T(by));
+	return PLAYER_OK;
+}
+
+/** 资源Seek */
+PlayerErr _player_seek(PLAYER_HANDLE h, int seek_ms)
+{
+	LISA_PLY_LOGI(TAG, "player seek start ...");
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	PLAYER_CODE_HANDLE_CHECK(handle, "stop");
+
+	PLAYER_CODE_ARG_CHECK(handle->m_demux, "demux", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_decode, "decode", PLAYER_ERR);
+	PLAYER_CODE_ARG_CHECK(handle->m_play, "play", PLAYER_ERR);
+
+	int ret = -1;
+	flow_base_t demux_base = handle->m_demux->base;
+	flow_base_t decode_base = handle->m_decode->base;
+	flow_base_t play_base = handle->m_play->base;
+
+	LISA_PLY_LOGI(TAG, "player seek player status : %d", handle->m_player_state);
+
+	// 清除Demux数据
+	LISA_PLY_LOGI(TAG, "player seek step: clear demux data");
+	ret = demux_base.vt.data_func.clear_data(&demux_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "demux flow: clear fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+
+	// 打断Demux数据解析
+	LISA_PLY_LOGI(TAG, "player seek step: interrupt demux data");
+	ret = lisa_demux_data_interrupt(handle->m_demux, false);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "interrupt demux data fail");
+		return PLAYER_OP_FAIL;
+	}
+
+	// if (handle->m_player_state != PLAYER_ST_PAUSED && handle->m_player_state != PLAYER_ST_PREPARED) {
+	// 	// 暂停Demux
+	// 	LISA_PLY_LOGI(TAG, "player seek step: pause demux");
+	// 	ret = demux_base.vt.ctrl_func.pause(&demux_base);
+	// 	if (ret != 0) {
+	// 		LISA_PLY_LOGE(TAG, "demux flow: pause fail");
+	// 		return PLAYER_OP_FAIL;
+	// 	}
+	// }
+
+	// 清除Decode数据
+	LISA_PLY_LOGI(TAG, "player seek step: clear decode data");
+	ret = decode_base.vt.data_func.clear_data(&decode_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "decode flow: clear fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+
+	// 清除Play数据
+	LISA_PLY_LOGI(TAG, "player seek step: clear play data");
+	ret = play_base.vt.data_func.clear_data(&play_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "play flow: clear fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+
+	// Seek Demux
+	LISA_PLY_LOGI(TAG, "player seek step: seek demux");
+	ret = demux_base.vt.ctrl_func.seek(&demux_base, seek_ms);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "demux flow: seek fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+	// if (handle->m_player_state == PLAYER_ST_PLAYING) {
+	// 	// Start Demux
+	// 	LISA_PLY_LOGI(TAG, "player seek step: start demux");
+	// 	ret = demux_base.vt.ctrl_func.start(&demux_base);
+	// 	if (ret != 0) {
+	// 		LISA_PLY_LOGE(TAG, "demux flow: start fail %d", ret);
+	// 		return PLAYER_OP_FAIL;
+	// 	}
+	// }
+	lisa_play_clear_data(handle->m_play);
+	LISA_PLY_LOGI(TAG, "player seek end");
+	return PLAYER_OK;
+}
+
+/** 播放器错误 */
+void _player_error(lisa_player_t *handle, int err_code)
+{
+	handle->m_player_state = PLAYER_ST_ERROR;
+	// 检查URL上下文是否有效
+	bool context_valid = (handle->m_url_ctx != NULL);
+	// 内部reset
+	_player_reset(handle, PLAYER_RESET_BY_PLAY_ERROR);
+	// 之前URL上下文有效, 则重置后上报错误事件
+	// 之前URL上下文无效, 则说明可能是已经调用了 _player_error, 此时不再上报错误事件, 避免外部收到重复的错误回调
+	if (context_valid) {
+		// 外部调用reset恢复
+		PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_ERROR, err_code, 0);
+	}
+}
+
+#define PRINT_MOD_STR(mod)                      \
+	(((mod) == FLOW_DEMUX)           ? "demux"  \
+			: ((mod) == FLOW_DECODE) ? "decode" \
+			: ((mod) == FLOW_PLAY)   ? "play"   \
+									 : "other")
+/** 处理模块消息 */
+int _handle_flow_evt(flow_type t, flow_evt evt, int arg1, void *arg)
+{
+	lisa_player_t *handle = (lisa_player_t *)arg;
+	LISA_PLY_LOGI(TAG, "handle %d flow evt %d, arg1 %d", t, evt, arg1);
+
+	if (evt == FLOW_EVT_AUDIO_ERR) {
+		LISA_PLY_LOGE(TAG, "%s module error %d", PRINT_MOD_STR(t), arg1);
+		// 错误统一处理
+		_player_error(handle, arg1);
+		return 0;
+	}
+
+	if (handle->m_player_state == PLAYER_ST_NONE) {
+		if (t != FLOW_DECODE && evt != FLOW_EVT_AUDIO_START) {
+			LISA_PLY_LOGW(TAG, "ignore %d flow evt %d, arg1 %d when state none", t, evt, arg1);
+			return 0;
+		}
+	}
+
+	switch (t) {
+		case FLOW_DEMUX: {
+			if (evt == FLOW_EVT_AUDIO_END) {
+				// 此处相当于Nearly Complete
+				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_NEARLY_COMPLETE, 0, 0);
+			} else if (evt == FLOW_EVT_AUDIO_SEEK_COMPLETE) {
+				// Seek Complete
+				handle->m_seeking = false;
+				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_SEEK_COMPLETE, 0, 0);
+			}
+		} break;
+		case FLOW_DECODE: {
+			if (evt == FLOW_EVT_AUDIO_START) {
+				lisa_play_wait_thread_start(handle->m_play);
+				// 此处相当于Prepared
+				handle->m_player_state = PLAYER_ST_PREPARED;
+				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PREPARED, 0, 0);
+			} else if (evt == FLOW_EVT_AUDIO_END) {
+				// nothing
+			}
+		} break;
+		case FLOW_PLAY: {
+			if (evt == FLOW_EVT_AUDIO_END) {  // 此处相当于Complete
+				// 恢复如初
+				_player_reset(handle, PLAYER_RESET_BY_PLAY_COMPLETE);
+				// 置状态为None
+				handle->m_player_state = PLAYER_ST_PLAYBACK_COMPLETE;
+				// 回调播放完成
+				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PLAYBACK_COMPLETE, 0, 0);
+				mempool_usage();
+			} else if (evt == FLOW_EVT_AUDIO_START) {
+				// 回调播放中
+				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PLAYING, 0, 0);
+			} else if (evt == FLOW_EVT_PLAY_ERROR) {
+				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_ERROR, arg1, 0);
+			}
+		} break;
+	}
+	return 0;
+}
+
+void _player_td_func(void *arg)
+{
+	LISA_PLY_LOGI(TAG, "player msg thread in");
+	lisa_player_t *handle = (lisa_player_t *)arg;
+
+	player_msg_t msg;
+	lisa_err_t ret = 0;
+	PlayerErr err_code = PLAYER_OK;
+
+	while (handle->m_run) {
+		ret = lisa_queue_pop(
+				(lisa_queue_t *)handle->m_que, &msg, sizeof(player_msg_t), LISA_OS_WAIT_FOREVER);
+		if (ret != LISA_OK) {
+			// LISA_PLY_LOGW(TAG, "pop player msg fail %d", ret);
+			continue;
+		}
+
+		if (msg.type == PLAYER_MSG_EXIT) {
+			LISA_PLY_LOGW(TAG, "exit player thread");
+			break;
+		}
+
+		LISA_PLY_LOGD(TAG, "handle %d msg start", msg.type);
+		switch (msg.type) {
+			case PLAYER_MSG_PREPARE: {
+				err_code = _player_prepare(handle);
+				if (err_code == PLAYER_OK) {  // 此处不作为Prepared标记
+				} else {
+					_player_error(handle, err_code);
+				}
+			} break;
+			case PLAYER_MSG_PLAY: {
+				err_code = _player_play(handle);
+				if (err_code == PLAYER_OK) {
+					handle->m_player_state = PLAYER_ST_PLAYING;
+					PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PLAYING, 0, 0);
+				} else {
+					_player_error(handle, err_code);
+				}
+			} break;
+			case PLAYER_MSG_PAUSE: {
+				err_code = _player_pause(handle);
+				if (err_code == PLAYER_OK) {
+					handle->m_player_state = PLAYER_ST_PAUSED;
+					PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PAUSED, 0, 0);
+				} else {
+					_player_error(handle, err_code);
+				}
+			} break;
+			case PLAYER_MSG_REUSME: {
+				err_code = _player_resume(handle);
+				if (err_code == PLAYER_OK) {
+					handle->m_player_state = PLAYER_ST_PLAYING;
+					PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PLAYING, 0, 0);
+				} else {
+					_player_error(handle, err_code);
+				}
+				lisa_semaphore_give((lisa_semaphore_t *)(handle->m_resume_sem));
+			} break;
+			case PLAYER_MSG_STOP: {
+				if (handle->m_player_state == PLAYER_ST_NONE) {
+					LISA_PLY_LOGW(TAG, "player already none");
+				} else if (handle->m_player_state == PLAYER_ST_PLAYBACK_COMPLETE) {
+					LISA_PLY_LOGW(TAG, "player has playback completed");
+				} else {
+					err_code = _player_stop(handle);
+					if (err_code == PLAYER_OK) {
+						handle->m_player_state = PLAYER_ST_STOPED;
+						PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_STOPED, 0, 0);
+					} else {
+						_player_error(handle, err_code);
+					}
+				}
+				lisa_semaphore_give((lisa_semaphore_t *)(handle->m_stop_sem));
+			} break;
+			case PLAYER_MSG_SEEK: {
+				// 开始Seek
+				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_SEEKING, 0, 0);
+				// Seeking
+				err_code = _player_seek(handle, msg.arg1);
+				if (err_code == PLAYER_OK) {
+					// 由Demux模块发送Seek Complete
+					// PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_SEEK_COMPLETE, 0, 0);
+				} else {
+					handle->m_seeking = false;
+					_player_error(handle, err_code);
+				}
+			} break;
+			case PLAYER_MSG_RESET: {
+				// Reset
+				lisa_player_t *handle = (lisa_player_t *)(msg.arg2);
+				_player_reset(handle, msg.arg1);
+				handle->m_player_state = PLAYER_ST_NONE;
+				lisa_semaphore_give((lisa_semaphore_t *)(handle->m_reset_sem));
+			} break;
+			case PLAYER_MSG_FLOW_EVT: {
+				// TODO 释放时间片, lisa_thread里无法释放时间片
+				// lisa_thread_yield();
+				lisa_thread_mdelay(10);
+				if (msg.arg2) {
+					player_flow_msg_t *flow_msg = (player_flow_msg_t *)msg.arg2;
+					_handle_flow_evt(flow_msg->type, flow_msg->evt, flow_msg->arg1, flow_msg->arg);
+
+					// 释放第二个参数内存
+					lisa_mem_free(msg.arg2);
+				}
+			} break;
+			default:
+				break;
+		}
+		LISA_PLY_LOGD(TAG, "handle %d msg end", msg.type);
+	}
+
+	// 清除队列消息
+	while (lisa_queue_pop((lisa_queue_t *)(handle->m_que), &msg, sizeof(player_msg_t), 0) ==
+			LISA_OK) {
+		// 如需释放资源, 在此处释放
+	}
+
+	// 通知外部可以销毁线程
+	if (handle->m_sem) lisa_semaphore_give((lisa_semaphore_t *)handle->m_sem);
+	LISA_PLY_LOGI(TAG, "player msg thread out");
+#if !defined(CSK6_PLATFORM) && !defined(ARCS_PLATFORM) && !defined(VENUSA_PLATFORM)
+	lisa_thread_delete(handle->m_td);
+#endif
+}

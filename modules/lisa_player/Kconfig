@@ -3,6 +3,12 @@ menu "lisa player"
 config SDK_MODULE_LISA_PLAYER
     bool "Enable lisa player"
     select LISA_NET
+    select LISA_HTTP
+    select MODULE_HTTPCLIENT
+    select MODULE_ZE_TLS
+    select SDK_MODULE_COREHTTP
+    select SDK_MODULE_SPEEXDSP
+    select SDK_MODULE_MEMPOOL
     default n
 
 config SDK_MODULE_LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
