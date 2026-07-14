@@ -11,6 +11,8 @@ pub const AdcReference = enum(u32) {
     vdd_io_auto = 2,
     vdd_io_auto_mul3 = 3,
     external = 4,
+    vdd_audio = 5,
+    vdd_audio_mul3 = 6,
 };
 
 pub const AdcResolution = enum(u32) {
@@ -25,12 +27,20 @@ pub const ChannelConfig = extern struct {
     resolution: AdcResolution = .resolution_10bit,
 };
 
+pub const Capabilities = extern struct {
+    channel_mask: u32,
+    reference_mask: u32,
+    resolution_mask: u32,
+    default_reference: AdcReference,
+};
+
 // ════════════════════════════════════════════════════════════════════
 // ADC API 虚表
 // ════════════════════════════════════════════════════════════════════
 pub const AdcApi = extern struct {
     read_val: ?*const fn (*device.Device, u32, *u16) callconv(.C) i32,
     channel_setup: ?*const fn (*device.Device, u32, *const ChannelConfig) callconv(.C) i32,
+    get_capabilities: ?*const fn (*device.Device, *Capabilities) callconv(.C) i32,
 };
 
 // ════════════════════════════════════════════════════════════════════
@@ -47,6 +57,12 @@ pub fn readValue(dev: *device.Device, channel: u32, value: *u16) i32 {
     const api = getApi(dev) orelse return -1;
     const func = api.read_val orelse return -6;
     return func(dev, channel, value);
+}
+
+pub fn getCapabilities(dev: *device.Device, capabilities: *Capabilities) i32 {
+    const api = getApi(dev) orelse return -1;
+    const func = api.get_capabilities orelse return -6;
+    return func(dev, capabilities);
 }
 
 /// 将 ADC 原始值转为毫伏 (参考 LISA_ADC_RAW_TO_MV 宏)

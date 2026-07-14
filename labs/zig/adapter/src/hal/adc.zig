@@ -2,7 +2,7 @@
 ///!
 ///! 用法:
 ///!   var adc = try arcs.Adc.open("adc0");
-///!   try adc.setupChannel(0, .{});
+///!   try adc.setupChannel(0, .{ .reference = .vdd_3v6 });
 ///!   const raw = try adc.read(0);
 ///!   const mv = adc.toMillivolts(raw, 3600, 10);
 const c_adc = @import("../bindings/adc.zig");
@@ -21,6 +21,7 @@ pub const Adc = struct {
 
     pub const Reference = c_adc.AdcReference;
     pub const Resolution = c_adc.AdcResolution;
+    pub const Capabilities = c_adc.Capabilities;
 
     pub const ChannelConfig = struct {
         reference: Reference = .vdd_io_auto,
@@ -34,6 +35,13 @@ pub const Adc = struct {
         };
         const ret = c_adc.channelSetup(self.dev, channel, &c_config);
         if (ret != 0) return error.SetupFailed;
+    }
+
+    pub fn getCapabilities(self: Self) !Capabilities {
+        var capabilities: Capabilities = undefined;
+        const ret = c_adc.getCapabilities(self.dev, &capabilities);
+        if (ret != 0) return error.CapabilitiesUnavailable;
+        return capabilities;
     }
 
     /// 读取 ADC 原始值

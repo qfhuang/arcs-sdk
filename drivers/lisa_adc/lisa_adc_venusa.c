@@ -58,18 +58,16 @@
 /* ===== 参考电压映射表 ===== */
 typedef struct {
     lisa_adc_reference_t ref_type;  /* 枚举类型 */
-    uint32_t fixed_voltage_mv;      /* 固定电压值(毫伏, 0表示依赖硬件) */
-    uint8_t vref_sel;               /* ARCS硬件: vref_sel (0-3) */
-    uint8_t vin_buf_enable;         /* ARCS硬件: vin_buf_enable */
+    uint8_t vref_sel;               /* Venusa硬件: GPADC_VREF_TYPE */
+    uint8_t vin_buf_enable;         /* Venusa硬件: 输入缓冲使能 */
 } reference_map_t;
 
 static const reference_map_t reference_map[] = {
-    /* 枚举类型                        固定电压  vref_sel  vin_buf  说明 */
-    {LISA_ADC_REF_VDD_1V2,            1200,     0,        0},  /* ref=0: Vbg 1.2V */
-    {LISA_ADC_REF_VDD_3V6,            3600,     0,        1},  /* ref=0: Vbg 1.2V, vin_buf=1 (采样值*3 = 3.6V) */
-    {LISA_ADC_REF_VDD_IO_AUTO,        0,        2,        0},  /* ref=2: 硬件自动选择分压系数 1/2(≤2.4V) 或 1/3(>2.4V) */
-    {LISA_ADC_REF_VDD_IO_AUTO_MUL3,   0,        2,        1},  /* ref=2: 自动分压 + vin_buf=1 (采样值*3) */
-    {LISA_ADC_REF_EXTERNAL,           0,        3,        0},  /* ref=3: Vref_ext 外部参考电压 */
+    /* 枚举类型                           vref_sel             vin_buf */
+    {LISA_ADC_REF_VDD_AUDIO,             CSK_GPADC_VDD_AUDIO, 0},
+    {LISA_ADC_REF_VDD_AUDIO_MUL3,        CSK_GPADC_VDD_AUDIO, 1},
+    {LISA_ADC_REF_VDD_IO_AUTO,           CSK_GPADC_VDD_IO,    0},
+    {LISA_ADC_REF_VDD_IO_AUTO_MUL3,      CSK_GPADC_VDD_IO,    1},
 };
 
 /* ===== 通道配置条目 ===== */
@@ -155,7 +153,30 @@ static uint32_t channel_to_hal_sel(uint32_t channel)
     }
 }
 
-/* ===== ARCS平台ADC实现函数 ===== */
+/* ===== Venusa平台ADC实现函数 ===== */
+
+static int arcs_adc_get_capabilities(lisa_device_t *dev, lisa_adc_capabilities_t *caps)
+{
+    if (!lisa_device_is_initialized(dev) || !caps) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    *caps = (lisa_adc_capabilities_t) {
+        .channel_mask = LISA_ADC_CHANNEL_MASK(0) |
+                        LISA_ADC_CHANNEL_MASK(1) |
+                        LISA_ADC_CHANNEL_MASK(2) |
+                        LISA_ADC_CHANNEL_MASK(LISA_ADC_CHANNEL_VBAT) |
+                        LISA_ADC_CHANNEL_MASK(LISA_ADC_CHANNEL_TEMP),
+        .reference_mask = LISA_ADC_REFERENCE_MASK(LISA_ADC_REF_VDD_AUDIO) |
+                          LISA_ADC_REFERENCE_MASK(LISA_ADC_REF_VDD_AUDIO_MUL3) |
+                          LISA_ADC_REFERENCE_MASK(LISA_ADC_REF_VDD_IO_AUTO) |
+                          LISA_ADC_REFERENCE_MASK(LISA_ADC_REF_VDD_IO_AUTO_MUL3),
+        .resolution_mask = LISA_ADC_RESOLUTION_MASK(LISA_ADC_RESOLUTION_10BIT),
+        .default_reference = LISA_ADC_REF_VDD_IO_AUTO,
+    };
+
+    return LISA_DEVICE_OK;
+}
 
 /**
  * @brief 配置 ADC 通道
@@ -232,21 +253,35 @@ static int arcs_adc_read(lisa_device_t *dev, uint32_t channel, uint16_t *value)
     /* 检查通道是否已配置 */
     channel_config_entry_t *cfg = &priv->channel_configs[channel];
     if (!cfg->configured) {
-        LISA_LOGW(LOG_TAG, "Channel %lu not configured, using default 1.2V reference", channel);
-        /* 使用默认配置: 1.2V 参考电压, 10-bit */
-        const reference_map_t *ref_map = find_reference_map(LISA_ADC_REF_VDD_1V2);
-        cfg->reference = LISA_ADC_REF_VDD_1V2;
+        LISA_LOGW(LOG_TAG, "Channel %lu not configured, using default VDD_IO/3 reference", channel);
+        const reference_map_t *ref_map = find_reference_map(LISA_ADC_REF_VDD_IO_AUTO);
+        cfg->reference = LISA_ADC_REF_VDD_IO_AUTO;
         cfg->resolution = LISA_ADC_RESOLUTION_10BIT;
         cfg->vref_sel = ref_map->vref_sel;
         cfg->vin_buf_enable = ref_map->vin_buf_enable;
         cfg->configured = true;
     }
 
-
-    HAL_GPADC_SetVrefSel(priv->hal_handler, cfg->vref_sel);
-    HAL_GPADC_SetVinBuf_Enable(priv->hal_handler, cfg->vin_buf_enable);
-    HAL_GPADC_Control(priv->hal_handler, hal_channel_sel | CSK_GPADC_DMA_ENABLE(0));
-    HAL_GPADC_SetTriggerNum(GPADC(), LISA_ADC_TRIGGER_COUNT);
+    if (HAL_GPADC_SetVrefSel(priv->hal_handler, (GPADC_VREF_TYPE)cfg->vref_sel) != CSK_DRIVER_OK) {
+        DEVICE_UNLOCK(priv);
+        LISA_LOGE(LOG_TAG, "Failed to set reference for channel %lu", channel);
+        return LISA_DEVICE_ERR_IO;
+    }
+    if (HAL_GPADC_SetVinBuf_Enable(priv->hal_handler, cfg->vin_buf_enable) != CSK_DRIVER_OK) {
+        DEVICE_UNLOCK(priv);
+        LISA_LOGE(LOG_TAG, "Failed to configure input buffer for channel %lu", channel);
+        return LISA_DEVICE_ERR_IO;
+    }
+    if (HAL_GPADC_Control(priv->hal_handler, hal_channel_sel | CSK_GPADC_DMA_ENABLE(0)) != CSK_DRIVER_OK) {
+        DEVICE_UNLOCK(priv);
+        LISA_LOGE(LOG_TAG, "Failed to select channel %lu", channel);
+        return LISA_DEVICE_ERR_IO;
+    }
+    if (HAL_GPADC_SetTriggerNum(priv->hal_handler, LISA_ADC_TRIGGER_COUNT) != CSK_DRIVER_OK) {
+        DEVICE_UNLOCK(priv);
+        LISA_LOGE(LOG_TAG, "Failed to set trigger count for channel %lu", channel);
+        return LISA_DEVICE_ERR_IO;
+    }
 
     /* 启动ADC转换：进入前置位 busy flag，给 PM check_idle 看到 */
     priv->conversion_in_flight = true;
@@ -283,6 +318,7 @@ static int arcs_adc_read(lisa_device_t *dev, uint32_t channel, uint16_t *value)
 static const lisa_adc_api_t arcs_adc_api = {
     .read = arcs_adc_read,
     .channel_setup = arcs_adc_channel_setup,
+    .get_capabilities = arcs_adc_get_capabilities,
 };
 
 /* ===== 设备初始化函数 ===== */

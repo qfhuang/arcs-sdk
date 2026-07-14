@@ -53,6 +53,7 @@ int main(int argc, char **argv)
     CHECK(13, "SpiConfig",       lisa_spi_config_t);
     CHECK(14, "SpiApi",          lisa_spi_api_t);
     CHECK(15, "AdcApi",          lisa_adc_api_t);
+    CHECK(65, "AdcCapabilities", lisa_adc_capabilities_t);
     CHECK(16, "PwmApi",          lisa_pwm_api_t);
     CHECK(17, "FlashParams",     lisa_flash_parameters_t);
     CHECK(18, "FlashApi",        lisa_flash_api_t);

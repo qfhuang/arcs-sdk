@@ -7,7 +7,8 @@
 - **设备支持**: ADC0 控制器，支持多个模拟输入通道
 - **通道支持**: ARCS 支持通道 0-5，Venusa 支持通道 0-2；两者均支持 VBAT 和温度传感器特殊通道
 - **按通道配置**: 每个通道可独立配置参考电压和分辨率
-- **多种参考电压**: 支持 1.2V、3.6V、VDD_IO/2、VDD_IO/3、VDD_IO*3/2、VDD_IO、外部参考电压
+- **平台能力查询**: 通过 `lisa_adc_get_capabilities()` 获取当前平台支持的通道、参考电压和分辨率
+- **多种参考电压**: ARCS 支持 VBG、VDD_IO 自动分压和外部参考源；Venusa 支持 VDD_AUDIO 和 VDD_IO
 - **线程安全**: 内部使用互斥锁保护并发访问
 - **灵活配置**: 通过 `lisa_adc_channel_setup()` 运行时配置通道参数
 
@@ -20,6 +21,16 @@ CONFIG_LISA_ADC=y
 ```
 
 ## API 接口
+
+### 获取 ADC 能力
+
+```c
+int lisa_adc_get_capabilities(lisa_device_t *dev,
+                              lisa_adc_capabilities_t *caps);
+```
+
+返回当前 ADC 设备支持的通道、参考电压、分辨率以及未配置通道时使用的默认参考电压。
+应用可使用 `LISA_ADC_CHANNEL_MASK()`、`LISA_ADC_REFERENCE_MASK()` 和 `LISA_ADC_RESOLUTION_MASK()` 检查对应能力。
 
 ### 配置 ADC 通道
 
@@ -38,11 +49,16 @@ int lisa_adc_channel_setup(lisa_device_t *dev, uint32_t channel,
   - `resolution`: ADC 分辨率（枚举）
 
 **参考电压类型**:
-- `LISA_ADC_REF_VDD_1V2`: 固定 1.2V 参考电压
-- `LISA_ADC_REF_VDD_3V6`: 固定 3.6V 参考电压
-- `LISA_ADC_REF_VDD_IO_AUTO`: VDD_IO 自动分压（硬件自动选择：VDD_IO≤2.4V时分压系数1/2，>2.4V时分压系数1/3）
-- `LISA_ADC_REF_VDD_IO_AUTO_MUL3`: VDD_IO 自动分压 + 3倍缓冲（测量范围扩大3倍）
-- `LISA_ADC_REF_EXTERNAL`: 外部参考电压 Vref_ext
+
+| 参考电压 | ARCS | Venusa |
+|----------|------|--------|
+| `LISA_ADC_REF_VDD_1V2` | 支持 | 不支持 |
+| `LISA_ADC_REF_VDD_3V6` | 支持 | 不支持 |
+| `LISA_ADC_REF_VDD_IO_AUTO` | 支持 | 支持 |
+| `LISA_ADC_REF_VDD_IO_AUTO_MUL3` | 支持 | 支持 |
+| `LISA_ADC_REF_EXTERNAL` | 支持 | 不支持 |
+| `LISA_ADC_REF_VDD_AUDIO` | 不支持 | 支持 |
+| `LISA_ADC_REF_VDD_AUDIO_MUL3` | 不支持 | 支持 |
 
 **分辨率类型**:
 - `LISA_ADC_RESOLUTION_10BIT`: 10-bit（0-1023）
@@ -59,7 +75,7 @@ int lisa_adc_channel_setup(lisa_device_t *dev, uint32_t channel,
 int lisa_adc_read(lisa_device_t *dev, uint32_t channel, uint16_t *value);
 ```
 
-读取指定通道的 ADC 原始采样值。如果通道未配置，将使用默认配置（1.2V 参考电压）。
+读取指定通道的 ADC 原始采样值。如果通道未配置，ARCS 默认使用 1.2V，Venusa 默认使用 VDD_IO/3；
 
 **参数**:
 - `dev`: ADC 设备指针
@@ -77,11 +93,15 @@ int lisa_adc_read(lisa_device_t *dev, uint32_t channel, uint16_t *value);
 ### 基本步骤
 
 1. **获取设备**: 通过 `lisa_device_get()` 获取 ADC 设备
-2. **配置通道**: 调用 `lisa_adc_channel_setup()` 配置通道参数
-3. **读取数据**: 调用 `lisa_adc_read()` 读取指定通道的 ADC 值
-4. **电压转换**: 使用 `LISA_ADC_RAW_TO_MV` 宏将原始值转换为电压值
+2. **查询能力**: 调用 `lisa_adc_get_capabilities()` 获取平台支持项
+3. **配置通道**: 调用 `lisa_adc_channel_setup()` 配置通道参数
+4. **读取数据**: 调用 `lisa_adc_read()` 读取指定通道的 ADC 值
+5. **电压转换**: 使用 `LISA_ADC_RAW_TO_MV` 宏将原始值转换为电压值
 
 ### 基础使用示例
+
+以下配置以 ARCS 平台为例。
+Venusa 应根据能力查询结果选择 `LISA_ADC_REF_VDD_AUDIO` 或 `LISA_ADC_REF_VDD_IO_AUTO` 系列配置。
 
 ```c
 #include "lisa_adc.h"
@@ -142,34 +162,119 @@ printf("CH0: %u mV (1.2V ref)\n", voltage0);
 printf("CH2: %u mV (3.6V ref)\n", voltage2);
 ```
 
-### 使用 VDD_IO 自动分压参考电压
+### 使用 VDD_IO_AUTO 参考电压
+
+ARCS 和 Venusa 均使用该组 API。
 
 ```c
 #include "lisa_adc.h"
 
 lisa_device_t *adc = lisa_device_get("adc0");
 
-// 配置通道3使用 VDD_IO 自动分压
-lisa_adc_channel_config_t ch3_config = {
+// 配置通道2使用 VDD_IO 自动分压
+lisa_adc_channel_config_t ch2_config = {
     .reference = LISA_ADC_REF_VDD_IO_AUTO,
     .resolution = LISA_ADC_RESOLUTION_10BIT,
 };
-lisa_adc_channel_setup(adc, 3, &ch3_config);
+lisa_adc_channel_setup(adc, 2, &ch2_config);
 
 // 读取 ADC 值
-uint16_t raw3;
-lisa_adc_read(adc, 3, &raw3);
+uint16_t raw2;
+lisa_adc_read(adc, 2, &raw2);
 
 // 电压转换: 用户需要知道实际的 VDD_IO 电压
 // 假设硬件 VDD_IO = 3.3V (>2.4V)，硬件自动选择分压系数 1/3
 // 则参考电压 = 3.3V / 3 = 1.1V
-uint32_t voltage3 = LISA_ADC_RAW_TO_MV(raw3, 1100, 10);
-printf("CH3: %u mV (VDD_IO/3 ref)\n", voltage3);
+uint32_t voltage2 = LISA_ADC_RAW_TO_MV(raw2, 1100, 10);
+printf("CH2: %u mV (VDD_IO/3 ref)\n", voltage2);
 
 // 如果硬件 VDD_IO = 2.0V (≤2.4V)，硬件自动选择分压系数 1/2
 // 则参考电压 = 2.0V / 2 = 1.0V
-// uint32_t voltage3 = LISA_ADC_RAW_TO_MV(raw3, 1000, 10);
+// uint32_t voltage2 = LISA_ADC_RAW_TO_MV(raw2, 1000, 10);
 ```
+
+### 使用 VDD_IO_AUTO_MUL3 参考电压
+```c
+#include "lisa_adc.h"
+
+lisa_device_t *adc = lisa_device_get("adc0");
+
+// 配置通道2使用 VDD_IO_AUTO_MUL3 自动分压
+lisa_adc_channel_config_t ch2_config = {
+    .reference = LISA_ADC_REF_VDD_IO_AUTO_MUL3,
+    .resolution = LISA_ADC_RESOLUTION_10BIT,
+};
+lisa_adc_channel_setup(adc, 2, &ch2_config);
+
+// 读取 ADC 值
+uint16_t raw2;
+lisa_adc_read(adc, 2, &raw2);
+
+// 电压转换: 用户需要知道实际的 VDD_IO 电压
+// 假设硬件 VDD_IO = 3.3V (>2.4V)，硬件自动选择分压系数 1/3
+// 则参考电压 = 3.3V / 3 = 1.1V
+// 因为使能了VinBuf, 输出adc前将进行1/3分压，相当于量程扩大3倍，相当于
+// LISA_ADC_RAW_TO_MV()中参数reference_mv需要乘3
+uint32_t voltage2 = LISA_ADC_RAW_TO_MV(raw2, 3300, 10);
+printf("CH2: %u mV (VDD_IO/3 MUL3 ref)\n", voltage2);
+
+// 如果硬件 VDD_IO = 2.0V (≤2.4V)，硬件自动选择分压系数 1/2
+// 则参考电压 = 2.0V / 2 = 1.0V
+// 因为使能了VinBuf, 输出adc前将进行1/3分压，相当于量程扩大3倍，相当于
+// LISA_ADC_RAW_TO_MV()中参数reference_mv需要乘3
+// uint32_t voltage2 = LISA_ADC_RAW_TO_MV(raw2, 3000, 10);
+```
+
+### 使用 VDD_AUDIO 参考电压
+
+```c
+#include "lisa_adc.h"
+
+lisa_device_t *adc = lisa_device_get("adc0");
+
+// 配置通道2使用 VDD_AUDIO 自动分压
+lisa_adc_channel_config_t ch2_config = {
+    .reference = LISA_ADC_REF_VDD_AUDIO,
+    .resolution = LISA_ADC_RESOLUTION_10BIT,
+};
+lisa_adc_channel_setup(adc, 2, &ch2_config);
+
+// 读取 ADC 值
+uint16_t raw2;
+lisa_adc_read(adc, 2, &raw2);
+
+// 参考电压 = VDD_VA降压到1.2V
+uint32_t voltage2 = LISA_ADC_RAW_TO_MV(raw2, 1200, 10);
+printf("CH2: %u mV (VDD_AUDIO ref)\n", voltage2);
+
+```
+
+### 使用 VDD_AUDIO_MUL3 参考电压
+
+```c
+#include "lisa_adc.h"
+
+lisa_device_t *adc = lisa_device_get("adc0");
+
+// 配置通道2使用 VDD_AUDIO_MUL3 自动分压
+lisa_adc_channel_config_t ch2_config = {
+    .reference = LISA_ADC_REF_VDD_AUDIO_MUL3,
+    .resolution = LISA_ADC_RESOLUTION_10BIT,
+};
+lisa_adc_channel_setup(adc, 2, &ch2_config);
+
+// 读取 ADC 值
+uint16_t raw2;
+lisa_adc_read(adc, 2, &raw2);
+
+// 参考电压 = VDD_VA降压到1.2V
+// 因为使能了VinBuf, 输出adc前将进行1/3分压，相当于量程扩大3倍，相当于
+// LISA_ADC_RAW_TO_MV()中参数reference_mv需要乘3
+uint32_t voltage2 = LISA_ADC_RAW_TO_MV(raw2, 3600, 10);
+printf("CH2: %u mV (VDD_AUDIO_MUL3 ref)\n", voltage2);
+
+```
+
 
 ### 读取特殊通道（VBAT 和温度）
 
@@ -264,13 +369,15 @@ void lisa_adc_pinmux()
 
 驱动支持以下参考电压（通过 `lisa_adc_channel_setup()` 配置）:
 
-| 参考电压枚举 | 说明 | 电压计算 |
-|-------------|------|--------|
-| `LISA_ADC_REF_VDD_1V2` | 固定 1.2V |
-| `LISA_ADC_REF_VDD_3V6` | 固定 3.6V (1.2V × 3) |
-| `LISA_ADC_REF_VDD_IO_AUTO` | VDD_IO 自动分压 | VDD_IO/2 (VDD_IO≤2.4V) 或 VDD_IO/3 (VDD_IO>2.4V) |
-| `LISA_ADC_REF_VDD_IO_AUTO_MUL3` | VDD_IO 自动分压 + 3倍缓冲 | (VDD_IO/2 或 VDD_IO/3) × 3 |
-| `LISA_ADC_REF_EXTERNAL` | 外部参考电压 | 依赖外部 Vref_ext 电路 |
+| 参考电压枚举 | 平台 | 电压计算 |
+|-------------|------|----------|
+| `LISA_ADC_REF_VDD_1V2` | ARCS | 固定 1.2V |
+| `LISA_ADC_REF_VDD_3V6` | ARCS | 固定 3.6V (1.2V × 3) |
+| `LISA_ADC_REF_VDD_IO_AUTO` | ARCS/Venusa | VDD_IO/2 或 VDD_IO/3，由硬件自动选择 |
+| `LISA_ADC_REF_VDD_IO_AUTO_MUL3` | ARCS/Venusa | (VDD_IO/2 或 VDD_IO/3) × 3 |
+| `LISA_ADC_REF_EXTERNAL` | ARCS | 依赖外部 Vref_ext 电路 |
+| `LISA_ADC_REF_VDD_AUDIO` | Venusa | VDD_AUDIO |
+| `LISA_ADC_REF_VDD_AUDIO_MUL3` | Venusa | VDD_AUDIO × 3 |
 
 **重要说明**:
 
@@ -294,7 +401,7 @@ uint32_t voltage_mv = LISA_ADC_RAW_TO_MV(raw_value, reference_mv, resolution_bit
 
 **参数**:
 - `raw_value`: ADC 原始采样值
-- `reference_mv`: 参考电压（毫伏）
+- `reference_mv`: 输入端有效满量程（毫伏）；无输入缩放时等于参考电压，`_MUL3` 模式下为参考电压的 3 倍
 - `resolution_bits`: 分辨率（位数，如 10）
 
 **示例**:
@@ -317,4 +424,4 @@ uint32_t voltage = LISA_ADC_RAW_TO_MV(512, 1200, 10);
 9. **线程安全**: 驱动内部已实现线程保护，可在多线程环境中使用
 10. **转换时间**: 每次读取会触发一次 ADC 转换，需等待转换完成（通常几微秒到几毫秒）
 11. **输入范围**: 外部通道输入电压应在 0V 到参考电压之间，超出范围可能损坏硬件或得到错误结果
-12. **未配置通道**: 如果读取未配置的通道，将自动使用默认配置（1.2V 参考电压，10-bit 分辨率）
+12. **未配置通道**: ARCS 默认使用 1.2V，Venusa 默认使用 VDD_IO_AUTO；可通过 `lisa_adc_get_capabilities()` 查询

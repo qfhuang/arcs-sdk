@@ -469,6 +469,7 @@ export fn zig_get_sizeof(id: u32) callconv(.C) u32 {
         13 => @sizeOf(c_spi.SpiConfig),
         14 => @sizeOf(c_spi.SpiApi),
         15 => @sizeOf(c_adc.AdcApi),
+        65 => @sizeOf(c_adc.Capabilities),
         16 => @sizeOf(c_pwm.PwmApi),
         17 => @sizeOf(c_flash.FlashParameters),
         18 => @sizeOf(c_flash.FlashApi),

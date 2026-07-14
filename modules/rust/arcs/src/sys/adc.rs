@@ -16,6 +16,8 @@ pub const REF_VDD_3V6: u32 = 1;
 pub const REF_VDD_IO_AUTO: u32 = 2;
 pub const REF_VDD_IO_AUTO_MUL3: u32 = 3;
 pub const REF_EXTERNAL: u32 = 4;
+pub const REF_VDD_AUDIO: u32 = 5;
+pub const REF_VDD_AUDIO_MUL3: u32 = 6;
 // lisa_adc_resolution_t
 pub const RESOLUTION_10BIT: u32 = 10;
 
@@ -25,12 +27,23 @@ pub struct AdcChannelConfig {
     pub resolution: u32, // lisa_adc_resolution_t
 }
 
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct AdcCapabilities {
+    pub channel_mask: u32,
+    pub reference_mask: u32,
+    pub resolution_mask: u32,
+    pub default_reference: u32,
+}
+
 // ── api vtable (mirrors lisa_adc_api_t) ──────────────────────────────
 #[repr(C)]
 pub struct AdcApi {
     pub read: Option<unsafe extern "C" fn(*mut LisaDevice, u32, *mut u16) -> c_int>,
     pub channel_setup:
         Option<unsafe extern "C" fn(*mut LisaDevice, u32, *const AdcChannelConfig) -> c_int>,
+    pub get_capabilities:
+        Option<unsafe extern "C" fn(*mut LisaDevice, *mut AdcCapabilities) -> c_int>,
 }
 
 extern "C" {
@@ -66,6 +79,20 @@ pub unsafe fn read(dev: *mut LisaDevice, channel: u32, value: *mut u16) -> c_int
     }
     match unsafe { (*api).read } {
         Some(f) => unsafe { f(dev, channel, value) },
+        None => -6,
+    }
+}
+
+/// # Safety
+/// `dev` must be a valid ADC device and `capabilities` must be writable.
+#[inline]
+pub unsafe fn get_capabilities(dev: *mut LisaDevice, capabilities: *mut AdcCapabilities) -> c_int {
+    let api = unsafe { arcs_rust_dev_get_api(dev) as *const AdcApi };
+    if api.is_null() {
+        return -1;
+    }
+    match unsafe { (*api).get_capabilities } {
+        Some(f) => unsafe { f(dev, capabilities) },
         None => -6,
     }
 }

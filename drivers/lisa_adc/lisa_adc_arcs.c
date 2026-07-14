@@ -147,6 +147,33 @@ static uint32_t channel_to_hal_sel(uint32_t channel)
 
 /* ===== ARCS平台ADC实现函数 ===== */
 
+static int arcs_adc_get_capabilities(lisa_device_t *dev, lisa_adc_capabilities_t *caps)
+{
+    if (!lisa_device_is_initialized(dev) || !caps) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    *caps = (lisa_adc_capabilities_t) {
+        .channel_mask = LISA_ADC_CHANNEL_MASK(0) |
+                        LISA_ADC_CHANNEL_MASK(1) |
+                        LISA_ADC_CHANNEL_MASK(2) |
+                        LISA_ADC_CHANNEL_MASK(3) |
+                        LISA_ADC_CHANNEL_MASK(4) |
+                        LISA_ADC_CHANNEL_MASK(5) |
+                        LISA_ADC_CHANNEL_MASK(LISA_ADC_CHANNEL_VBAT) |
+                        LISA_ADC_CHANNEL_MASK(LISA_ADC_CHANNEL_TEMP),
+        .reference_mask = LISA_ADC_REFERENCE_MASK(LISA_ADC_REF_VDD_1V2) |
+                          LISA_ADC_REFERENCE_MASK(LISA_ADC_REF_VDD_3V6) |
+                          LISA_ADC_REFERENCE_MASK(LISA_ADC_REF_VDD_IO_AUTO) |
+                          LISA_ADC_REFERENCE_MASK(LISA_ADC_REF_VDD_IO_AUTO_MUL3) |
+                          LISA_ADC_REFERENCE_MASK(LISA_ADC_REF_EXTERNAL),
+        .resolution_mask = LISA_ADC_RESOLUTION_MASK(LISA_ADC_RESOLUTION_10BIT),
+        .default_reference = LISA_ADC_REF_VDD_1V2,
+    };
+
+    return LISA_DEVICE_OK;
+}
+
 /**
  * @brief 配置 ADC 通道
  */
@@ -273,6 +300,7 @@ static int arcs_adc_read(lisa_device_t *dev, uint32_t channel, uint16_t *value)
 static const lisa_adc_api_t arcs_adc_api = {
     .read = arcs_adc_read,
     .channel_setup = arcs_adc_channel_setup,
+    .get_capabilities = arcs_adc_get_capabilities,
 };
 
 /* ===== 设备初始化函数 ===== */

@@ -10,7 +10,7 @@
  *
  * 本示例演示如何使用 LISA ADC 驱动读取内部温度传感器：
  * 1. 初始化ADC设备
- * 2. 配置温度传感器通道参数（使用1.2V参考电压和10-bit分辨率）
+ * 2. 配置温度传感器通道参数（使用平台支持的参考电压和10-bit分辨率）
  * 3. 循环读取温度传感器通道数值
  * 4. 转换为电压值并显示
  *
@@ -32,6 +32,16 @@
 #define ADC_CHANNEL_TEMP    7         // 内部温度传感器通道
 #define ADC_DEVICE          "adc0"
 
+#ifdef CONFIG_BOARD_VENUSA_RD_EVB
+#define ADC_REFERENCE         LISA_ADC_REF_VDD_IO_AUTO
+#define ADC_REFERENCE_VOLTAGE 1.1f
+#define ADC_REFERENCE_NAME    "VDD_IO_AUTO"
+#else
+#define ADC_REFERENCE         LISA_ADC_REF_VDD_1V2
+#define ADC_REFERENCE_VOLTAGE 1.2f
+#define ADC_REFERENCE_NAME    "1.2V"
+#endif
+
 int main(int argc, char **argv)
 {
     LISA_LOGI(LOG_TAG, "=== LISA ADC Temperature Sensor Read Example ===\n");
@@ -44,9 +54,9 @@ int main(int argc, char **argv)
     }
     LISA_LOGI(LOG_TAG, "%s device ready\n", ADC_DEVICE);
 
-    /* 配置温度传感器通道：使用1.2V参考电压，10-bit分辨率 */
+    /* 配置温度传感器通道 */
     lisa_adc_channel_config_t temp_config = {
-        .reference = LISA_ADC_REF_VDD_1V2,
+        .reference = ADC_REFERENCE,
         .resolution = LISA_ADC_RESOLUTION_10BIT,
     };
     int ret = lisa_adc_channel_setup(adc_dev, ADC_CHANNEL_TEMP, &temp_config);
@@ -54,7 +64,8 @@ int main(int argc, char **argv)
         LISA_LOGE(LOG_TAG, "Error: Failed to configure temperature channel %d (code: %d)\n", ADC_CHANNEL_TEMP, ret);
         return -1;
     }
-    LISA_LOGI(LOG_TAG, "Temperature sensor channel %d configured: 1.2V reference, 10-bit resolution\n", ADC_CHANNEL_TEMP);
+    LISA_LOGI(LOG_TAG, "Temperature sensor channel %d configured: %s reference, 10-bit resolution\n",
+              ADC_CHANNEL_TEMP, ADC_REFERENCE_NAME);
 
     /* 配置温度校准参数
      * 注意：这些参数需要根据实际测量环境进行调整
@@ -74,7 +85,7 @@ int main(int argc, char **argv)
 
         if (ret == 0) {
             /* 转换为传感器电压值 (V) */
-            float voltage = adc_raw_to_voltage(temp_raw, 1.2f, 10);  // 1.2V 参考, 10-bit
+            float voltage = adc_raw_to_voltage(temp_raw, ADC_REFERENCE_VOLTAGE, 10);
 
             /* 计算芯片温度 */
             float die_temp = calc_temperature(&temp_cal, voltage);

@@ -7,7 +7,8 @@ use core::ffi::CStr;
 use core::ptr::NonNull;
 
 pub use sys::adc::{
-    REF_EXTERNAL, REF_VDD_1V2, REF_VDD_3V6, REF_VDD_IO_AUTO, REF_VDD_IO_AUTO_MUL3, RESOLUTION_10BIT,
+    AdcCapabilities, REF_EXTERNAL, REF_VDD_1V2, REF_VDD_3V6, REF_VDD_AUDIO, REF_VDD_AUDIO_MUL3,
+    REF_VDD_IO_AUTO, REF_VDD_IO_AUTO_MUL3, RESOLUTION_10BIT,
 };
 
 /// Handle to an ADC controller (e.g. `"adc0"`). Channels are selected per-call.
@@ -28,8 +29,21 @@ impl Adc {
             .ok_or(Error::NotFound)
     }
 
+    /// Return the channels, references, resolutions, and default reference
+    /// supported by this ADC device.
+    pub fn capabilities(&self) -> Result<AdcCapabilities> {
+        let mut capabilities = AdcCapabilities {
+            channel_mask: 0,
+            reference_mask: 0,
+            resolution_mask: 0,
+            default_reference: 0,
+        };
+        Error::from_c(unsafe { sys::adc::get_capabilities(self.dev.as_ptr(), &mut capabilities) })?;
+        Ok(capabilities)
+    }
+
     /// Configure a channel's reference voltage + resolution. Call before
-    /// `read`; if skipped the driver applies a default (1.2 V, 10-bit).
+    /// `read`; the default reference is platform-specific.
     pub fn configure_channel(&self, channel: u32, reference: u32, resolution: u32) -> Result<()> {
         let c = sys::adc::AdcChannelConfig {
             reference,

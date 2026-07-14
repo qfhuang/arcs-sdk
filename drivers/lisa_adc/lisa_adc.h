@@ -24,6 +24,10 @@ extern "C" {
 
 #define LISA_ADC_VALUE_INVALID 0xFFFFU /**< 无效的 ADC 采样占位值 */
 
+#define LISA_ADC_CHANNEL_MASK(channel)      (1UL << (uint32_t)(channel))
+#define LISA_ADC_REFERENCE_MASK(reference)  (1UL << (uint32_t)(reference))
+#define LISA_ADC_RESOLUTION_MASK(resolution) (1UL << (uint32_t)(resolution))
+
 /**
  * @brief ADC 参考电压枚举
  *
@@ -45,6 +49,8 @@ typedef enum {
     LISA_ADC_REF_VDD_IO_AUTO = 2,     /**< VDD_IO 自动分压: VDD_IO/2(≤2.4V) 或 VDD_IO/3(>2.4V) */
     LISA_ADC_REF_VDD_IO_AUTO_MUL3 = 3,/**< VDD_IO 自动分压 + 3倍缓冲 */
     LISA_ADC_REF_EXTERNAL = 4,        /**< 外部参考电压 Vref_ext (依赖硬件外部参考) */
+    LISA_ADC_REF_VDD_AUDIO = 5,       /**< VDD_AUDIO 参考电压(VDD_VA divided to 1.2V) */
+    LISA_ADC_REF_VDD_AUDIO_MUL3 = 6,  /**< VDD_AUDIO 参考电压(VDD_VA divided to 1.2V) + 3倍缓冲 */
 } lisa_adc_reference_t;
 
 /**
@@ -63,6 +69,16 @@ typedef struct {
     lisa_adc_reference_t reference;   /**< 参考电压选择 */
     lisa_adc_resolution_t resolution; /**< ADC 分辨率 */
 } lisa_adc_channel_config_t;
+
+/**
+ * @brief ADC 设备能力
+ */
+typedef struct {
+    uint32_t channel_mask;                  /**< 支持的通道位掩码 */
+    uint32_t reference_mask;                /**< 支持的参考电压位掩码 */
+    uint32_t resolution_mask;               /**< 支持的分辨率位掩码 */
+    lisa_adc_reference_t default_reference; /**< 未配置通道时使用的默认参考电压 */
+} lisa_adc_capabilities_t;
 
 /* ========================================================================
  * ADC 设备 API 结构体
@@ -96,11 +112,43 @@ typedef struct {
      */
     int (*channel_setup)(lisa_device_t *dev, uint32_t channel,
                          const lisa_adc_channel_config_t *config);
+
+    /**
+     * @brief 获取 ADC 设备能力
+     *
+     * @param dev  ADC 设备指针
+     * @param caps 输出设备能力
+     *
+     * @return 0 成功
+     * @return LISA_DEVICE_ERR_INVALID 参数无效
+     * @return LISA_DEVICE_ERR_NOT_SUPPORT 驱动未实现能力查询
+     */
+    int (*get_capabilities)(lisa_device_t *dev, lisa_adc_capabilities_t *caps);
 } lisa_adc_api_t;
 
 /* ========================================================================
  * ADC 对外接口函数
  * ======================================================================== */
+
+/**
+ * @brief 获取 ADC 设备能力
+ *
+ * @param dev  ADC 设备指针
+ * @param caps 输出设备能力
+ *
+ * @return 0 成功
+ * @return LISA_DEVICE_ERR_INVALID 参数无效
+ * @return LISA_DEVICE_ERR_NOT_SUPPORT 驱动未实现能力查询
+ */
+static inline int lisa_adc_get_capabilities(lisa_device_t *dev,
+                                            lisa_adc_capabilities_t *caps)
+{
+    if (!dev || !dev->api || !caps) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    lisa_adc_api_t *api = (lisa_adc_api_t *)dev->api;
+    return api->get_capabilities ? api->get_capabilities(dev, caps) : LISA_DEVICE_ERR_NOT_SUPPORT;
+}
 
 /**
  * @brief 配置 ADC 通道
