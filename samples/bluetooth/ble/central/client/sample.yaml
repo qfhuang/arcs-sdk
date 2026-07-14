@@ -1,0 +1,3 @@
+tests:
+  samples.bluetooth.ble.central.test_client:
+    build_only: true

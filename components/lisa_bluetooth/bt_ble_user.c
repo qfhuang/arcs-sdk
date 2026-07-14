@@ -31,7 +31,8 @@
 
 #include "bt_stack_hal.h"
 #include "bt_ble_hal.h"
-#include "lisa_bluetooth.h"
+#include "bt_stack_upper.h"
+#include "lisa_ble_client_internal.h"
 #include "hogpd_msg.h"
 #include "hogpd.h"
 #include "bass.h"
@@ -47,7 +48,6 @@ extern uint16_t dis_profile_get_cb(uint8_t conidx, uint8_t att_idx, uint8_t *p_v
 extern uint8_t app_ble_adv_start(uint8_t adv_id, uint8_t adv_type);
 extern uint8_t bt_stack_nvs_get(uint8_t param_id, uint8_t * lengthPtr, uint8_t *buf);
 extern uint8_t bt_stack_nvs_del(uint8_t param_id);
-extern void bt_paired_record_update(const gap_bdaddr_t *addr, uint8_t transport);
 extern void gapc_con_param_clear_peer_feat(uint8_t conidx);
 extern uint8_t ble_gap_get_ltk_nocon(gap_addr_t * addr, uint8_t *p_ltk);
 extern uint8_t app_hid_rcv_data(uint8_t conidx, uint16_t index, uint16_t length, uint16_t offset, uint8_t *data);
@@ -280,19 +280,34 @@ void bt_stack_ble_enable_cmp(uint16_t status)
 #endif
 
 #if !BT_STACK_PRESENT
-    if (status == 0) {
-        bt_stack_if_get_env()->bt_open = BT_STATE_OPENED;
-    }
+    bt_stack_if_get_env()->bt_open =
+        status == 0 ? BT_STATE_OPENED : BT_STATE_CLOSED;
 #endif
-
     /// notify user that BLE stack is ready for custom GATT services
-    lisa_ble_notify_enable_cmp(status);
+    bt_stack_upper_ble_enabled(status);
 }
 
 ///actv         0:stop, 1:start
 ///resquester   0:auto, 1:user
 void bt_stack_ble_actv_ind(uint8_t actv, uint8_t type, uint8_t actv_id, uint8_t resquester, int16_t status)
 {
+    if (type == GAPM_ACTV_TYPE_SCAN) {
+        CLOGI("BLE scan activity: active=%u id=%u requester=%u status=0x%04X",
+              (unsigned int)actv, (unsigned int)actv_id,
+              (unsigned int)resquester, (unsigned int)(uint16_t)status);
+        lisa_ble_client_stack_scan_activity(actv != 0, actv_id,
+                                            (uint16_t)status);
+    }
+
+    if (type == GAPM_ACTV_TYPE_INIT) {
+        lisa_ble_client_stack_connection_activity(actv != 0, actv_id,
+                                                  (uint16_t)status);
+    }
+
+    if (actv == 0 && type == GAPM_ACTV_TYPE_INIT && status != 0) {
+        lisa_ble_client_stack_connection_failed((uint16_t)status);
+    }
+
     switch(type)
     {
         case GAPM_ACTV_TYPE_ADV :
@@ -332,7 +347,7 @@ void bt_stack_ble_conn_ind(uint8_t conidx, uint16_t conhdl, gap_bdaddr_t *peer_a
 #endif
 
     /// notify user of BLE connection
-    lisa_ble_notify_connected(conidx, conhdl, peer_addr);
+    bt_stack_upper_ble_connected(conidx, conhdl, peer_addr);
 }
 
 void bt_stack_ble_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
@@ -357,8 +372,11 @@ void bt_stack_ble_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
     ///clear hid count
     stack_env->bt_hid_send_cnt = 0;
 
+    /// clear pending GATT client state before notifying the application
+    lisa_ble_client_stack_disconnected(conidx);
+
     /// notify user of BLE disconnection
-    lisa_ble_notify_disconnected(conidx, conhdl, reason);
+    bt_stack_upper_ble_disconnected(conidx, conhdl, reason);
 
     if(stack_env->bt_open != BT_STATE_OPENED)
     {
@@ -368,7 +386,7 @@ void bt_stack_ble_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
 
 void bt_stack_ble_key_req(uint8_t conidx, uint8_t key_type, uint32_t key)
 {
-    if (!lisa_ble_notify_key_req(conidx, key_type, key)) {
+    if (!bt_stack_upper_ble_key_request(conidx, key_type, key)) {
         // No user callback registered, use default passkey
         ble_gap_key_cfm(conidx, 1, 123456);
     }
@@ -392,7 +410,8 @@ void bt_stack_ble_bond_ind(uint8_t conidx, uint16_t status)
 #endif
                 stack_env->bt_ble_encryption = 1;
                 if (s_ble_peer_valid) {
-                    bt_paired_record_update(&s_ble_peer_addr, BT_PAIRED_TRANSPORT_BLE);
+                    bt_stack_upper_paired_record(
+                        &s_ble_peer_addr, BT_STACK_UPPER_TRANSPORT_BLE);
                 }
             }
             break;
@@ -437,13 +456,21 @@ void bt_stack_ble_bond_ind(uint8_t conidx, uint16_t status)
     }
 
     /// notify user of bond event
-    lisa_ble_notify_bond(conidx, info, value);
+    bt_stack_upper_ble_bond(conidx, info, value);
 }
 
 
 void bt_stack_ble_para_update_ind(uint8_t conidx, uint16_t interval, uint16_t latency, uint16_t super_to)
 {
+    lisa_ble_conn_params_t params = {
+        .conidx = conidx,
+        .interval = interval,
+        .latency = latency,
+        .supervision_timeout = super_to,
+    };
+
     CLOGI("interval: %d; latency: %d; super: %d", interval, latency, super_to);
+    lisa_ble_client_stack_conn_params(&params);
 }
 
 void bt_stack_ble_info_ind(uint8_t conidx, uint8_t type, ble_info_data_t *data)
@@ -475,8 +502,22 @@ void bt_stack_ble_info_ind(uint8_t conidx, uint8_t type, ble_info_data_t *data)
 
 void bt_stack_ble_adv_report_ind(uint8_t flag, gap_bdaddr_t *peer_addr, int8_t rssi, uint8_t len, uint8_t *data)
 {
+    lisa_ble_scan_report_t report;
+
+    if (peer_addr == NULL) {
+        return;
+    }
     CLOGD("adv report ind, flag :%d, addr:%2x, %2x, %2x, %2x", flag, peer_addr->addr[0], peer_addr->addr[1], \
                                                                         peer_addr->addr[2], peer_addr->addr[3]);
+
+    memset(&report, 0, sizeof(report));
+    memcpy(report.addr.addr, peer_addr->addr, sizeof(report.addr.addr));
+    report.addr.addr_type = peer_addr->addr_type;
+    report.rssi = rssi;
+    report.flags = flag;
+    report.length = len;
+    report.data = data;
+    lisa_ble_client_stack_scan_report(&report);
 }
 
 uint8_t bt_stack_ble_hid_send(uint8_t conidx, uint8_t report_idx, uint8_t length, uint8_t* value)

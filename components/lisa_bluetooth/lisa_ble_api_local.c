@@ -76,6 +76,14 @@ typedef struct {
     uint16_t time_out;
 } ble_conn_update_info_t;
 
+static uint8_t bt_commit_event(btos_event_t *event)
+{
+    return btos_send_event(OS_TASK_ID_BT, event,
+                           (uint32_t)BTOS_TASK_MAX_DELAY) == pdTRUE
+               ? 0
+               : 1;
+}
+
 /*
  * Helper: allocate btos_event, set msg_id, copy param, send
  */
@@ -94,7 +102,7 @@ static uint8_t bt_send_event(uint16_t msg_id, void *param, uint16_t param_len)
         memcpy(ev.msg_body->param, param, param_len);
     }
 
-    return btos_send_event(OS_TASK_ID_BT, &ev, (uint32_t)BTOS_TASK_MAX_DELAY);
+    return bt_commit_event(&ev);
 }
 
 uint8_t lisa_ble_adv_start(uint8_t adv_id, uint8_t adv_type)
@@ -202,7 +210,7 @@ uint8_t lisa_ble_hid_send(uint8_t conidx, uint8_t report_idx, uint8_t length, ui
     hogpd->len = length;
     memcpy(hogpd->value, value, length);
 
-    return btos_send_event(OS_TASK_ID_BT, &ev, (uint32_t)BTOS_TASK_MAX_DELAY);
+    return bt_commit_event(&ev);
 }
 
 uint8_t lisa_ble_voice_data_send(uint8_t conidx, uint8_t report_idx, uint8_t length, uint8_t *value)
@@ -224,7 +232,7 @@ uint8_t lisa_ble_voice_data_send(uint8_t conidx, uint8_t report_idx, uint8_t len
     hogpd->len = length;
     memcpy(hogpd->value, value, length);
 
-    return btos_send_event(OS_TASK_ID_BT, &ev, (uint32_t)BTOS_TASK_MAX_DELAY);
+    return bt_commit_event(&ev);
 }
 
 uint8_t lisa_ble_netcfg_send_notify(uint8_t conidx, uint8_t op, uint8_t state, uint8_t length, uint8_t *value)
@@ -249,7 +257,7 @@ uint8_t lisa_ble_netcfg_send_notify(uint8_t conidx, uint8_t op, uint8_t state, u
         memcpy(netcfg->value, value, length);
     }
 
-    return btos_send_event(OS_TASK_ID_BT, &ev, (uint32_t)BTOS_TASK_MAX_DELAY);
+    return bt_commit_event(&ev);
 }
 
 uint8_t lisa_ble_netcfg_send_custom_data(uint8_t conidx, uint16_t length, uint8_t *value)

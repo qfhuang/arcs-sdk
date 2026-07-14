@@ -8,3 +8,4 @@ BLE 示例
 
     peripheral/broadcaster/README.rst
     peripheral/custom_service/README.rst
+    central/client/README.rst

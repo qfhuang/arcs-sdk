@@ -13,10 +13,16 @@ if (CONFIG_LISA_BLUETOOTH)
         .
     )
 
+    listenai_library_sources(
+        lisa_ble_client.c
+        lisa_bluetooth_state.c
+    )
+
     if (CONFIG_LISA_BLUETOOTH_BUILD_IPC_CLIENT)
         # IPC caller: forward Bluetooth API calls to the peer image.
         listenai_library_sources(
             lisa_ble_api_ipc.c
+            lisa_ble_client_stack_ipc.c
         )
 
         if (CONFIG_LISA_BLUETOOTH_CLASSIC)
@@ -35,10 +41,12 @@ if (CONFIG_LISA_BLUETOOTH)
         listenai_library_sources(
             bt_app_user.c
             bt_ble_user.c
+            bt_stack_upper.c
             storage/bt_paired_storage.c
             bt_stack_cfg.c
             lisa_bluetooth.c
             lisa_ble_api_local.c
+            lisa_ble_client_stack_local.c
         )
 
         if (CONFIG_LISA_BLUETOOTH_STORAGE_KV)

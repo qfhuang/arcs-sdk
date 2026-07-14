@@ -45,10 +45,8 @@ extern "C" {
     pub fn lisa_bluetooth_init(cb: Option<EnableCmpCb>) -> c_int;
     /// Queue an advertising-start request for set `adv_id`, type `ADV_*`.
     ///
-    /// NOTE: despite the lisa_ble_api.h doc comment ("0 on success"), the
-    /// local-stack implementation returns the FreeRTOS event-post result:
-    /// `1` (`pdTRUE`) when the request was enqueued for the BT task, `0`
-    /// (`pdFALSE`, queue full/missing) or `0xff` (alloc failure) on error.
+    /// Returns 0 when the request was enqueued for the BT task and a non-zero
+    /// error otherwise.
     /// Actual advertising start/failure is reported asynchronously.
     pub fn lisa_ble_adv_start(adv_id: u8, adv_type: u8) -> u8;
     /// Queue an advertising-stop request for set `adv_id`. Same return

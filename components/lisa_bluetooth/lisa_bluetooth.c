@@ -11,8 +11,10 @@
 
 #include "bt_api.h"
 #include "bt_app_hal.h"
+#include "bt_stack_upper.h"
 #include "btos_al.h"
 #include "lisa_ble_api.h"
+#include "lisa_bluetooth_state.h"
 #include "lisa_bt_classic_api.h"
 #include "bt_stack_cfg.h"
 #include "storage/bt_paired_storage.h"
@@ -55,18 +57,10 @@ static TimerHandle_t g_inquiry_timer = NULL;
 static volatile bool g_inquiry_active = false;
 
 typedef enum {
-    LISA_BT_STATE_CLOSED = 0,
-    LISA_BT_STATE_OPENING,
-    LISA_BT_STATE_OPENED,
-    LISA_BT_STATE_CLOSING,
-} lisa_bluetooth_state_t;
-
-typedef enum {
     LISA_BT_INIT_WAITING = 0,
     LISA_BT_INIT_TIMED_OUT,
     LISA_BT_INIT_COMPLETED,
 } lisa_bluetooth_init_wait_state_t;
-
 static bool g_bluetooth_opened = false;
 static bool g_bluetooth_init_started = false;
 static bool g_bluetooth_initialized = false;
@@ -86,15 +80,14 @@ extern uint8_t lm_get_link_id(struct bd_addr *p_bd_addr);
 extern uint8_t gapc_get_conidx(uint16_t conhdl);
 #if CONFIG_LISA_BLUETOOTH_CLASSIC
 extern void bt_gap_delete_bond(gap_bdaddr_t *bdaddr);
-extern void bt_stack_bt_register_inquiry_stop_cb(void (*cb)(int16_t status));
-extern void bt_stack_bt_register_connect_fail_cb(void (*cb)(uint8_t actv_id, int16_t status));
-extern void bt_stack_bt_register_connect_actv_cb(void (*cb)(uint8_t actv, int16_t status));
-extern void bt_stack_bt_register_link_auth_fail_cb(void (*cb)(uint8_t conidx, uint8_t reason));
 #endif
 extern void app_bt_register_close_cmp_cb(void (*cb)(uint8_t type, uint8_t status)) __attribute__((weak));
 
 static void lisa_bluetooth_finish_close(uint8_t status);
 static int lisa_bluetooth_request_stack_close(void);
+static int lisa_bluetooth_enable_page_scan(void);
+static void lisa_bluetooth_complete_open(int status);
+static const bt_stack_upper_ops_t g_bt_stack_upper_ops;
 
 static void lisa_bluetooth_finish_init(int status)
 {
@@ -817,13 +810,16 @@ void lisa_ble_notify_enable_cmp(uint16_t status)
 
 #if !CONFIG_LISA_BLUETOOTH_CLASSIC
     if (g_bluetooth_state == LISA_BT_STATE_OPENING) {
-        lisa_bluetooth_finish_init(status);
+        lisa_bluetooth_complete_open(status);
     }
 #endif
 }
 
 void lisa_ble_notify_connected(uint8_t conidx, uint16_t conhdl, const gap_bdaddr_t *peer_addr)
 {
+    LISA_LOGI(TAG, "BLE connection indication: conidx=%u state=%d callback=%u",
+              conidx, (int)g_bluetooth_state, g_ble_conn_cb != NULL);
+
     if (g_bluetooth_state == LISA_BT_STATE_CLOSING) {
         return;
     }
@@ -975,12 +971,12 @@ void lisa_bt_classic_notify_disconnected(uint8_t conidx, uint16_t conhdl, uint16
 {
     g_classic_connecting = false;
 
-    if (g_bluetooth_state == LISA_BT_STATE_CLOSING) {
+    if (!lisa_bluetooth_is_opened()) {
         return;
     }
 
-    if (g_bluetooth_state != LISA_BT_STATE_OPENED) {
-        return;
+    if (lisa_bluetooth_enable_page_scan() == 0) {
+        LISA_LOGI(TAG, "Classic disconnected, page scan requested");
     }
 
     if (s_bt_classic_disc_cb) {
@@ -1073,12 +1069,7 @@ int lisa_bluetooth_init(lisa_bluetooth_enable_cmp_cb_t cb)
     __atomic_store_n(&g_bluetooth_init_result, -EINPROGRESS, __ATOMIC_RELEASE);
     __atomic_store_n(&g_bluetooth_init_wait_state, LISA_BT_INIT_WAITING, __ATOMIC_RELEASE);
     g_bluetooth_opened = false;
-#if CONFIG_LISA_BLUETOOTH_CLASSIC
-    bt_stack_bt_register_inquiry_stop_cb(lisa_bluetooth_handle_inquiry_stopped);
-    bt_stack_bt_register_connect_fail_cb(lisa_bluetooth_handle_connect_failed);
-    bt_stack_bt_register_connect_actv_cb(lisa_bluetooth_handle_connect_actv);
-    bt_stack_bt_register_link_auth_fail_cb(lisa_bluetooth_handle_link_auth_failed);
-#endif
+    bt_stack_upper_register(&g_bt_stack_upper_ops);
     if (app_bt_register_close_cmp_cb) {
         app_bt_register_close_cmp_cb(lisa_bluetooth_handle_close_cmp);
     }
@@ -1128,6 +1119,7 @@ task_create_failed:
         g_bluetooth_initialized = false;
         g_bluetooth_opened = false;
         g_bluetooth_state = LISA_BT_STATE_CLOSED;
+        bt_stack_upper_register(NULL);
         lisa_semaphore_delete(init_sem);
         __atomic_store_n(&g_bluetooth_init_started, false, __ATOMIC_RELEASE);
         return -1;
@@ -1170,48 +1162,118 @@ task_create_failed:
     return 0;
 }
 
-void lisa_bluetooth_notify_classic_enabled(uint16_t status)
+static int lisa_bluetooth_enable_page_scan(void)
 {
-    int ret;
+    int ret = lisa_bt_scan(LISA_BLUETOOTH_PAGE_SCAN_ENABLE);
 
+    if (ret != 0) {
+        LISA_LOGE(TAG, "Bluetooth page scan enable failed:%d", ret);
+    }
+
+    return ret;
+}
+
+static void lisa_bluetooth_complete_open(int status)
+{
+    if (!g_bluetooth_initialized) {
+        lisa_bluetooth_finish_init(status);
+        return;
+    }
+
+    g_bluetooth_opened = status == 0;
+    g_bluetooth_state = status == 0 ? LISA_BT_STATE_OPENED : LISA_BT_STATE_CLOSED;
+}
+
+static int lisa_bluetooth_finalize_stack_open(int status)
+{
+#if CONFIG_LISA_BLUETOOTH_CLASSIC
+    if (status == 0) {
+        status = lisa_bluetooth_enable_page_scan();
+    }
+#endif
+    lisa_bluetooth_complete_open(status);
+    return status == 0 ? 0 : -1;
+}
+
+static void lisa_bluetooth_handle_classic_enabled(uint16_t status)
+{
     if (g_bluetooth_state != LISA_BT_STATE_OPENING) {
         return;
     }
 
     if (status != 0) {
         LISA_LOGE(TAG, "Bluetooth classic enable failed:%d", status);
-        if (!g_bluetooth_initialized) {
-            lisa_bluetooth_finish_init(status);
-        } else {
-            g_bluetooth_opened = false;
-            g_bluetooth_state = LISA_BT_STATE_CLOSED;
-        }
-        return;
     }
 
-    ret = lisa_bt_scan(LISA_BLUETOOTH_PAGE_SCAN_ENABLE);
-    if (ret != 0) {
-        LISA_LOGE(TAG, "Bluetooth open page scan failed:%d", ret);
-        if (!g_bluetooth_initialized) {
-            lisa_bluetooth_finish_init(ret);
-        } else {
-            g_bluetooth_opened = false;
-            g_bluetooth_state = LISA_BT_STATE_CLOSED;
-        }
-        return;
-    }
-
-    if (!g_bluetooth_initialized) {
-        lisa_bluetooth_finish_init(0);
-    } else {
-        g_bluetooth_opened = true;
-        g_bluetooth_state = LISA_BT_STATE_OPENED;
-    }
+    (void)lisa_bluetooth_finalize_stack_open(status);
 }
+
+void lisa_bluetooth_notify_classic_enabled(uint16_t status)
+{
+    lisa_bluetooth_handle_classic_enabled(status);
+}
+
+static void lisa_bluetooth_handle_classic_profile(
+    uint8_t conidx, bt_stack_upper_profile_t profile, bool connected)
+{
+    int lisa_profile;
+
+    switch (profile) {
+        case BT_STACK_UPPER_PROFILE_A2DP:
+            lisa_profile = LISA_BT_PROFILE_A2DP;
+            break;
+        case BT_STACK_UPPER_PROFILE_HFP:
+            lisa_profile = LISA_BT_PROFILE_HFP;
+            break;
+        default:
+            return;
+    }
+
+    lisa_bt_classic_notify_profile(conidx, lisa_profile, connected);
+}
+
+static void lisa_bluetooth_handle_paired_record(
+    const gap_bdaddr_t *peer_addr, bt_stack_upper_transport_t transport)
+{
+    uint8_t lisa_transport;
+
+    switch (transport) {
+        case BT_STACK_UPPER_TRANSPORT_BLE:
+            lisa_transport = BT_PAIRED_TRANSPORT_BLE;
+            break;
+        case BT_STACK_UPPER_TRANSPORT_CLASSIC:
+            lisa_transport = BT_PAIRED_TRANSPORT_CLASSIC;
+            break;
+        default:
+            return;
+    }
+
+    bt_paired_record_update(peer_addr, lisa_transport);
+}
+
+static const bt_stack_upper_ops_t g_bt_stack_upper_ops = {
+    .ble_enabled = lisa_ble_notify_enable_cmp,
+    .ble_connected = lisa_ble_notify_connected,
+    .ble_disconnected = lisa_ble_notify_disconnected,
+    .ble_bond = lisa_ble_notify_bond,
+    .ble_key_request = lisa_ble_notify_key_req,
+#if CONFIG_LISA_BLUETOOTH_CLASSIC
+    .classic_enabled = lisa_bluetooth_handle_classic_enabled,
+    .classic_connected = lisa_bt_classic_notify_connected,
+    .classic_disconnected = lisa_bt_classic_notify_disconnected,
+    .classic_inquiry_stopped = lisa_bluetooth_handle_inquiry_stopped,
+    .classic_connect_failed = lisa_bluetooth_handle_connect_failed,
+    .classic_connect_activity = lisa_bluetooth_handle_connect_actv,
+    .classic_link_auth_failed = lisa_bluetooth_handle_link_auth_failed,
+    .classic_avrcp_key = lisa_bt_classic_notify_avrcp_key,
+    .classic_avrcp_event = lisa_bt_classic_notify_avrcp_event,
+    .classic_profile = lisa_bluetooth_handle_classic_profile,
+#endif
+    .paired_record = lisa_bluetooth_handle_paired_record,
+};
 
 int lisa_bluetooth_open(void)
 {
-    int ret;
     bool was_opened;
 
     if (g_bluetooth_state == LISA_BT_STATE_CLOSING) {
@@ -1244,13 +1306,13 @@ int lisa_bluetooth_open(void)
     g_bluetooth_state = LISA_BT_STATE_OPENING;
     g_bluetooth_opened = false;
 
-#if CONFIG_LISA_BLUETOOTH_CLASSIC
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
-    if (stack_env->bt_open == BT_STATE_OPENED) {
-        lisa_bluetooth_notify_classic_enabled(0);
-        return lisa_bluetooth_is_opened() ? 0 : -1;
+    bool stack_opened = stack_env != NULL &&
+                        stack_env->bt_open == BT_STATE_OPENED;
+
+    if (stack_opened) {
+        return lisa_bluetooth_finalize_stack_open(0);
     }
-#endif
 
     if (app_bt_open(0) != pdTRUE) {
         LISA_LOGE(TAG, "Failed to send Bluetooth open event");

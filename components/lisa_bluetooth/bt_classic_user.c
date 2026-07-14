@@ -30,7 +30,7 @@
 
 #include "bt_stack_cfg.h"
 #include "bt_stack_hal.h"
-#include "lisa_bluetooth.h"
+#include "bt_stack_upper.h"
 
 #if BT_STACK_PRESENT
 #include "bt_a2dp.h"
@@ -39,8 +39,6 @@
 #include "bt_hfp.h"
 #include "bt_call_hal.h"
 
-extern void bt_paired_record_update(const gap_bdaddr_t *addr, uint8_t transport);
-
 __attribute__((weak)) void bt_audio_adapter_a2dp_media_rsp(uint8_t conidx, uint8_t *data, uint16_t status)
 {
     (void)conidx;
@@ -48,17 +46,8 @@ __attribute__((weak)) void bt_audio_adapter_a2dp_media_rsp(uint8_t conidx, uint8
     (void)status;
 }
 
-typedef void (*bt_stack_bt_inquiry_stop_cb_t)(int16_t status);
-typedef void (*bt_stack_bt_connect_fail_cb_t)(uint8_t actv_id, int16_t status);
-typedef void (*bt_stack_bt_connect_actv_cb_t)(uint8_t actv, int16_t status);
-typedef void (*bt_stack_bt_link_auth_fail_cb_t)(uint8_t conidx, uint8_t reason);
-
 static gap_bdaddr_t s_classic_peer_addr;
 static bool s_classic_peer_valid;
-static bt_stack_bt_inquiry_stop_cb_t s_bt_inquiry_stop_cb;
-static bt_stack_bt_connect_fail_cb_t s_bt_connect_fail_cb;
-static bt_stack_bt_connect_actv_cb_t s_bt_connect_actv_cb;
-static bt_stack_bt_link_auth_fail_cb_t s_bt_link_auth_fail_cb;
 static bool s_profile_connect_pending;
 static uint8_t s_profile_connect_conidx;
 
@@ -417,32 +406,12 @@ void bt_stack_classic_enable_cmp(uint16_t status)
     if (status == 0) {
         stack_env->bt_open = BT_STATE_OPENED;
     }
-    lisa_bluetooth_notify_classic_enabled(status);
+    bt_stack_upper_classic_enabled(status);
     CLOGD("bt classic enable cmp, status:%d", status);
 }
 
 ///actv         0:stop, 1:start
 ///resquester   0:auto, 1:user
-void bt_stack_bt_register_inquiry_stop_cb(bt_stack_bt_inquiry_stop_cb_t cb)
-{
-    s_bt_inquiry_stop_cb = cb;
-}
-
-void bt_stack_bt_register_connect_fail_cb(bt_stack_bt_connect_fail_cb_t cb)
-{
-    s_bt_connect_fail_cb = cb;
-}
-
-void bt_stack_bt_register_connect_actv_cb(bt_stack_bt_connect_actv_cb_t cb)
-{
-    s_bt_connect_actv_cb = cb;
-}
-
-void bt_stack_bt_register_link_auth_fail_cb(bt_stack_bt_link_auth_fail_cb_t cb)
-{
-    s_bt_link_auth_fail_cb = cb;
-}
-
 void bt_stack_bt_actv_ind(uint8_t actv, uint8_t type, uint8_t actv_id, uint8_t resquester, int16_t status)
 {
     switch(type)
@@ -450,19 +419,17 @@ void bt_stack_bt_actv_ind(uint8_t actv, uint8_t type, uint8_t actv_id, uint8_t r
         case GAPM_ACTV_TYPE_DISCOVERY :
         {
             CLOGD("bt actv stop:act-type-id:%d-%d-%d,req:%d,sta:0x%x", actv, type, actv_id, resquester, status);
-            if (actv == 0 && s_bt_inquiry_stop_cb) {
-                s_bt_inquiry_stop_cb(status);
+            if (actv == 0) {
+                bt_stack_upper_classic_inquiry_stopped(status);
             }
         }
         break;
         case GAPM_ACTV_TYPE_CONNECT:
         {
             CLOGD("bt actv:act-type-id:%d-%d-%d,req:%d,sta:0x%x", actv, type, actv_id, resquester, status);
-            if (s_bt_connect_actv_cb) {
-                s_bt_connect_actv_cb(actv, status);
-            }
-            if (status == 0x4c && s_bt_connect_fail_cb) {
-                s_bt_connect_fail_cb(actv_id, status);
+            bt_stack_upper_classic_connect_activity(actv, status);
+            if (status == 0x4c) {
+                bt_stack_upper_classic_connect_failed(actv_id, status);
             }
         }
         break;
@@ -529,7 +496,7 @@ void bt_stack_classic_conn_ind(uint8_t conidx, uint16_t conhdl, gap_bdaddr_t *pe
         bt_classic_scan_enable(BT_GAP_SCAN_DIS);
     }
 
-    lisa_bt_classic_notify_connected(conidx, conhdl, peer_addr);
+    bt_stack_upper_classic_connected(conidx, conhdl, peer_addr);
 }
 
 /**
@@ -539,7 +506,6 @@ void bt_stack_classic_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
 {
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
 
-    lisa_bt_classic_notify_disconnected(conidx, conhdl, reason);
     uint16_t flags = 0;
     uint8_t disc = 0;
     uint16_t uuid[2];
@@ -571,9 +537,7 @@ void bt_stack_classic_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
         bt_stack_if_close_discon(0);
     }
 
-#if (BT_STACK_CLASSIC_ROLE == BT_STACK_CLASSIC_SINK)
-    bt_classic_scan_enable(3);
-#endif
+    bt_stack_upper_classic_disconnected(conidx, conhdl, reason);
 
 }
 
@@ -599,7 +563,8 @@ void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status)
     if (info == GAP_BT_LINK_AUTH_REQ && value == 0) {
         bt_gap_save_lk_mem_to_nvs(conidx);
         if (s_classic_peer_valid) {
-            bt_paired_record_update(&s_classic_peer_addr, BT_PAIRED_TRANSPORT_CLASSIC);
+            bt_stack_upper_paired_record(
+                &s_classic_peer_addr, BT_STACK_UPPER_TRANSPORT_CLASSIC);
         }
     }
     
@@ -638,9 +603,7 @@ void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status)
                     }
                 }
                 CLOGD("bt link auth failed, reason:0x%x", value);
-                if (s_bt_link_auth_fail_cb) {
-                    s_bt_link_auth_fail_cb(conidx, value);
-                }
+                bt_stack_upper_classic_link_auth_failed(conidx, value);
             }
         }break;
         case GAP_PAIRING_FAILED :
@@ -743,7 +706,8 @@ static void a2dp_connect_cmp(uint8_t conidx, uint16_t status)
 #endif
     }
 
-    lisa_bt_classic_notify_profile(conidx, LISA_BT_PROFILE_A2DP, true);
+    bt_stack_upper_classic_profile(
+        conidx, BT_STACK_UPPER_PROFILE_A2DP, true);
 }
 
 static void a2dp_disconnect_cmp(uint8_t conidx, uint16_t status)
@@ -754,7 +718,8 @@ static void a2dp_disconnect_cmp(uint8_t conidx, uint16_t status)
     bt_stack_a2dp_connection_update(conidx, false);
 #endif
 
-    lisa_bt_classic_notify_profile(conidx, LISA_BT_PROFILE_A2DP, false);
+    bt_stack_upper_classic_profile(
+        conidx, BT_STACK_UPPER_PROFILE_A2DP, false);
 }
 
 static void a2dp_start_ind(uint8_t conidx, uint8_t codec, uint8_t ch, uint16_t sample_rate)
@@ -904,7 +869,7 @@ static void avrcp_avrcp_press_ind(uint8_t conidx, uint8_t key_type, uint8_t key_
 {
     CLOGI("avrcp press ind,idx:%d,key:0x%x-0x%x-0x%x", conidx, key_type, key_id, key_value);
     if (key_type == BT_AVRCP_KEY_RELEASED) {
-        lisa_bt_classic_notify_avrcp_key(conidx, key_id);
+        bt_stack_upper_classic_avrcp_key(conidx, key_id);
     }
     switch(key_id)
     {
@@ -955,7 +920,8 @@ static void avrcp_avrcp_press_ind(uint8_t conidx, uint8_t key_type, uint8_t key_
 static void avrcp_notify_ind(uint8_t conidx, uint8_t c_r, uint8_t event_id, uint8_t event_value)
 {
     CLOGI("avrcp notify ind,c_r:%d,event_id:0x%x-0x%x", c_r, event_id, event_value);
-    lisa_bt_classic_notify_avrcp_event(conidx, c_r, event_id, event_value);
+    bt_stack_upper_classic_avrcp_event(
+        conidx, c_r, event_id, event_value);
     if(c_r == 1)//response
     {
         switch(event_id)
@@ -1059,7 +1025,8 @@ static void hfp_connect_cmp(uint8_t conidx, uint8_t type, uint16_t status)
     bt_stack_hfp_connection_update(conidx, true);
 #endif
 
-    lisa_bt_classic_notify_profile(conidx, LISA_BT_PROFILE_HFP, true);
+    bt_stack_upper_classic_profile(
+        conidx, BT_STACK_UPPER_PROFILE_HFP, true);
 }
 
 static void hfp_disconnect_cmp(uint8_t conidx, uint16_t status)
@@ -1070,7 +1037,8 @@ static void hfp_disconnect_cmp(uint8_t conidx, uint16_t status)
     bt_stack_hfp_connection_update(conidx, false);
 #endif
 
-    lisa_bt_classic_notify_profile(conidx, LISA_BT_PROFILE_HFP, false);
+    bt_stack_upper_classic_profile(
+        conidx, BT_STACK_UPPER_PROFILE_HFP, false);
 }
 
 void hfp_aud_start_ind(uint8_t conidx, uint16_t codec, uint16_t status)

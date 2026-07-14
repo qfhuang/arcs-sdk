@@ -19,11 +19,10 @@ pub use crate::sys::bt::{
     FLAG_SIMUL_LE_BREDR,
 };
 
-/// Map a `lisa_ble_adv_*` event-post result to `Result`. The local stack
-/// returns `pdTRUE` (1) when the request was enqueued; `0` (`pdFALSE`) or
-/// `0xff` (alloc failure) signal it could not be posted.
+/// Map a `lisa_ble_adv_*` event-post result to `Result`. The unified BLE API
+/// returns 0 when the request was enqueued and a non-zero error otherwise.
 fn check(ret: u8) -> Result<()> {
-    if ret == 1 {
+    if ret == 0 {
         Ok(())
     } else {
         Err(Error::Io(ret as i32))
@@ -92,5 +91,22 @@ impl Bluetooth {
     /// Stop the default advertising set (id 0).
     pub fn stop_advertising(&self) -> Result<()> {
         self.stop_advertising_set(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check;
+    use crate::Error;
+
+    #[test]
+    fn event_post_zero_is_success() {
+        assert_eq!(check(0), Ok(()));
+    }
+
+    #[test]
+    fn event_post_errors_are_preserved() {
+        assert_eq!(check(1), Err(Error::Io(1)));
+        assert_eq!(check(0xff), Err(Error::Io(0xff)));
     }
 }
