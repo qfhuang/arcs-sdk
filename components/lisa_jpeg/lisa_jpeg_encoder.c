@@ -20,8 +20,12 @@
 #define CSK_JPEG_BLOCK_ALIGN(a,b)        ((((a)+(b)-1)/(b))*(b))
 #define CSK_JPEG_BLOCK_BASIC_PIXEL_NUM   8
 
-/* 使用软件MCU格式转换（设置为1）或硬件DMA2D转换（设置为0）*/
+/* 使用软件MCU格式转换或硬件DMA2D转换。*/
+#ifdef CONFIG_LISA_JPEG_ENCODER_SOFTWARE_MCU_CONVERSION
+#define USE_SOFTWARE_MCU_CONVERSION      1
+#else
 #define USE_SOFTWARE_MCU_CONVERSION      0
+#endif
 
 struct lisa_jpeg_encoder_tables {
     uint32_t qtable[LISA_JPEG_ENCODER_QTABLE_WORDS];

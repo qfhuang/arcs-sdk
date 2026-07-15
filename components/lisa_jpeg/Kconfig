@@ -22,6 +22,14 @@ config LISA_JPEG_DECODER_WAIT_TIMEOUT_US
 	  Timeout for waiting JPEG decode DMA completion.
 	  Shorter timeout avoids long stalls on occasional hardware timeout.
 
+config LISA_JPEG_ENCODER_SOFTWARE_MCU_CONVERSION
+	bool "Use software MCU conversion for JPEG encoder"
+	default y
+	help
+	  Convert encoder input into JPEG MCU layout in software instead of using
+	  DMA2D image conversion. This keeps the encoder path independent from
+	  DMA2D format conversion by default.
+
 config LISA_JPEG_ENCODE_GPDMA_IN_CH
 	int "JPEG encode GPDMA input channel"
 	range 0 15
