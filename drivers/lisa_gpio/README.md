@@ -40,7 +40,7 @@ int lisa_gpio_write_pin(lisa_device_t *dev, uint32_t pin, uint32_t value);
 ### 中断管理
 
 ```c
-int lisa_gpio_configure_irq(lisa_device_t *dev, uint32_t pin, lisa_gpio_irq_mode_t mode, 
+int lisa_gpio_configure_irq(lisa_device_t *dev, uint32_t pin, lisa_gpio_irq_mode_t mode,
                             lisa_gpio_irq_callback_t callback, void *user_data);
 int lisa_gpio_enable_irq(lisa_device_t *dev, uint32_t pin);
 int lisa_gpio_disable_irq(lisa_device_t *dev, uint32_t pin);
@@ -184,6 +184,19 @@ void lisa_gpiob_pinmux()
 2. **中断回调**: 在中断上下文执行，应保持简短快速
 3. **线程安全**: 驱动内部使用互斥锁保护中断配置操作
 4. **设备初始化**: 使用前需确保设备已正确初始化
+5. **Venusa特殊说明**: SDIO可以作为GPIO使用，注意事项如下：
+   * 参考`lisa_pinmux/README.md`中说明，将SDIO引脚复用为GPIO ；
+   * 通过 `"gpiob"` 设备访问，对应关系如下：
+
+   | SDIO 引脚 | GPIOB 引脚 |
+   |-----------|------------|
+   | SDIO_CLK  | GPIOB 10   |
+   | SDIO_CMD  | GPIOB 11   |
+   | SDIO_DAT0 | GPIOB 12   |
+   | SDIO_DAT1 | GPIOB 13   |
+   | SDIO_DAT2 | GPIOB 14   |
+   | SDIO_DAT3 | GPIOB 15   |
+
 
 ## 文件说明
 

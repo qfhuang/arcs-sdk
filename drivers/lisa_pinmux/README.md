@@ -136,8 +136,35 @@ void IOMuxManager_PinConfigure(pad_group, pin_number, function);
 - `pad_group`: 引脚组，可选值：
   - `CSK_IOMUX_PAD_A` - PAD_A 组
   - `CSK_IOMUX_PAD_B` - PAD_B 组
-- `pin_number`: 引脚编号（0-31）
+  - `CSK_IOMUX_PAD_SDIO` - SDIO 组 ( **ARCS不支持, Venusa 支持** )
+- `pin_number`: 引脚编号（0-31, 具体值参考芯片手册）
 - `function`: 功能码（0-31，具体值参考芯片手册）
+
+#### Venusa SDIO 引脚作为 GPIO 使用
+
+Venusa 的 SDIO 引脚需要通过 `CSK_IOMUX_PAD_SDIO` 配置为 GPIO 功能。各 SDIO 引脚对应的 `pin_number` 和 GPIOB 引脚如下：
+
+| SDIO 引脚 | `pin_number` | GPIOB 引脚 |
+|-----------|--------------|------------|
+| SDIO_CLK  | 0            | GPIOB 10   |
+| SDIO_CMD  | 1            | GPIOB 11   |
+| SDIO_DAT0 | 2            | GPIOB 12   |
+| SDIO_DAT1 | 3            | GPIOB 13   |
+| SDIO_DAT2 | 4            | GPIOB 14   |
+| SDIO_DAT3 | 5            | GPIOB 15   |
+
+例如，将全部 SDIO 引脚配置为 GPIO 功能：
+
+```c
+IOMuxManager_PinConfigure(CSK_IOMUX_PAD_SDIO, 0, CSK_IOMUX_FUNC_ALTER1); // SDIO_CLK  -> GPIOB 10
+IOMuxManager_PinConfigure(CSK_IOMUX_PAD_SDIO, 1, CSK_IOMUX_FUNC_ALTER1); // SDIO_CMD  -> GPIOB 11
+IOMuxManager_PinConfigure(CSK_IOMUX_PAD_SDIO, 2, CSK_IOMUX_FUNC_ALTER1); // SDIO_DAT0 -> GPIOB 12
+IOMuxManager_PinConfigure(CSK_IOMUX_PAD_SDIO, 3, CSK_IOMUX_FUNC_ALTER1); // SDIO_DAT1 -> GPIOB 13
+IOMuxManager_PinConfigure(CSK_IOMUX_PAD_SDIO, 4, CSK_IOMUX_FUNC_ALTER1); // SDIO_DAT2 -> GPIOB 14
+IOMuxManager_PinConfigure(CSK_IOMUX_PAD_SDIO, 5, CSK_IOMUX_FUNC_ALTER1); // SDIO_DAT3 -> GPIOB 15
+```
+
+配置后通过 `"gpiob"` 设备和对应的 GPIOB 引脚编号使用 `lisa_gpio` API。SDIO 与 GPIO 功能不能同时使用，启用 GPIO 功能前应确保 SDMMC/SDIO 驱动未占用这些引脚。
 
 ### AON_IOMuxManager_PinConfigure
 

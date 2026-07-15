@@ -9,3 +9,4 @@ GPIO 示例
     output_basic/README.md
     input_basic/README.md
     interrupt/README.md
+    sdio_as_gpio/README.md
