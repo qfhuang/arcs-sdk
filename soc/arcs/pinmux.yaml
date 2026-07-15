@@ -1,0 +1,2802 @@
+# LS26XX 引脚复用配置文件
+#
+# 本文件由 csv_to_pinmux.py 自动生成
+# 源文件: arcs_pinmux.xlsx
+#
+# 字段说明:
+#   soc: 芯片型号标识
+#   description: 配置文件的描述信息
+#   pin_functions: 引脚功能定义列表,key 为引脚名称(如 PA00, PA01 等)
+#
+# 每个引脚功能包含以下字段:
+#   - function: 功能名称,表示该引脚在此复用模式下的功能标识
+#   - peripheral: 外设类型(GPIO/UART/SPI/JTAG 等)
+#   - instance: 外设实例名称,区分同类型的不同外设(如 UART0/UART1/UART2)
+#   - signal: 信号名称,表示该引脚在外设中的具体信号线(如 RX/TX/CLK/CS 等)
+#   - fun_index: 功能索引,对应硬件寄存器中的复用功能选择值(0-31)
+#   - aon_fun_index: AON 域功能索引,对应 AON 域硬件寄存器的复用功能选择值(0-31)
+#                    注意:fun_index 和 aon_fun_index 互斥,每个功能只能配置其中一个
+#
+
+soc: LS26XX
+description: LS26XX 系列芯片引脚复用配置
+pin_functions:
+  PA00:
+    functions:
+    - function: jtag_tck
+      peripheral: JTAG
+      instance: JTAG
+      signal: TCK
+      fun_index: 0
+    - function: gpioa_00
+      peripheral: GPIO
+      instance: GPIOA
+      signal: GPIO_A_00
+      fun_index: 1
+    - function: uart0_rxd
+      peripheral: UART
+      instance: UART0
+      signal: RX
+      fun_index: 2
+    - function: uart1_cts_n
+      peripheral: UART
+      instance: UART1
+      signal: CTS
+      fun_index: 3
+    - function: uart2_cts_n
+      peripheral: UART
+      instance: UART2
+      signal: CTS
+      fun_index: 4
+    - function: spi0_cs_n
+      peripheral: SPI
+      instance: SPI0
+      signal: CS
+      fun_index: 5
+    - function: spi1_wp_n
+      peripheral: SPI
+      instance: SPI1
+      signal: WP
+      fun_index: 6
+    - function: spi2_miso
+      peripheral: SPI
+      instance: SPI2
+      signal: MISO
+      fun_index: 7
+    - function: i2c0_scl
+      peripheral: I2C
+      instance: I2C0
+      signal: SCL
+      fun_index: 8
+    - function: i2s0_bck
+      peripheral: I2S
+      instance: I2S0
+      signal: BCLK
+      fun_index: 9
+    - function: i2s1_bck
+      peripheral: I2S
+      instance: I2S1
+      signal: BCLK
+      fun_index: 10
+    - function: gpt_pwm_0
+      peripheral: PWM
+      instance: CH0
+      signal: OUT
+      fun_index: 12
+    - function: vic_pixel_data8
+      peripheral: DVP
+      instance: DVP
+      signal: VIC_PIXEL_DATA8
+      fun_index: 16
+    - function: qspi_lcd_io2
+      peripheral: QSPI_LCD
+      instance: QSPI_LCD
+      signal: IO2
+      fun_index: 30
+  PA01:
+    functions:
+    - function: jtag_tms
+      peripheral: JTAG
+      instance: JTAG
+      signal: TMS
+      fun_index: 0
+    - function: gpioa_01
+      peripheral: GPIO
+      instance: GPIOA
+      signal: GPIO_A_01
+      fun_index: 1
+    - function: uart0_txd
+      peripheral: UART
+      instance: UART0
+      signal: TX
+      fun_index: 2
+    - function: uart1_rts_n
+      peripheral: UART
+      instance: UART1
+      signal: RTS
+      fun_index: 3
+    - function: uart2_rts_n
+      peripheral: UART
+      instance: UART2
+      signal: RTS
+      fun_index: 4
+    - function: spi0_miso
+      peripheral: SPI
+      instance: SPI0
+      signal: MISO
+      fun_index: 5
+    - function: spi1_cs_n
+      peripheral: SPI
+      instance: SPI1
+      signal: CS
+      fun_index: 6
+    - function: spi2_mosi
+      peripheral: SPI
+      instance: SPI2
+      signal: MOSI
+      fun_index: 7
+    - function: i2c0_sda
+      peripheral: I2C
+      instance: I2C0
+      signal: SDA
+      fun_index: 8
+    - function: i2s0_lrck
+      peripheral: I2S
+      instance: I2S0
+      signal: LRCK
+      fun_index: 9
+    - function: i2s1_lrck
+      peripheral: I2S
+      instance: I2S1
+      signal: LRCK
+      fun_index: 10
+    - function: gpt_pwm_1
+      peripheral: PWM
+      instance: CH1
+      signal: OUT
+      fun_index: 12
+    - function: vic_pixel_data9
+      peripheral: DVP
+      instance: DVP
+      signal: VIC_PIXEL_DATA9
+      fun_index: 16
+    - function: qspi_lcd_cs
+      peripheral: QSPI_LCD
+      instance: QSPI_LCD
+      signal: CS
+      fun_index: 30
+  PA02:
+    note:
+      type: warning
+      text: "此引脚为芯片 Boot 烧录口（UART0 RX），建议保留用于 UART0 功能，通常作为 C 核日志接收口使用。复用为其他功能将导致固件烧录及 C 核日志不可用"
+    functions:
+    - function: gpioa_02
+      peripheral: GPIO
+      instance: GPIOA
+      signal: GPIO_A_02
+      fun_index: 0
+    - function: uart0_rxd
+      peripheral: UART
+      instance: UART0
+      signal: RX
+      fun_index: 2
+    - function: uart1_txd
+      peripheral: UART
+      instance: UART1
+      signal: TX
+      fun_index: 3
+    - function: uart2_txd
+      peripheral: UART
+      instance: UART2
+      signal: TX
+      fun_index: 4
+    - function: spi0_mosi
+      peripheral: SPI
+      instance: SPI0
+      signal: MOSI
+      fun_index: 5
+    - function: spi1_miso
+      peripheral: SPI
+      instance: SPI1
+      signal: MISO
+      fun_index: 6
+    - function: spi2_clk
+      peripheral: SPI
+      instance: SPI2
+      signal: CLK
+      fun_index: 7
+    - function: i2c1_scl
+      peripheral: I2C
+      instance: I2C1
+      signal: SCL
+      fun_index: 8
+    - function: i2s0_sdin
+      peripheral: I2S
+      instance: I2S0
+      signal: SDIN
+      fun_index: 9
+    - function: i2s1_sdin
+      peripheral: I2S
+      instance: I2S1
+      signal: SDIN
+      fun_index: 10
+    - function: gpt_trigger_0
+      peripheral: CAPTURE
+      instance: CH0
+      signal: IN
+      fun_index: 11
+    - function: gpt_pwm_2
+      peripheral: PWM
+      instance: CH2
+      signal: OUT
+      fun_index: 12
+    - function: sdioh_dat3
+      peripheral: SDIO
+      instance: SDIO
+      signal: DAT3
+      fun_index: 15
+    - function: vic_pixel_data10
+      peripheral: DVP
+      instance: DVP
+      signal: VIC_PIXEL_DATA10
+      fun_index: 16
+    - function: qspi_lcd_io1
+      peripheral: QSPI_LCD
+      instance: QSPI_LCD
+      signal: IO1
+      fun_index: 30
+  PA03:
+    note:
+      type: warning
+      text: "此引脚为芯片 Boot 烧录口（UART0 TX），建议保留用于 UART0 功能，通常作为 C 核日志发送口使用。复用为其他功能将导致固件烧录及 C 核日志不可用"
+    functions:
+    - function: gpioa_03
+      peripheral: GPIO
+      instance: GPIOA
+      signal: GPIO_A_03
+      fun_index: 0
+    - function: uart0_txd
+      peripheral: UART
+      instance: UART0
+      signal: TX
+      fun_index: 2
+    - function: uart1_rxd
+      peripheral: UART
+      instance: UART1
+      signal: RX
+      fun_index: 3
+    - function: uart2_rxd
+      peripheral: UART
+      instance: UART2
+      signal: RX
+      fun_index: 4
+    - function: spi0_clk
+      peripheral: SPI
+      instance: SPI0
+      signal: CLK
+      fun_index: 5
+    - function: spi1_mosi
+      peripheral: SPI
+      instance: SPI1
+      signal: MOSI
+      fun_index: 6
+    - function: spi2_cs_n
+      peripheral: SPI
+      instance: SPI2
+      signal: CS
+      fun_index: 7
+    - function: i2c1_sda
+      peripheral: I2C
+      instance: I2C1
+      signal: SDA
+      fun_index: 8
+    - function: i2s0_sdout
+      peripheral: I2S
+      instance: I2S0
+      signal: SDOUT
+      fun_index: 9
+    - function: i2s1_sdout
+      peripheral: I2S
+      instance: I2S1
+      signal: SDOUT
+      fun_index: 10
+    - function: gpt_trigger_1
+      peripheral: CAPTURE
+      instance: CH1
+      signal: IN
+      fun_index: 11
+    - function: gpt_pwm_3
+      peripheral: PWM
+      instance: CH3
+      signal: OUT
+      fun_index: 12
+    - function: sdioh_dat2
+      peripheral: SDIO
+      instance: SDIO
+      signal: DAT2
+      fun_index: 15
+    - function: vic_pixel_data11
+      peripheral: DVP
+      instance: DVP
+      signal: VIC_PIXEL_DATA11
+      fun_index: 16
+    - function: qspi_lcd_io0
+      peripheral: QSPI_LCD
+      instance: QSPI_LCD
+      signal: IO0
+      fun_index: 30
+  PA04:
+  - function: gpioa_04
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_04
+    fun_index: 0
+  - function: jtag_tck
+    peripheral: JTAG
+    instance: JTAG
+    signal: TCK
+    fun_index: 1
+  - function: uart0_rxd
+    peripheral: UART
+    instance: UART0
+    signal: RX
+    fun_index: 2
+  - function: uart1_txd
+    peripheral: UART
+    instance: UART1
+    signal: TX
+    fun_index: 3
+  - function: uart2_txd
+    peripheral: UART
+    instance: UART2
+    signal: TX
+    fun_index: 4
+  - function: spi0_wp_n
+    peripheral: SPI
+    instance: SPI0
+    signal: WP
+    fun_index: 5
+  - function: spi1_hold_n
+    peripheral: SPI
+    instance: SPI1
+    signal: HOLD
+    fun_index: 6
+  - function: spi2_wp_n
+    peripheral: SPI
+    instance: SPI2
+    signal: WP
+    fun_index: 7
+  - function: i2c0_scl
+    peripheral: I2C
+    instance: I2C0
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_bck
+    peripheral: I2S
+    instance: I2S0
+    signal: BCLK
+    fun_index: 9
+  - function: i2s1_bck
+    peripheral: I2S
+    instance: I2S1
+    signal: BCLK
+    fun_index: 10
+  - function: gpt_trigger_2
+    peripheral: CAPTURE
+    instance: CH2
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_4
+    peripheral: PWM
+    instance: CH4
+    signal: OUT
+    fun_index: 12
+  - function: sdioh_dat1
+    peripheral: SDIO
+    instance: SDIO
+    signal: DAT1
+    fun_index: 15
+  - function: vic_pixel_data0
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA0
+    fun_index: 16
+  - function: qspi_lcd_clk
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: CLK
+    fun_index: 30
+  - function: hsync
+    peripheral: RGB
+    instance: RGB
+    signal: HSYNC
+    fun_index: 31
+  PA05:
+  - function: gpioa_05
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_05
+    fun_index: 0
+  - function: jtag_tms
+    peripheral: JTAG
+    instance: JTAG
+    signal: TMS
+    fun_index: 1
+  - function: uart0_txd
+    peripheral: UART
+    instance: UART0
+    signal: TX
+    fun_index: 2
+  - function: uart1_rxd
+    peripheral: UART
+    instance: UART1
+    signal: RX
+    fun_index: 3
+  - function: uart2_rxd
+    peripheral: UART
+    instance: UART2
+    signal: RX
+    fun_index: 4
+  - function: spi0_hold_n
+    peripheral: SPI
+    instance: SPI0
+    signal: HOLD
+    fun_index: 5
+  - function: spi1_clk
+    peripheral: SPI
+    instance: SPI1
+    signal: CLK
+    fun_index: 6
+  - function: spi2_hold_n
+    peripheral: SPI
+    instance: SPI2
+    signal: HOLD
+    fun_index: 7
+  - function: i2c0_sda
+    peripheral: I2C
+    instance: I2C0
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_lrck
+    peripheral: I2S
+    instance: I2S0
+    signal: LRCK
+    fun_index: 9
+  - function: i2s1_lrck
+    peripheral: I2S
+    instance: I2S1
+    signal: LRCK
+    fun_index: 10
+  - function: gpt_trigger_3
+    peripheral: CAPTURE
+    instance: CH3
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_5
+    peripheral: PWM
+    instance: CH5
+    signal: OUT
+    fun_index: 12
+  - function: sdioh_dat0
+    peripheral: SDIO
+    instance: SDIO
+    signal: DAT0
+    fun_index: 15
+  - function: vic_pixel_data1
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA1
+    fun_index: 16
+  - function: qspi_lcd_cs
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: CS
+    fun_index: 30
+  - function: vsync
+    peripheral: RGB
+    instance: RGB
+    signal: VSYNC
+    fun_index: 31
+  PA06:
+  - function: gpioa_06
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_06
+    fun_index: 0
+  - function: jtag_tdi
+    peripheral: JTAG
+    instance: JTAG
+    signal: TDI
+    fun_index: 1
+  - function: uart0_rxd
+    peripheral: UART
+    instance: UART0
+    signal: RX
+    fun_index: 2
+  - function: uart1_txd
+    peripheral: UART
+    instance: UART1
+    signal: TX
+    fun_index: 3
+  - function: uart2_txd
+    peripheral: UART
+    instance: UART2
+    signal: TX
+    fun_index: 4
+  - function: spi0_cs_n
+    peripheral: SPI
+    instance: SPI0
+    signal: CS
+    fun_index: 5
+  - function: spi1_wp_n
+    peripheral: SPI
+    instance: SPI1
+    signal: WP
+    fun_index: 6
+  - function: spi2_miso
+    peripheral: SPI
+    instance: SPI2
+    signal: MISO
+    fun_index: 7
+  - function: i2c1_scl
+    peripheral: I2C
+    instance: I2C1
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_sdin
+    peripheral: I2S
+    instance: I2S0
+    signal: SDIN
+    fun_index: 9
+  - function: i2s1_sdin
+    peripheral: I2S
+    instance: I2S1
+    signal: SDIN
+    fun_index: 10
+  - function: gpt_trigger_4
+    peripheral: CAPTURE
+    instance: CH4
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_6
+    peripheral: PWM
+    instance: CH6
+    signal: OUT
+    fun_index: 12
+  - function: sdioh_clk
+    peripheral: SDIO
+    instance: SDIO
+    signal: CLK
+    fun_index: 15
+  - function: vic_pixel_data2
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA2
+    fun_index: 16
+  - function: qspi_lcd_io1
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO1
+    fun_index: 30
+  - function: clk_rgb_out
+    peripheral: RGB
+    instance: RGB
+    signal: PCLK
+    fun_index: 31
+  PA07:
+  - function: gpioa_07
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_07
+    fun_index: 0
+  - function: jtag_tdo
+    peripheral: JTAG
+    instance: JTAG
+    signal: TDO
+    fun_index: 1
+  - function: uart0_rxd
+    peripheral: UART
+    instance: UART0
+    signal: RX
+    fun_index: 2
+  - function: uart1_txd
+    peripheral: UART
+    instance: UART1
+    signal: TX
+    fun_index: 3
+  - function: uart2_txd
+    peripheral: UART
+    instance: UART2
+    signal: TX
+    fun_index: 4
+  - function: spi0_miso
+    peripheral: SPI
+    instance: SPI0
+    signal: MISO
+    fun_index: 5
+  - function: spi1_cs_n
+    peripheral: SPI
+    instance: SPI1
+    signal: CS
+    fun_index: 6
+  - function: spi2_mosi
+    peripheral: SPI
+    instance: SPI2
+    signal: MOSI
+    fun_index: 7
+  - function: i2c1_sda
+    peripheral: I2C
+    instance: I2C1
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_sdout
+    peripheral: I2S
+    instance: I2S0
+    signal: SDOUT
+    fun_index: 9
+  - function: i2s1_sdout
+    peripheral: I2S
+    instance: I2S1
+    signal: SDOUT
+    fun_index: 10
+  - function: gpt_trigger_5
+    peripheral: CAPTURE
+    instance: CH5
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_7
+    peripheral: PWM
+    instance: CH7
+    signal: OUT
+    fun_index: 12
+  - function: sdioh_cmd
+    peripheral: SDIO
+    instance: SDIO
+    signal: CMD
+    fun_index: 15
+  - function: vic_pixel_data3
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA3
+    fun_index: 16
+  - function: qspi_lcd_io0
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO0
+    fun_index: 30
+  - function: de
+    peripheral: RGB
+    instance: RGB
+    signal: DE
+    fun_index: 31
+  PA08:
+  - function: jtag_tdi
+    peripheral: JTAG
+    instance: JTAG
+    signal: TDI
+    fun_index: 0
+  - function: gpioa_08
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_08
+    fun_index: 1
+  - function: uart0_txd
+    peripheral: UART
+    instance: UART0
+    signal: TX
+    fun_index: 2
+  - function: uart1_rxd
+    peripheral: UART
+    instance: UART1
+    signal: RX
+    fun_index: 3
+  - function: uart2_rxd
+    peripheral: UART
+    instance: UART2
+    signal: RX
+    fun_index: 4
+  - function: spi0_mosi
+    peripheral: SPI
+    instance: SPI0
+    signal: MOSI
+    fun_index: 5
+  - function: spi1_miso
+    peripheral: SPI
+    instance: SPI1
+    signal: MISO
+    fun_index: 6
+  - function: spi2_clk
+    peripheral: SPI
+    instance: SPI2
+    signal: CLK
+    fun_index: 7
+  - function: i2c0_scl
+    peripheral: I2C
+    instance: I2C0
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_bck
+    peripheral: I2S
+    instance: I2S0
+    signal: BCLK
+    fun_index: 9
+  - function: i2s1_bck
+    peripheral: I2S
+    instance: I2S1
+    signal: BCLK
+    fun_index: 10
+  - function: gpt_trigger_6
+    peripheral: CAPTURE
+    instance: CH6
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_0
+    peripheral: PWM
+    instance: CH0
+    signal: OUT
+    fun_index: 12
+  - function: sdioh_dat3
+    peripheral: SDIO
+    instance: SDIO
+    signal: DAT3
+    fun_index: 15
+  - function: vic_h_sync
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_H_SYNC
+    fun_index: 16
+  - function: qspi_lcd_io3
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO3
+    fun_index: 30
+  - function: dr2
+    peripheral: RGB
+    instance: RGB
+    signal: DR2
+    fun_index: 31
+  PA09:
+  - function: jtag_tdo
+    peripheral: JTAG
+    instance: JTAG
+    signal: TDO
+    fun_index: 0
+  - function: gpioa_09
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_09
+    fun_index: 1
+  - function: uart0_rxd
+    peripheral: UART
+    instance: UART0
+    signal: RX
+    fun_index: 2
+  - function: uart1_txd
+    peripheral: UART
+    instance: UART1
+    signal: TX
+    fun_index: 3
+  - function: uart2_txd
+    peripheral: UART
+    instance: UART2
+    signal: TX
+    fun_index: 4
+  - function: spi0_clk
+    peripheral: SPI
+    instance: SPI0
+    signal: CLK
+    fun_index: 5
+  - function: spi1_mosi
+    peripheral: SPI
+    instance: SPI1
+    signal: MOSI
+    fun_index: 6
+  - function: spi2_cs_n
+    peripheral: SPI
+    instance: SPI2
+    signal: CS
+    fun_index: 7
+  - function: i2c0_sda
+    peripheral: I2C
+    instance: I2C0
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_lrck
+    peripheral: I2S
+    instance: I2S0
+    signal: LRCK
+    fun_index: 9
+  - function: i2s1_lrck
+    peripheral: I2S
+    instance: I2S1
+    signal: LRCK
+    fun_index: 10
+  - function: gpt_trigger_7
+    peripheral: CAPTURE
+    instance: CH7
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_1
+    peripheral: PWM
+    instance: CH1
+    signal: OUT
+    fun_index: 12
+  - function: sdioh_dat2
+    peripheral: SDIO
+    instance: SDIO
+    signal: DAT2
+    fun_index: 15
+  - function: vic_v_sync
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_V_SYNC
+    fun_index: 16
+  - function: qspi_lcd_io2
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO2
+    fun_index: 30
+  - function: dr3
+    peripheral: RGB
+    instance: RGB
+    signal: DR3
+    fun_index: 31
+  PA10:
+  - function: gpioa_10
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_10
+    fun_index: 0
+  - function: uart0_txd
+    peripheral: UART
+    instance: UART0
+    signal: TX
+    fun_index: 2
+  - function: uart1_rxd
+    peripheral: UART
+    instance: UART1
+    signal: RX
+    fun_index: 3
+  - function: uart2_rxd
+    peripheral: UART
+    instance: UART2
+    signal: RX
+    fun_index: 4
+  - function: spi0_wp_n
+    peripheral: SPI
+    instance: SPI0
+    signal: WP
+    fun_index: 5
+  - function: spi1_hold_n
+    peripheral: SPI
+    instance: SPI1
+    signal: HOLD
+    fun_index: 6
+  - function: spi2_wp_n
+    peripheral: SPI
+    instance: SPI2
+    signal: WP
+    fun_index: 7
+  - function: i2c1_scl
+    peripheral: I2C
+    instance: I2C1
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_sdin
+    peripheral: I2S
+    instance: I2S0
+    signal: SDIN
+    fun_index: 9
+  - function: i2s1_sdin
+    peripheral: I2S
+    instance: I2S1
+    signal: SDIN
+    fun_index: 10
+  - function: gpt_trigger_0
+    peripheral: CAPTURE
+    instance: CH0
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_2
+    peripheral: PWM
+    instance: CH2
+    signal: OUT
+    fun_index: 12
+  - function: vic_h_sync
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_H_SYNC
+    fun_index: 16
+  - function: qspi_lcd_cs
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: CS
+    fun_index: 30
+  - function: dr4
+    peripheral: RGB
+    instance: RGB
+    signal: DR4
+    fun_index: 31
+  PA11:
+  - function: gpioa_11
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_11
+    fun_index: 0
+  - function: uart0_rts_n
+    peripheral: UART
+    instance: UART0
+    signal: RTS
+    fun_index: 2
+  - function: uart1_txd
+    peripheral: UART
+    instance: UART1
+    signal: TX
+    fun_index: 3
+  - function: uart2_txd
+    peripheral: UART
+    instance: UART2
+    signal: TX
+    fun_index: 4
+  - function: spi0_hold_n
+    peripheral: SPI
+    instance: SPI0
+    signal: HOLD
+    fun_index: 5
+  - function: spi1_clk
+    peripheral: SPI
+    instance: SPI1
+    signal: CLK
+    fun_index: 6
+  - function: spi2_hold_n
+    peripheral: SPI
+    instance: SPI2
+    signal: HOLD
+    fun_index: 7
+  - function: i2c1_sda
+    peripheral: I2C
+    instance: I2C1
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_sdout
+    peripheral: I2S
+    instance: I2S0
+    signal: SDOUT
+    fun_index: 9
+  - function: i2s1_sdout
+    peripheral: I2S
+    instance: I2S1
+    signal: SDOUT
+    fun_index: 10
+  - function: gpt_trigger_1
+    peripheral: CAPTURE
+    instance: CH1
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_3
+    peripheral: PWM
+    instance: CH3
+    signal: OUT
+    fun_index: 12
+  - function: vic_v_sync
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_V_SYNC
+    fun_index: 16
+  - function: qspi_lcd_clk
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: CLK
+    fun_index: 30
+  - function: dr5
+    peripheral: RGB
+    instance: RGB
+    signal: DR5
+    fun_index: 31
+  PA12:
+  - function: gpioa_12
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_12
+    fun_index: 0
+  - function: jtag_tck
+    peripheral: JTAG
+    instance: JTAG
+    signal: TCK
+    fun_index: 1
+  - function: uart0_cts_n
+    peripheral: UART
+    instance: UART0
+    signal: CTS
+    fun_index: 2
+  - function: uart1_rxd
+    peripheral: UART
+    instance: UART1
+    signal: RX
+    fun_index: 3
+  - function: uart2_rxd
+    peripheral: UART
+    instance: UART2
+    signal: RX
+    fun_index: 4
+  - function: spi0_cs_n
+    peripheral: SPI
+    instance: SPI0
+    signal: CS
+    fun_index: 5
+  - function: spi1_wp_n
+    peripheral: SPI
+    instance: SPI1
+    signal: WP
+    fun_index: 6
+  - function: spi2_miso
+    peripheral: SPI
+    instance: SPI2
+    signal: MISO
+    fun_index: 7
+  - function: i2c0_scl
+    peripheral: I2C
+    instance: I2C0
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_bck
+    peripheral: I2S
+    instance: I2S0
+    signal: BCLK
+    fun_index: 9
+  - function: i2s1_bck
+    peripheral: I2S
+    instance: I2S1
+    signal: BCLK
+    fun_index: 10
+  - function: gpt_trigger_2
+    peripheral: CAPTURE
+    instance: CH2
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_4
+    peripheral: PWM
+    instance: CH4
+    signal: OUT
+    fun_index: 12
+  - function: vic_pixel_clk
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_CLK
+    fun_index: 16
+  - function: qspi_lcd_io2
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO2
+    fun_index: 30
+  - function: dr6
+    peripheral: RGB
+    instance: RGB
+    signal: DR6
+    fun_index: 31
+  PA13:
+  - function: gpioa_13
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_13
+    fun_index: 0
+  - function: jtag_tms
+    peripheral: JTAG
+    instance: JTAG
+    signal: TMS
+    fun_index: 1
+  - function: uart0_rxd
+    peripheral: UART
+    instance: UART0
+    signal: RX
+    fun_index: 2
+  - function: uart1_cts_n
+    peripheral: UART
+    instance: UART1
+    signal: CTS
+    fun_index: 3
+  - function: uart2_cts_n
+    peripheral: UART
+    instance: UART2
+    signal: CTS
+    fun_index: 4
+  - function: spi0_miso
+    peripheral: SPI
+    instance: SPI0
+    signal: MISO
+    fun_index: 5
+  - function: spi1_cs_n
+    peripheral: SPI
+    instance: SPI1
+    signal: CS
+    fun_index: 6
+  - function: spi2_mosi
+    peripheral: SPI
+    instance: SPI2
+    signal: MOSI
+    fun_index: 7
+  - function: i2c0_sda
+    peripheral: I2C
+    instance: I2C0
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_lrck
+    peripheral: I2S
+    instance: I2S0
+    signal: LRCK
+    fun_index: 9
+  - function: i2s1_lrck
+    peripheral: I2S
+    instance: I2S1
+    signal: LRCK
+    fun_index: 10
+  - function: gpt_trigger_3
+    peripheral: CAPTURE
+    instance: CH3
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_5
+    peripheral: PWM
+    instance: CH5
+    signal: OUT
+    fun_index: 12
+  - function: vic_pixel_data4
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA4
+    fun_index: 16
+  - function: qspi_lcd_cs
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: CS
+    fun_index: 30
+  - function: dr7
+    peripheral: RGB
+    instance: RGB
+    signal: DR7
+    fun_index: 31
+  PA14:
+  - function: gpioa_14
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_14
+    fun_index: 0
+  - function: jtag_tdi
+    peripheral: JTAG
+    instance: JTAG
+    signal: TDI
+    fun_index: 1
+  - function: uart0_txd
+    peripheral: UART
+    instance: UART0
+    signal: TX
+    fun_index: 2
+  - function: uart1_rts_n
+    peripheral: UART
+    instance: UART1
+    signal: RTS
+    fun_index: 3
+  - function: uart2_rts_n
+    peripheral: UART
+    instance: UART2
+    signal: RTS
+    fun_index: 4
+  - function: spi0_mosi
+    peripheral: SPI
+    instance: SPI0
+    signal: MOSI
+    fun_index: 5
+  - function: spi1_miso
+    peripheral: SPI
+    instance: SPI1
+    signal: MISO
+    fun_index: 6
+  - function: spi2_clk
+    peripheral: SPI
+    instance: SPI2
+    signal: CLK
+    fun_index: 7
+  - function: i2c1_scl
+    peripheral: I2C
+    instance: I2C1
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_sdin
+    peripheral: I2S
+    instance: I2S0
+    signal: SDIN
+    fun_index: 9
+  - function: i2s1_sdin
+    peripheral: I2S
+    instance: I2S1
+    signal: SDIN
+    fun_index: 10
+  - function: gpt_trigger_4
+    peripheral: CAPTURE
+    instance: CH4
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_6
+    peripheral: PWM
+    instance: CH6
+    signal: OUT
+    fun_index: 12
+  - function: vic_pixel_data5
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA5
+    fun_index: 16
+  - function: qspi_lcd_io1
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO1
+    fun_index: 30
+  - function: dg2
+    peripheral: RGB
+    instance: RGB
+    signal: DG2
+    fun_index: 31
+  PA15:
+  - function: gpioa_15
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_15
+    fun_index: 0
+  - function: jtag_tdo
+    peripheral: JTAG
+    instance: JTAG
+    signal: TDO
+    fun_index: 1
+  - function: uart0_rts_n
+    peripheral: UART
+    instance: UART0
+    signal: RTS
+    fun_index: 2
+  - function: uart1_txd
+    peripheral: UART
+    instance: UART1
+    signal: TX
+    fun_index: 3
+  - function: uart2_txd
+    peripheral: UART
+    instance: UART2
+    signal: TX
+    fun_index: 4
+  - function: spi0_clk
+    peripheral: SPI
+    instance: SPI0
+    signal: CLK
+    fun_index: 5
+  - function: spi1_mosi
+    peripheral: SPI
+    instance: SPI1
+    signal: MOSI
+    fun_index: 6
+  - function: spi2_cs_n
+    peripheral: SPI
+    instance: SPI2
+    signal: CS
+    fun_index: 7
+  - function: i2c1_sda
+    peripheral: I2C
+    instance: I2C1
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_sdout
+    peripheral: I2S
+    instance: I2S0
+    signal: SDOUT
+    fun_index: 9
+  - function: i2s1_sdout
+    peripheral: I2S
+    instance: I2S1
+    signal: SDOUT
+    fun_index: 10
+  - function: gpt_trigger_5
+    peripheral: CAPTURE
+    instance: CH5
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_7
+    peripheral: PWM
+    instance: CH7
+    signal: OUT
+    fun_index: 12
+  - function: vic_pixel_data6
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA6
+    fun_index: 16
+  - function: qspi_lcd_io0
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO0
+    fun_index: 30
+  - function: dg3
+    peripheral: RGB
+    instance: RGB
+    signal: DG3
+    fun_index: 31
+  PA16:
+  - function: gpioa_16
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_16
+    fun_index: 0
+  - function: uart0_cts_n
+    peripheral: UART
+    instance: UART0
+    signal: CTS
+    fun_index: 2
+  - function: uart1_rxd
+    peripheral: UART
+    instance: UART1
+    signal: RX
+    fun_index: 3
+  - function: uart2_rxd
+    peripheral: UART
+    instance: UART2
+    signal: RX
+    fun_index: 4
+  - function: spi0_wp_n
+    peripheral: SPI
+    instance: SPI0
+    signal: WP
+    fun_index: 5
+  - function: spi1_hold_n
+    peripheral: SPI
+    instance: SPI1
+    signal: HOLD
+    fun_index: 6
+  - function: spi2_wp_n
+    peripheral: SPI
+    instance: SPI2
+    signal: WP
+    fun_index: 7
+  - function: i2c0_scl
+    peripheral: I2C
+    instance: I2C0
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_bck
+    peripheral: I2S
+    instance: I2S0
+    signal: BCLK
+    fun_index: 9
+  - function: i2s1_bck
+    peripheral: I2S
+    instance: I2S1
+    signal: BCLK
+    fun_index: 10
+  - function: gpt_trigger_6
+    peripheral: CAPTURE
+    instance: CH6
+    signal: IN
+    fun_index: 11
+  - function: vic_pixel_data7
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA7
+    fun_index: 16
+  - function: qspi_lcd_io3
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO3
+    fun_index: 30
+  - function: dg4
+    peripheral: RGB
+    instance: RGB
+    signal: DG4
+    fun_index: 31
+  PA17:
+  - function: gpioa_17
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_17
+    fun_index: 0
+  - function: uart0_rxd
+    peripheral: UART
+    instance: UART0
+    signal: RX
+    fun_index: 2
+  - function: uart1_txd
+    peripheral: UART
+    instance: UART1
+    signal: TX
+    fun_index: 3
+  - function: uart2_txd
+    peripheral: UART
+    instance: UART2
+    signal: TX
+    fun_index: 4
+  - function: spi0_hold_n
+    peripheral: SPI
+    instance: SPI0
+    signal: HOLD
+    fun_index: 5
+  - function: spi1_clk
+    peripheral: SPI
+    instance: SPI1
+    signal: CLK
+    fun_index: 6
+  - function: spi2_hold_n
+    peripheral: SPI
+    instance: SPI2
+    signal: HOLD
+    fun_index: 7
+  - function: i2c0_sda
+    peripheral: I2C
+    instance: I2C0
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_lrck
+    peripheral: I2S
+    instance: I2S0
+    signal: LRCK
+    fun_index: 9
+  - function: i2s1_lrck
+    peripheral: I2S
+    instance: I2S1
+    signal: LRCK
+    fun_index: 10
+  - function: gpt_trigger_7
+    peripheral: CAPTURE
+    instance: CH7
+    signal: IN
+    fun_index: 11
+  - function: vic_pixel_data8
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA8
+    fun_index: 16
+  - function: qspi_lcd_clk
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: CLK
+    fun_index: 30
+  - function: dg5
+    peripheral: RGB
+    instance: RGB
+    signal: DG5
+    fun_index: 31
+  PA18:
+  - function: gpioa_18
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_18
+    fun_index: 0
+  - function: uart0_txd
+    peripheral: UART
+    instance: UART0
+    signal: TX
+    fun_index: 2
+  - function: uart1_rts_n
+    peripheral: UART
+    instance: UART1
+    signal: RTS
+    fun_index: 3
+  - function: uart2_rts_n
+    peripheral: UART
+    instance: UART2
+    signal: RTS
+    fun_index: 4
+  - function: spi0_cs_n
+    peripheral: SPI
+    instance: SPI0
+    signal: CS
+    fun_index: 5
+  - function: spi1_wp_n
+    peripheral: SPI
+    instance: SPI1
+    signal: WP
+    fun_index: 6
+  - function: spi2_miso
+    peripheral: SPI
+    instance: SPI2
+    signal: MISO
+    fun_index: 7
+  - function: i2c1_sda
+    peripheral: I2C
+    instance: I2C1
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_sdin
+    peripheral: I2S
+    instance: I2S0
+    signal: SDIN
+    fun_index: 9
+  - function: i2s1_sdin
+    peripheral: I2S
+    instance: I2S1
+    signal: SDIN
+    fun_index: 10
+  - function: vic_pixel_data9
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA9
+    fun_index: 16
+  - function: qspi_lcd_io2
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO2
+    fun_index: 30
+  - function: dg6
+    peripheral: RGB
+    instance: RGB
+    signal: DG6
+    fun_index: 31
+  PA19:
+  - function: gpioa_19
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_19
+    fun_index: 0
+  - function: uart0_rts_n
+    peripheral: UART
+    instance: UART0
+    signal: RTS
+    fun_index: 2
+  - function: uart1_txd
+    peripheral: UART
+    instance: UART1
+    signal: TX
+    fun_index: 3
+  - function: uart2_txd
+    peripheral: UART
+    instance: UART2
+    signal: TX
+    fun_index: 4
+  - function: spi0_miso
+    peripheral: SPI
+    instance: SPI0
+    signal: MISO
+    fun_index: 5
+  - function: spi1_cs_n
+    peripheral: SPI
+    instance: SPI1
+    signal: CS
+    fun_index: 6
+  - function: spi2_mosi
+    peripheral: SPI
+    instance: SPI2
+    signal: MOSI
+    fun_index: 7
+  - function: i2c1_scl
+    peripheral: I2C
+    instance: I2C1
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_sdout
+    peripheral: I2S
+    instance: I2S0
+    signal: SDOUT
+    fun_index: 9
+  - function: i2s1_sdout
+    peripheral: I2S
+    instance: I2S1
+    signal: SDOUT
+    fun_index: 10
+  - function: vic_pixel_data10
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA10
+    fun_index: 16
+  - function: qspi_lcd_cs
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: CS
+    fun_index: 30
+  - function: dg7
+    peripheral: RGB
+    instance: RGB
+    signal: DG7
+    fun_index: 31
+  PA20:
+  - function: gpioa_20
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_20
+    fun_index: 0
+  - function: uart0_cts_n
+    peripheral: UART
+    instance: UART0
+    signal: CTS
+    fun_index: 2
+  - function: uart1_rxd
+    peripheral: UART
+    instance: UART1
+    signal: RX
+    fun_index: 3
+  - function: uart2_rxd
+    peripheral: UART
+    instance: UART2
+    signal: RX
+    fun_index: 4
+  - function: spi0_mosi
+    peripheral: SPI
+    instance: SPI0
+    signal: MOSI
+    fun_index: 5
+  - function: spi1_miso
+    peripheral: SPI
+    instance: SPI1
+    signal: MISO
+    fun_index: 6
+  - function: spi2_clk
+    peripheral: SPI
+    instance: SPI2
+    signal: CLK
+    fun_index: 7
+  - function: i2c0_scl
+    peripheral: I2C
+    instance: I2C0
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_bck
+    peripheral: I2S
+    instance: I2S0
+    signal: BCLK
+    fun_index: 9
+  - function: i2s1_bck
+    peripheral: I2S
+    instance: I2S1
+    signal: BCLK
+    fun_index: 10
+  - function: gpt_trigger_0
+    peripheral: CAPTURE
+    instance: CH0
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_0
+    peripheral: PWM
+    instance: CH0
+    signal: OUT
+    fun_index: 12
+  - function: vic_pixel_data11
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA11
+    fun_index: 16
+  - function: qspi_lcd_io1
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO1
+    fun_index: 30
+  - function: db2
+    peripheral: RGB
+    instance: RGB
+    signal: DB2
+    fun_index: 31
+  PA21:
+  - function: gpioa_21
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_21
+    fun_index: 0
+  - function: uart0_rxd
+    peripheral: UART
+    instance: UART0
+    signal: RX
+    fun_index: 2
+  - function: uart1_txd
+    peripheral: UART
+    instance: UART1
+    signal: TX
+    fun_index: 3
+  - function: uart2_txd
+    peripheral: UART
+    instance: UART2
+    signal: TX
+    fun_index: 4
+  - function: spi0_clk
+    peripheral: SPI
+    instance: SPI0
+    signal: CLK
+    fun_index: 5
+  - function: spi1_mosi
+    peripheral: SPI
+    instance: SPI1
+    signal: MOSI
+    fun_index: 6
+  - function: spi2_cs_n
+    peripheral: SPI
+    instance: SPI2
+    signal: CS
+    fun_index: 7
+  - function: i2c0_sda
+    peripheral: I2C
+    instance: I2C0
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_lrck
+    peripheral: I2S
+    instance: I2S0
+    signal: LRCK
+    fun_index: 9
+  - function: i2s1_lrck
+    peripheral: I2S
+    instance: I2S1
+    signal: LRCK
+    fun_index: 10
+  - function: gpt_trigger_1
+    peripheral: CAPTURE
+    instance: CH1
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_1
+    peripheral: PWM
+    instance: CH1
+    signal: OUT
+    fun_index: 12
+  - function: vic_pixel_data0
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA0
+    fun_index: 16
+  - function: qspi_lcd_cs
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: CS
+    fun_index: 30
+  - function: db3
+    peripheral: RGB
+    instance: RGB
+    signal: DB3
+    fun_index: 31
+  PA22:
+  - function: gpioa_22
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_22
+    fun_index: 0
+  - function: spi0_cs_n
+    peripheral: SPI
+    instance: SPI0
+    signal: CS
+    fun_index: 5
+  - function: spi1_cs_n
+    peripheral: SPI
+    instance: SPI1
+    signal: CS
+    fun_index: 6
+  - function: spi2_cs_n
+    peripheral: SPI
+    instance: SPI2
+    signal: CS
+    fun_index: 7
+  - function: i2c0_sda
+    peripheral: I2C
+    instance: I2C0
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_sdin
+    peripheral: I2S
+    instance: I2S0
+    signal: SDIN
+    fun_index: 9
+  - function: i2s1_sdin
+    peripheral: I2S
+    instance: I2S1
+    signal: SDIN
+    fun_index: 10
+  - function: vic_pixel_data1
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA1
+    fun_index: 16
+  - function: qspi_lcd_clk
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: CLK
+    fun_index: 30
+  - function: db4
+    peripheral: RGB
+    instance: RGB
+    signal: DB4
+    fun_index: 31
+  PA23:
+  - function: gpioa_23
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_23
+    fun_index: 0
+  - function: spi0_miso
+    peripheral: SPI
+    instance: SPI0
+    signal: MISO
+    fun_index: 5
+  - function: spi1_miso
+    peripheral: SPI
+    instance: SPI1
+    signal: MISO
+    fun_index: 6
+  - function: spi2_miso
+    peripheral: SPI
+    instance: SPI2
+    signal: MISO
+    fun_index: 7
+  - function: i2c0_scl
+    peripheral: I2C
+    instance: I2C0
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_sdout
+    peripheral: I2S
+    instance: I2S0
+    signal: SDOUT
+    fun_index: 9
+  - function: i2s1_sdout
+    peripheral: I2S
+    instance: I2S1
+    signal: SDOUT
+    fun_index: 10
+  - function: vic_pixel_data2
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA2
+    fun_index: 16
+  - function: qspi_lcd_io0
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO0
+    fun_index: 30
+  - function: db5
+    peripheral: RGB
+    instance: RGB
+    signal: DB5
+    fun_index: 31
+  PA24:
+  - function: gpioa_24
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_24
+    fun_index: 0
+  - function: spi0_mosi
+    peripheral: SPI
+    instance: SPI0
+    signal: MOSI
+    fun_index: 5
+  - function: spi1_mosi
+    peripheral: SPI
+    instance: SPI1
+    signal: MOSI
+    fun_index: 6
+  - function: spi2_wp_n
+    peripheral: SPI
+    instance: SPI2
+    signal: WP
+    fun_index: 7
+  - function: i2c1_scl
+    peripheral: I2C
+    instance: I2C1
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_bck
+    peripheral: I2S
+    instance: I2S0
+    signal: BCLK
+    fun_index: 9
+  - function: i2s1_bck
+    peripheral: I2S
+    instance: I2S1
+    signal: BCLK
+    fun_index: 10
+  - function: vic_pixel_data3
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA3
+    fun_index: 16
+  - function: qspi_lcd_io1
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO1
+    fun_index: 30
+  - function: db6
+    peripheral: RGB
+    instance: RGB
+    signal: DB6
+    fun_index: 31
+  PA25:
+  - function: gpioa_25
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_25
+    fun_index: 0
+  - function: spi0_clk
+    peripheral: SPI
+    instance: SPI0
+    signal: CLK
+    fun_index: 5
+  - function: spi1_clk
+    peripheral: SPI
+    instance: SPI1
+    signal: CLK
+    fun_index: 6
+  - function: spi2_clk
+    peripheral: SPI
+    instance: SPI2
+    signal: CLK
+    fun_index: 7
+  - function: i2c1_sda
+    peripheral: I2C
+    instance: I2C1
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_lrck
+    peripheral: I2S
+    instance: I2S0
+    signal: LRCK
+    fun_index: 9
+  - function: i2s1_lrck
+    peripheral: I2S
+    instance: I2S1
+    signal: LRCK
+    fun_index: 10
+  - function: vic_clk_out
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_CLK_OUT
+    fun_index: 16
+  - function: qspi_lcd_io2
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO2
+    fun_index: 30
+  - function: db7
+    peripheral: RGB
+    instance: RGB
+    signal: DB7
+    fun_index: 31
+  PA26:
+  - function: gpioa_26
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_26
+    fun_index: 0
+  - function: spi0_wp_n
+    peripheral: SPI
+    instance: SPI0
+    signal: WP
+    fun_index: 5
+  - function: spi1_wp_n
+    peripheral: SPI
+    instance: SPI1
+    signal: WP
+    fun_index: 6
+  - function: spi2_mosi
+    peripheral: SPI
+    instance: SPI2
+    signal: MOSI
+    fun_index: 7
+  - function: i2c0_scl
+    peripheral: I2C
+    instance: I2C0
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_sdin
+    peripheral: I2S
+    instance: I2S0
+    signal: SDIN
+    fun_index: 9
+  - function: i2s1_sdin
+    peripheral: I2S
+    instance: I2S1
+    signal: SDIN
+    fun_index: 10
+  - function: vic_clk_out
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_CLK_OUT
+    fun_index: 16
+  - function: qspi_lcd_io3
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO3
+    fun_index: 30
+  PA27:
+  - function: gpioa_27
+    peripheral: GPIO
+    instance: GPIOA
+    signal: GPIO_A_27
+    fun_index: 0
+  - function: spi0_hold_n
+    peripheral: SPI
+    instance: SPI0
+    signal: HOLD
+    fun_index: 5
+  - function: spi1_hold_n
+    peripheral: SPI
+    instance: SPI1
+    signal: HOLD
+    fun_index: 6
+  - function: spi2_hold_n
+    peripheral: SPI
+    instance: SPI2
+    signal: HOLD
+    fun_index: 7
+  - function: i2c0_sda
+    peripheral: I2C
+    instance: I2C0
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_sdout
+    peripheral: I2S
+    instance: I2S0
+    signal: SDOUT
+    fun_index: 9
+  - function: i2s1_sdout
+    peripheral: I2S
+    instance: I2S1
+    signal: SDOUT
+    fun_index: 10
+  PB00:
+  - function: gpiob_00
+    peripheral: GPIO
+    instance: GPIOB
+    signal: GPIO_B_00
+    fun_index: 0
+  - function: jtag_tck
+    peripheral: JTAG
+    instance: JTAG
+    signal: TCK
+    fun_index: 1
+  - function: uart0_rxd
+    peripheral: UART
+    instance: UART0
+    signal: RX
+    fun_index: 2
+  - function: uart1_cts_n
+    peripheral: UART
+    instance: UART1
+    signal: CTS
+    fun_index: 3
+  - function: uart2_cts_n
+    peripheral: UART
+    instance: UART2
+    signal: CTS
+    fun_index: 4
+  - function: spi0_mosi
+    peripheral: SPI
+    instance: SPI0
+    signal: MOSI
+    fun_index: 5
+  - function: spi1_miso
+    peripheral: SPI
+    instance: SPI1
+    signal: MISO
+    fun_index: 6
+  - function: spi2_clk
+    peripheral: SPI
+    instance: SPI2
+    signal: CLK
+    fun_index: 7
+  - function: i2c1_sda
+    peripheral: I2C
+    instance: I2C1
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_bck
+    peripheral: I2S
+    instance: I2S0
+    signal: BCLK
+    fun_index: 9
+  - function: i2s1_bck
+    peripheral: I2S
+    instance: I2S1
+    signal: BCLK
+    fun_index: 10
+  - function: gpt_trigger_2
+    peripheral: CAPTURE
+    instance: CH2
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_2
+    peripheral: PWM
+    instance: CH2
+    signal: OUT
+    fun_index: 12
+  - function: vic_h_sync
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_H_SYNC
+    fun_index: 16
+  - function: qspi_lcd_io1
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO1
+    fun_index: 30
+  - function: dr0
+    peripheral: RGB
+    instance: RGB
+    signal: DR0
+    fun_index: 31
+  PB01:
+  - function: gpiob_01
+    peripheral: GPIO
+    instance: GPIOB
+    signal: GPIO_B_01
+    fun_index: 0
+  - function: jtag_tms
+    peripheral: JTAG
+    instance: JTAG
+    signal: TMS
+    fun_index: 1
+  - function: uart0_txd
+    peripheral: UART
+    instance: UART0
+    signal: TX
+    fun_index: 2
+  - function: uart1_rts_n
+    peripheral: UART
+    instance: UART1
+    signal: RTS
+    fun_index: 3
+  - function: uart2_rts_n
+    peripheral: UART
+    instance: UART2
+    signal: RTS
+    fun_index: 4
+  - function: spi0_clk
+    peripheral: SPI
+    instance: SPI0
+    signal: CLK
+    fun_index: 5
+  - function: spi1_mosi
+    peripheral: SPI
+    instance: SPI1
+    signal: MOSI
+    fun_index: 6
+  - function: spi2_cs_n
+    peripheral: SPI
+    instance: SPI2
+    signal: CS
+    fun_index: 7
+  - function: i2c1_scl
+    peripheral: I2C
+    instance: I2C1
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_lrck
+    peripheral: I2S
+    instance: I2S0
+    signal: LRCK
+    fun_index: 9
+  - function: i2s1_lrck
+    peripheral: I2S
+    instance: I2S1
+    signal: LRCK
+    fun_index: 10
+  - function: gpt_trigger_3
+    peripheral: CAPTURE
+    instance: CH3
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_3
+    peripheral: PWM
+    instance: CH3
+    signal: OUT
+    fun_index: 12
+  - function: vic_pixel_clk
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_CLK
+    fun_index: 16
+  - function: qspi_lcd_io0
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO0
+    fun_index: 30
+  - function: dr1
+    peripheral: RGB
+    instance: RGB
+    signal: DR1
+    fun_index: 31
+  PB02:
+    functions:
+    - function: gpiob_02
+      peripheral: GPIO
+      instance: GPIOB
+      signal: GPIO_B_02
+      fun_index: 0
+    - function: jtag_tdi
+      peripheral: JTAG
+      instance: JTAG
+      signal: TDI
+      fun_index: 1
+    - function: uart0_rts_n
+      peripheral: UART
+      instance: UART0
+      signal: RTS
+      fun_index: 2
+    - function: uart1_txd
+      peripheral: UART
+      instance: UART1
+      signal: TX
+      fun_index: 3
+    - function: adc_ch0
+      peripheral: ADC
+      instance: CH0
+      signal: IN
+      aon_fun_index: 3
+    - function: uart2_txd
+      peripheral: UART
+      instance: UART2
+      signal: TX
+      fun_index: 4
+    - function: spi0_wp_n
+      peripheral: SPI
+      instance: SPI0
+      signal: WP
+      fun_index: 5
+    - function: spi1_hold_n
+      peripheral: SPI
+      instance: SPI1
+      signal: HOLD
+      fun_index: 6
+    - function: spi2_wp_n
+      peripheral: SPI
+      instance: SPI2
+      signal: WP
+      fun_index: 7
+    - function: i2c0_sda
+      peripheral: I2C
+      instance: I2C0
+      signal: SDA
+      fun_index: 8
+    - function: i2s0_sdin
+      peripheral: I2S
+      instance: I2S0
+      signal: SDIN
+      fun_index: 9
+    - function: i2s1_sdin
+      peripheral: I2S
+      instance: I2S1
+      signal: SDIN
+      fun_index: 10
+    - function: gpt_trigger_4
+      peripheral: CAPTURE
+      instance: CH4
+      signal: IN
+      fun_index: 11
+    - function: gpt_pwm_4
+      peripheral: PWM
+      instance: CH4
+      signal: OUT
+      fun_index: 12
+    - function: vic_h_sync
+      peripheral: DVP
+      instance: DVP
+      signal: VIC_H_SYNC
+      fun_index: 16
+    - function: qspi_lcd_io3
+      peripheral: QSPI_LCD
+      instance: QSPI_LCD
+      signal: IO3
+      fun_index: 30
+    - function: dg0
+      peripheral: RGB
+      instance: RGB
+      signal: DG0
+      fun_index: 31
+  PB03:
+  - function: gpiob_03
+    peripheral: GPIO
+    instance: GPIOB
+    signal: GPIO_B_03
+    fun_index: 0
+  - function: jtag_tdo
+    peripheral: JTAG
+    instance: JTAG
+    signal: TDO
+    fun_index: 1
+  - function: uart0_cts_n
+    peripheral: UART
+    instance: UART0
+    signal: CTS
+    fun_index: 2
+  - function: uart1_rxd
+    peripheral: UART
+    instance: UART1
+    signal: RX
+    fun_index: 3
+  - function: adc_ch1
+    peripheral: ADC
+    instance: CH1
+    signal: IN
+    aon_fun_index: 3
+  - function: uart2_rxd
+    peripheral: UART
+    instance: UART2
+    signal: RX
+    fun_index: 4
+  - function: spi0_hold_n
+    peripheral: SPI
+    instance: SPI0
+    signal: HOLD
+    fun_index: 5
+  - function: spi1_clk
+    peripheral: SPI
+    instance: SPI1
+    signal: CLK
+    fun_index: 6
+  - function: spi2_hold_n
+    peripheral: SPI
+    instance: SPI2
+    signal: HOLD
+    fun_index: 7
+  - function: i2c0_scl
+    peripheral: I2C
+    instance: I2C0
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_sdout
+    peripheral: I2S
+    instance: I2S0
+    signal: SDOUT
+    fun_index: 9
+  - function: i2s1_sdout
+    peripheral: I2S
+    instance: I2S1
+    signal: SDOUT
+    fun_index: 10
+  - function: gpt_trigger_5
+    peripheral: CAPTURE
+    instance: CH5
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_5
+    peripheral: PWM
+    instance: CH5
+    signal: OUT
+    fun_index: 12
+  - function: vic_v_sync
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_V_SYNC
+    fun_index: 16
+  - function: qspi_lcd_clk
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: CLK
+    fun_index: 30
+  - function: dg1
+    peripheral: RGB
+    instance: RGB
+    signal: DG1
+    fun_index: 31
+  PB04:
+  - function: gpiob_04
+    peripheral: GPIO
+    instance: GPIOB
+    signal: GPIO_B_04
+    fun_index: 0
+  - function: jtag_tck
+    peripheral: JTAG
+    instance: JTAG
+    signal: TCK
+    fun_index: 1
+  - function: uart0_rxd
+    peripheral: UART
+    instance: UART0
+    signal: RX
+    fun_index: 2
+  - function: uart1_cts_n
+    peripheral: UART
+    instance: UART1
+    signal: CTS
+    fun_index: 3
+  - function: adc_ch2
+    peripheral: ADC
+    instance: CH2
+    signal: IN
+    aon_fun_index: 3
+  - function: uart2_cts_n
+    peripheral: UART
+    instance: UART2
+    signal: CTS
+    fun_index: 4
+  - function: spi0_cs_n
+    peripheral: SPI
+    instance: SPI0
+    signal: CS
+    fun_index: 5
+  - function: spi1_wp_n
+    peripheral: SPI
+    instance: SPI1
+    signal: WP
+    fun_index: 6
+  - function: spi2_miso
+    peripheral: SPI
+    instance: SPI2
+    signal: MISO
+    fun_index: 7
+  - function: i2c1_sda
+    peripheral: I2C
+    instance: I2C1
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_bck
+    peripheral: I2S
+    instance: I2S0
+    signal: BCLK
+    fun_index: 9
+  - function: i2s1_bck
+    peripheral: I2S
+    instance: I2S1
+    signal: BCLK
+    fun_index: 10
+  - function: gpt_trigger_6
+    peripheral: CAPTURE
+    instance: CH6
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_6
+    peripheral: PWM
+    instance: CH6
+    signal: OUT
+    fun_index: 12
+  - function: vic_clk_out
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_CLK_OUT
+    fun_index: 16
+  - function: qspi_lcd_io2
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO2
+    fun_index: 30
+  - function: db0
+    peripheral: RGB
+    instance: RGB
+    signal: DB0
+    fun_index: 31
+  PB05:
+  - function: gpiob_05
+    peripheral: GPIO
+    instance: GPIOB
+    signal: GPIO_B_05
+    fun_index: 0
+  - function: jtag_tms
+    peripheral: JTAG
+    instance: JTAG
+    signal: TMS
+    fun_index: 1
+  - function: uart0_txd
+    peripheral: UART
+    instance: UART0
+    signal: TX
+    fun_index: 2
+  - function: uart1_rts_n
+    peripheral: UART
+    instance: UART1
+    signal: RTS
+    fun_index: 3
+  - function: adc_ch3
+    peripheral: ADC
+    instance: CH3
+    signal: IN
+    aon_fun_index: 3
+  - function: uart2_rts_n
+    peripheral: UART
+    instance: UART2
+    signal: RTS
+    fun_index: 4
+  - function: spi0_miso
+    peripheral: SPI
+    instance: SPI0
+    signal: MISO
+    fun_index: 5
+  - function: spi1_cs_n
+    peripheral: SPI
+    instance: SPI1
+    signal: CS
+    fun_index: 6
+  - function: spi2_mosi
+    peripheral: SPI
+    instance: SPI2
+    signal: MOSI
+    fun_index: 7
+  - function: i2c1_scl
+    peripheral: I2C
+    instance: I2C1
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_lrck
+    peripheral: I2S
+    instance: I2S0
+    signal: LRCK
+    fun_index: 9
+  - function: i2s1_lrck
+    peripheral: I2S
+    instance: I2S1
+    signal: LRCK
+    fun_index: 10
+  - function: gpt_trigger_7
+    peripheral: CAPTURE
+    instance: CH7
+    signal: IN
+    fun_index: 11
+  - function: gpt_pwm_7
+    peripheral: PWM
+    instance: CH7
+    signal: OUT
+    fun_index: 12
+  - function: vic_pixel_data9
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA9
+    fun_index: 16
+  - function: qspi_lcd_cs
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: CS
+    fun_index: 30
+  - function: db1
+    peripheral: RGB
+    instance: RGB
+    signal: DB1
+    fun_index: 31
+  PB06:
+  - function: gpiob_06
+    peripheral: GPIO
+    instance: GPIOB
+    signal: GPIO_B_06
+    fun_index: 0
+  - function: jtag_tdi
+    peripheral: JTAG
+    instance: JTAG
+    signal: TDI
+    fun_index: 1
+  - function: uart0_rts_n
+    peripheral: UART
+    instance: UART0
+    signal: RTS
+    fun_index: 2
+  - function: uart1_txd
+    peripheral: UART
+    instance: UART1
+    signal: TX
+    fun_index: 3
+  - function: adc_ch4
+    peripheral: ADC
+    instance: CH4
+    signal: IN
+    aon_fun_index: 3
+  - function: uart2_txd
+    peripheral: UART
+    instance: UART2
+    signal: TX
+    fun_index: 4
+  - function: spi0_mosi
+    peripheral: SPI
+    instance: SPI0
+    signal: MOSI
+    fun_index: 5
+  - function: spi1_miso
+    peripheral: SPI
+    instance: SPI1
+    signal: MISO
+    fun_index: 6
+  - function: spi2_clk
+    peripheral: SPI
+    instance: SPI2
+    signal: CLK
+    fun_index: 7
+  - function: i2c0_sda
+    peripheral: I2C
+    instance: I2C0
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_sdin
+    peripheral: I2S
+    instance: I2S0
+    signal: SDIN
+    fun_index: 9
+  - function: i2s1_sdin
+    peripheral: I2S
+    instance: I2S1
+    signal: SDIN
+    fun_index: 10
+  - function: vic_pixel_data10
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA10
+    fun_index: 16
+  - function: qspi_lcd_io1
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO1
+    fun_index: 30
+  PB07:
+  - function: gpiob_07
+    peripheral: GPIO
+    instance: GPIOB
+    signal: GPIO_B_07
+    fun_index: 0
+  - function: jtag_tdo
+    peripheral: JTAG
+    instance: JTAG
+    signal: TDO
+    fun_index: 1
+  - function: uart0_cts_n
+    peripheral: UART
+    instance: UART0
+    signal: CTS
+    fun_index: 2
+  - function: uart1_rxd
+    peripheral: UART
+    instance: UART1
+    signal: RX
+    fun_index: 3
+  - function: adc_ch5
+    peripheral: ADC
+    instance: CH5
+    signal: IN
+    aon_fun_index: 3
+  - function: uart2_rxd
+    peripheral: UART
+    instance: UART2
+    signal: RX
+    fun_index: 4
+  - function: spi0_clk
+    peripheral: SPI
+    instance: SPI0
+    signal: CLK
+    fun_index: 5
+  - function: spi1_mosi
+    peripheral: SPI
+    instance: SPI1
+    signal: MOSI
+    fun_index: 6
+  - function: spi2_cs_n
+    peripheral: SPI
+    instance: SPI2
+    signal: CS
+    fun_index: 7
+  - function: i2c0_scl
+    peripheral: I2C
+    instance: I2C0
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_sdout
+    peripheral: I2S
+    instance: I2S0
+    signal: SDOUT
+    fun_index: 9
+  - function: i2s1_sdout
+    peripheral: I2S
+    instance: I2S1
+    signal: SDOUT
+    fun_index: 10
+  - function: vic_pixel_data11
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_DATA11
+    fun_index: 16
+  - function: qspi_lcd_io0
+    peripheral: QSPI_LCD
+    instance: QSPI_LCD
+    signal: IO0
+    fun_index: 30
+  PB08:
+  - function: gpiob_08
+    peripheral: GPIO
+    instance: GPIOB
+    signal: GPIO_B_08
+    fun_index: 0
+  - function: uart0_rxd
+    peripheral: UART
+    instance: UART0
+    signal: RX
+    fun_index: 2
+  - function: uart1_cts_n
+    peripheral: UART
+    instance: UART1
+    signal: CTS
+    fun_index: 3
+  - function: uart2_cts_n
+    peripheral: UART
+    instance: UART2
+    signal: CTS
+    fun_index: 4
+  - function: spi0_mosi
+    peripheral: SPI
+    instance: SPI0
+    signal: MOSI
+    fun_index: 5
+  - function: spi1_miso
+    peripheral: SPI
+    instance: SPI1
+    signal: MISO
+    fun_index: 6
+  - function: spi2_clk
+    peripheral: SPI
+    instance: SPI2
+    signal: CLK
+    fun_index: 7
+  - function: i2c1_sda
+    peripheral: I2C
+    instance: I2C1
+    signal: SDA
+    fun_index: 8
+  - function: i2s0_bck
+    peripheral: I2S
+    instance: I2S0
+    signal: BCLK
+    fun_index: 9
+  - function: i2s1_bck
+    peripheral: I2S
+    instance: I2S1
+    signal: BCLK
+    fun_index: 10
+  - function: gpt_pwm_0
+    peripheral: PWM
+    instance: CH0
+    signal: OUT
+    fun_index: 12
+  - function: vic_v_sync
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_V_SYNC
+    fun_index: 16
+  PB09:
+  - function: gpiob_09
+    peripheral: GPIO
+    instance: GPIOB
+    signal: GPIO_B_09
+    fun_index: 0
+  - function: uart0_txd
+    peripheral: UART
+    instance: UART0
+    signal: TX
+    fun_index: 2
+  - function: uart1_rts_n
+    peripheral: UART
+    instance: UART1
+    signal: RTS
+    fun_index: 3
+  - function: uart2_rts_n
+    peripheral: UART
+    instance: UART2
+    signal: RTS
+    fun_index: 4
+  - function: spi0_clk
+    peripheral: SPI
+    instance: SPI0
+    signal: CLK
+    fun_index: 5
+  - function: spi1_mosi
+    peripheral: SPI
+    instance: SPI1
+    signal: MOSI
+    fun_index: 6
+  - function: spi2_cs_n
+    peripheral: SPI
+    instance: SPI2
+    signal: CS
+    fun_index: 7
+  - function: i2c1_scl
+    peripheral: I2C
+    instance: I2C1
+    signal: SCL
+    fun_index: 8
+  - function: i2s0_lrck
+    peripheral: I2S
+    instance: I2S0
+    signal: LRCK
+    fun_index: 9
+  - function: i2s1_lrck
+    peripheral: I2S
+    instance: I2S1
+    signal: LRCK
+    fun_index: 10
+  - function: gpt_pwm_1
+    peripheral: PWM
+    instance: CH1
+    signal: OUT
+    fun_index: 12
+  - function: vic_pixel_clk
+    peripheral: DVP
+    instance: DVP
+    signal: VIC_PIXEL_CLK
+    fun_index: 16
