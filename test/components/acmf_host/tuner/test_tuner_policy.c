@@ -1,0 +1,74 @@
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "tunner/tunner_audio_output_policy.h"
+#include "unity.h"
+
+typedef struct {
+    size_t buffered;
+    bool started;
+    size_t prebuffer;
+    bool forced;
+    size_t expected;
+} flush_case_t;
+
+void test_tuner_policy_prebuffer_started_and_forced_boundaries(void)
+{
+    static const flush_case_t cases[] = {
+        {0U, false, 4096U, false, 0U},
+        {4095U, false, 4096U, false, 0U},
+        {4096U, false, 4096U, false, 4096U},
+        {1U, true, 4096U, false, 1U},
+        {1U, false, 4096U, true, 1U},
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        TEST_ASSERT_EQUAL_UINT64(
+            cases[i].expected,
+            tunner_audio_output_flush_bytes(cases[i].buffered,
+                                            cases[i].started,
+                                            cases[i].prebuffer,
+                                            cases[i].forced));
+    }
+}
+
+void test_tuner_policy_budget_quantum_and_flush_all_boundaries(void)
+{
+    TEST_ASSERT_EQUAL_UINT64(0U,
+        tunner_audio_output_flush_budget_bytes(4095U, false, 4096U,
+                                               2048U, 1024U, false, false));
+    TEST_ASSERT_EQUAL_UINT64(2048U,
+        tunner_audio_output_flush_budget_bytes(4096U, false, 4096U,
+                                               2048U, 1024U, false, false));
+    TEST_ASSERT_EQUAL_UINT64(1024U,
+        tunner_audio_output_flush_budget_bytes(2047U, true, 4096U,
+                                               2048U, 1024U, false, false));
+    TEST_ASSERT_EQUAL_UINT64(4097U,
+        tunner_audio_output_flush_budget_bytes(4097U, false, 4096U,
+                                               2048U, 1024U, false, true));
+    TEST_ASSERT_EQUAL_UINT64(3072U,
+        tunner_audio_output_flush_budget_bytes(3073U, true, 4096U,
+                                               0U, 1024U, false, false));
+}
+
+void test_tuner_policy_stall_boundary_and_pending_suppression(void)
+{
+    TEST_ASSERT_FALSE(tunner_audio_should_bypass_stall(true, true, false,
+                                                       500U, 500U));
+    TEST_ASSERT_TRUE(tunner_audio_should_bypass_stall(true, true, false,
+                                                      501U, 500U));
+    TEST_ASSERT_FALSE(tunner_audio_should_bypass_stall(false, true, false,
+                                                       501U, 500U));
+    TEST_ASSERT_FALSE(tunner_audio_should_bypass_stall(true, false, false,
+                                                       501U, 500U));
+    TEST_ASSERT_FALSE(tunner_audio_should_bypass_stall(true, true, true,
+                                                       UINT32_MAX, 500U));
+}
+
+void run_tuner_policy_tests(void)
+{
+    RUN_TEST(test_tuner_policy_prebuffer_started_and_forced_boundaries);
+    RUN_TEST(test_tuner_policy_budget_quantum_and_flush_all_boundaries);
+    RUN_TEST(test_tuner_policy_stall_boundary_and_pending_suppression);
+}

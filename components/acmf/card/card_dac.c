@@ -1,0 +1,248 @@
+/**
+ * Copyright (c) 2026, LISTENAI
+ *
+ * ACMF card adapter — Internal DAC (output only).
+ * Wraps lisa_audio play APIs by default. When CONFIG_ACMF_CARD_DAC_USE_TUNNER
+ * is enabled, routes playback through the tunner audio engine instead.
+ * Sample rate may be reconfigured at runtime via set_hw_config.
+ */
+
+#include "acmf.h"
+
+#include <string.h>
+#include <errno.h>
+#include <stdbool.h>
+
+#ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
+#include "tunner_audio_play.h"
+#else
+#include <lisa_device.h>
+#include <lisa_audio.h>
+#endif
+
+#define TAG "acmf_dac"
+#include <lisa_log.h>
+
+#define DAC_HW_RATE_DEFAULT 16000
+#define DAC_HW_CHANNELS     1
+#define DAC_HW_BITS         16
+#define DAC_BUFFER_COUNT    3U
+#define DAC_BUFFER_MS       16U
+#define DAC_GAIN_ANALOG     6
+#define DAC_GAIN_DIGITAL    (-20)
+
+struct dac_ctx {
+    uint32_t rate;
+#ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
+    bool prepared;
+#else
+    lisa_device_t *dev;
+    bool playback_started;
+#endif
+};
+
+static struct dac_ctx s_dac_ctx;
+
+#ifndef CONFIG_ACMF_CARD_DAC_USE_TUNNER
+static lisa_audio_rate_t dac_rate_to_lisa(uint32_t rate)
+{
+    switch (rate) {
+    case 8000U:  return LISA_AUDIO_RATE_8K;
+    case 16000U: return LISA_AUDIO_RATE_16K;
+    case 24000U: return LISA_AUDIO_RATE_24K;
+    case 32000U: return LISA_AUDIO_RATE_32K;
+    case 48000U: return LISA_AUDIO_RATE_48K;
+    case 96000U: return LISA_AUDIO_RATE_96K;
+    default:     return LISA_AUDIO_RATE_16K;
+    }
+}
+
+static uint16_t dac_buffer_samples(uint32_t rate)
+{
+    uint32_t samples = (rate * DAC_BUFFER_MS) / 1000U;
+
+    if (samples == 0U) {
+        samples = 1U;
+    } else if (samples > 0xFFFFU) {
+        samples = 0xFFFFU;
+    }
+
+    return (uint16_t)samples;
+}
+
+static int dac_prepare_lisa_audio(struct dac_ctx *c)
+{
+    lisa_audio_status_t status = LISA_AUDIO_STATUS_IDLE;
+    lisa_audio_play_config_t play_config = {
+        .format = {
+            .sample_rate = dac_rate_to_lisa(c->rate),
+            .channels = LISA_AUDIO_CH_LEFT,
+            .sample_bits = LISA_AUDIO_BIT_16,
+        },
+        .gain = {
+            .analog_gain = DAC_GAIN_ANALOG,
+            .digital_gain = DAC_GAIN_DIGITAL,
+        },
+        .buffer_count = DAC_BUFFER_COUNT,
+        .buffer_samples = dac_buffer_samples(c->rate),
+    };
+    int ret;
+
+    ret = lisa_audio_ioctl(c->dev, LISA_AUDIO_IOCTL_PLAY_GET_STATUS, &status);
+    if (ret != LISA_DEVICE_OK) {
+        LISA_LOGE(TAG, "get play status failed: %d", ret);
+        return ret;
+    }
+
+    if (status != LISA_AUDIO_STATUS_IDLE) {
+        LISA_LOGI(TAG, "reuse running lisa_audio playback, status=%d", status);
+        return 0;
+    }
+
+    ret = lisa_audio_play_config(c->dev, &play_config);
+    if (ret != LISA_DEVICE_OK) {
+        LISA_LOGE(TAG, "play config failed: %d", ret);
+        return ret;
+    }
+
+    ret = lisa_audio_play_start(c->dev);
+    if (ret != LISA_DEVICE_OK) {
+        LISA_LOGE(TAG, "play start failed: %d", ret);
+        return ret;
+    }
+
+    c->playback_started = true;
+    return 0;
+}
+#endif
+
+static int dac_open(void *ctx)
+{
+    struct dac_ctx *c = ctx;
+
+    if (c->rate == 0) {
+        c->rate = DAC_HW_RATE_DEFAULT;
+    }
+
+#ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
+    int ret = tunner_audio_play_init();
+    if (ret) {
+        LISA_LOGE(TAG, "tunner_audio_play_init failed: %d", ret);
+        return ret;
+    }
+    ret = tunner_audio_direct_prepare(c->rate);
+    if (ret) {
+        LISA_LOGE(TAG, "tunner_audio_direct_prepare failed: %d", ret);
+        tunner_audio_play_deinit();
+        return ret;
+    }
+    c->prepared = true;
+    LISA_LOGI(TAG, "opened (tunner direct) %uHz", c->rate);
+#else
+    c->dev = lisa_device_get("audio0");
+    if (!c->dev) {
+        LISA_LOGE(TAG, "failed to get audio0 device");
+        return -ENODEV;
+    }
+    int ret = dac_prepare_lisa_audio(c);
+    if (ret != 0) {
+        c->dev = NULL;
+        return ret;
+    }
+    LISA_LOGI(TAG, "opened (lisa_audio) %uHz", c->rate);
+#endif
+    return 0;
+}
+
+static void dac_close(void *ctx)
+{
+    struct dac_ctx *c = ctx;
+
+#ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
+    if (c->prepared) {
+        (void)tunner_audio_play_drain(1000);
+        (void)tunner_audio_play_stop();
+        tunner_audio_play_deinit();
+        c->prepared = false;
+    }
+#else
+    if (c->playback_started && c->dev) {
+        lisa_audio_play_stop(c->dev);
+        c->playback_started = false;
+    }
+    c->dev = NULL;
+#endif
+    LISA_LOGI(TAG, "closed");
+}
+
+static int dac_write(void *ctx, const int16_t *data, int samples)
+{
+    struct dac_ctx *c = ctx;
+
+#ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
+    if (!c->prepared) return -EINVAL;
+    return tunner_audio_direct_write(data, (uint32_t)samples * sizeof(int16_t),
+                                     c->rate);
+#else
+    if (!c->dev) return -EINVAL;
+    return lisa_audio_play_write(c->dev, data, (uint32_t)samples);
+#endif
+}
+
+static int dac_get_hw_config(void *ctx, acmf_hw_config_t *cfg)
+{
+    struct dac_ctx *c = ctx;
+    cfg->sample_rate = c->rate ? c->rate : DAC_HW_RATE_DEFAULT;
+    cfg->channels = DAC_HW_CHANNELS;
+    cfg->bits_per_sample = DAC_HW_BITS;
+    return 0;
+}
+
+static int dac_set_hw_config(void *ctx, const acmf_hw_config_t *cfg)
+{
+    struct dac_ctx *c = ctx;
+
+    if (cfg->channels != DAC_HW_CHANNELS || cfg->bits_per_sample != DAC_HW_BITS) {
+        LISA_LOGW(TAG, "set_hw_config: unsupported ch=%u bits=%u",
+                  cfg->channels, cfg->bits_per_sample);
+        return -EINVAL;
+    }
+
+    if (cfg->sample_rate == 0 || c->rate == cfg->sample_rate) {
+        return 0;
+    }
+
+#ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
+    if (c->prepared) {
+        (void)tunner_audio_play_drain(200);
+        (void)tunner_audio_play_stop();
+        int ret = tunner_audio_direct_prepare(cfg->sample_rate);
+        if (ret) {
+            LISA_LOGE(TAG, "reprepare %uHz failed: %d", cfg->sample_rate, ret);
+            return ret;
+        }
+    }
+    c->rate = cfg->sample_rate;
+    LISA_LOGI(TAG, "hw rate set to %uHz", c->rate);
+    return 0;
+#else
+    /* lisa_audio backend: rate is fixed at device level. */
+    (void)cfg;
+    return -ENOTSUP;
+#endif
+}
+
+static const acmf_ops_t s_dac_ops = {
+    .open = dac_open,
+    .close = dac_close,
+    .write = dac_write,
+    .get_hw_config = dac_get_hw_config,
+    .set_hw_config = dac_set_hw_config,
+};
+
+acmf_card_t *acmf_card_dac_init(void)
+{
+    memset(&s_dac_ctx, 0, sizeof(s_dac_ctx));
+    s_dac_ctx.rate = DAC_HW_RATE_DEFAULT;
+    return acmf_card_register("dac", ACMF_CAP_OUTPUT, 0, 10, &s_dac_ops, &s_dac_ctx);
+}

@@ -1,0 +1,100 @@
+#ifndef ACMF_H
+#define ACMF_H
+
+#include "acmf_types.h"
+
+/* ================================================================== */
+/*  Framework -- init / global callback                               */
+/* ================================================================== */
+
+int acmf_init(void);
+
+int acmf_on_caps_changed(acmf_caps_changed_cb_t cb);
+
+/* ================================================================== */
+/*  Card -- register / unregister / query                             */
+/* ================================================================== */
+
+acmf_card_t *acmf_card_register(const char *name, acmf_cap_t caps,
+                              int input_priority, int output_priority,
+                              const acmf_ops_t *ops, void *ctx);
+int acmf_card_unregister(acmf_card_t *card);
+
+acmf_card_t *acmf_card_find(const char *name);
+int acmf_card_list(acmf_card_t **cards, int max_count);
+const char *acmf_card_get_name(acmf_card_t *card);
+acmf_cap_t acmf_card_get_caps(acmf_card_t *card);
+int acmf_card_update_caps(acmf_card_t *card, acmf_cap_t new_caps);
+
+int acmf_card_set_priority(const char *names[], int count, bool is_input);
+
+/* ================================================================== */
+/*  Handle -- open / close / I/O                                      */
+/* ================================================================== */
+
+/**
+ * Open a handle to a named card (or ACMF_DEFAULT for auto-selection).
+ * @param name       Card name or ACMF_DEFAULT
+ * @param caps       Required capabilities (ACMF_CAP_INPUT/OUTPUT)
+ * @param fmt        Desired audio format for this handle
+ * @return           Handle pointer, or NULL on failure
+ */
+acmf_handle_t *acmf_handle_open(const char *name, acmf_cap_t caps,
+                                const acmf_config_t *fmt);
+
+int acmf_handle_close(acmf_handle_t *handle);
+const char *acmf_handle_get_card_name(acmf_handle_t *handle);
+int acmf_handle_get_hw_config(acmf_handle_t *handle, acmf_hw_config_t *cfg);
+
+/**
+ * Request the underlying card to switch its hardware configuration.
+ * If the card supports it, the resampler is rebuilt to match the new
+ * hw rate. Returns -ENOTSUP if the card driver does not implement
+ * set_hw_config, or a card-specific error otherwise.
+ */
+int acmf_handle_set_hw_config(acmf_handle_t *handle, const acmf_hw_config_t *cfg);
+
+/**
+ * Write audio data through a handle (resampled to hw rate if needed).
+ */
+int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples);
+
+/**
+ * Read audio data through a handle (resampled from hw rate if needed).
+ */
+int acmf_handle_read(acmf_handle_t *handle, int16_t *buf, int samples,
+                     int timeout_ms);
+
+/**
+ * Register a capture callback on a handle.
+ * Data is resampled from hw rate to handle's format before delivery.
+ */
+int acmf_handle_capture_register(acmf_handle_t *handle, acmf_capture_cb_t cb,
+                                 void *user_data);
+int acmf_handle_capture_unregister(acmf_handle_t *handle);
+
+/* ================================================================== */
+/*  Loopback                                                          */
+/* ================================================================== */
+
+int acmf_loopback_start(acmf_handle_t *input,
+                       acmf_handle_t **outputs, int count);
+int acmf_loopback_stop(void);
+bool acmf_loopback_active(void);
+
+/* ================================================================== */
+/*  Built-in card adapters                                            */
+/* ================================================================== */
+
+#if defined(CONFIG_ACMF_CARD_DAC)
+acmf_card_t *acmf_card_dac_init(void);
+#endif
+#if defined(CONFIG_ACMF_CARD_ADC)
+acmf_card_t *acmf_card_adc_init(void);
+#endif
+#if defined(CONFIG_ACMF_CARD_I2S)
+acmf_card_t *acmf_card_i2s_init(void);
+#endif
+/* BT card: managed dynamically via acmf_bt.h register/unregister */
+
+#endif /* ACMF_H */

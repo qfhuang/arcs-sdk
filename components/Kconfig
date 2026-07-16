@@ -6,6 +6,7 @@
 menu "component"
 
 rsource "acomp/Kconfig"
+rsource "acmf/Kconfig"
 rsource "dirent/Kconfig"
 rsource "exclib/Kconfig"
 rsource "ipclsf/Kconfig"

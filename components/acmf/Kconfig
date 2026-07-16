@@ -1,0 +1,103 @@
+# Copyright (c) 2026, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+menu "Audio Card Management Framework"
+
+config ACMF
+	bool "Enable Audio Card Management Framework"
+
+config ACMF_TUNNER_AUDIO_PLAY
+	bool "Build tunner_audio_play utility"
+	depends on ACOMP_TUNER
+	help
+	  Standalone tunner PCM playback utility under acmf/utils/tunner.
+	  Auto-selected by ACMF_CARD_DAC_USE_TUNNER, can also be enabled
+	  independently for direct external use (e.g. scan_xtts).
+
+config EQ_PARAM_BIN_ADDRESS
+	hex "EQ parameter resource address"
+	default 0x0
+	help
+	  Flash XIP address of the packed EQ parameter resource.
+	  Scanpen overrides this from apps/scanpen/res/partitions.yaml.
+
+config EQ_PARAM_BIN_LENGTH
+	int "EQ parameter resource length"
+	default 0
+	help
+	  Length of the packed EQ parameter resource in bytes.
+	  Scanpen overrides this from apps/scanpen/res/partitions.yaml.
+
+if ACMF
+
+config ACMF_MAX_CARDS
+	int "Maximum registered audio cards"
+	default 8
+
+config ACMF_MAX_HANDLES
+	int "Maximum open handles"
+	default 16
+	help
+	  Size of the handle pool. Each acmf_handle_open() allocates one slot.
+
+config ACMF_MAX_OUTPUTS
+	int "Maximum simultaneous output cards"
+	default 4
+
+config ACMF_LOOPBACK_STACK_SIZE
+	int "Loopback thread stack size"
+	default 2048
+
+config ACMF_LOOPBACK_BUF_SAMPLES
+	int "Loopback buffer size in samples"
+	default 512
+
+config ACMF_CAPTURE_BUF_SAMPLES
+	int "Capture callback buffer size in samples"
+	default 512
+
+config ACMF_CARD_ADC
+	bool "Enable built-in ADC card adapter"
+	help
+	  Built-in ADC card adapter. Captures mono channel-0 from ICStream
+	  multi-channel 16 kHz input. Resampling handled by handle layer.
+
+config ACMF_CARD_DAC
+	bool "Enable built-in DAC card adapter"
+	help
+	  Built-in DAC card adapter. Wraps lisa_audio playback APIs.
+	  Resampling handled by handle layer.
+
+config ACMF_CARD_DAC_USE_TUNNER
+	bool "Use tunner backend for DAC card"
+	depends on ACMF_CARD_DAC
+	depends on ACOMP_TUNER
+	select ACMF_TUNNER_AUDIO_PLAY
+	help
+	  Route DAC playback through the tunner audio engine instead of
+	  the direct lisa_audio play APIs. Enable when the product needs
+	  tunner-based audio routing/mixing on the DAC output.
+
+config ACMF_CARD_I2S
+	bool "Enable built-in I2S card adapter"
+	help
+	  Built-in I2S Slave card adapter. Supports both input and output.
+	  Resampling handled by handle layer.
+
+config ACMF_CARD_BT
+	bool "Enable built-in Bluetooth card adapter"
+	help
+	  Built-in Bluetooth card adapter. Provides A2DP output (48 kHz)
+	  and HFP input when an HFP connection is active.
+
+config ACMF_BT_PROFILE
+	bool "Enable Bluetooth profile switching (A2DP/HFP)"
+	default y
+	depends on ACMF_CARD_BT
+	help
+	  Bluetooth profile coordination layer. Allows upper layers
+	  (e.g. bt_manager) to switch between A2DP and HFP profiles.
+	  The BT card reads the active profile at open time.
+endif
+
+endmenu

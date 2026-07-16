@@ -1,5 +1,6 @@
 # Components subdirectories
 add_subdirectory(acomp)
+add_subdirectory(acmf)
 add_subdirectory(dirent)
 add_subdirectory(exclib)
 add_subdirectory(ipclsf)
