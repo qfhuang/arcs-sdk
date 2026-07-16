@@ -477,7 +477,7 @@ ftsdc021_transfer_data(u8 ip_idx, Transfer_Act act, u32* buffer, u32 length)
 
 #if CFG_RTOS
             sdc_dbg_print("DMA_DEBUG: SDMA take xSemaphoreTake");
-            xSemaphoreTake(SDHost[ip_idx].sdio_dma_semaphore, pdMS_TO_TICKS(wait_t));
+            xSemaphoreTake(SDHost[ip_idx].sdio_dma_semaphore, portMAX_DELAY);
 #endif
             while (SDHost[ip_idx].Card->cmplMask) {
                 sdc_dbg_print("DMA_DEBUG: waiting for SDMA interrupt");

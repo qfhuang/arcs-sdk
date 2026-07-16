@@ -21,6 +21,7 @@
 #define PM_RAM_REGIN_RETENTION_MAX   4
 #define PM_SNAPSHOT_MAX_REGION       4
 
+#define PM_SLEEP_TIME_MIN            10 /*ms*/
 typedef enum {
     PM_MODE_ACTIVE = 0,
     PM_MODE_LIGHT_SLEEP,
@@ -37,7 +38,6 @@ typedef enum {
 
 typedef enum {
     PM_WAKEUP_TIMER = 0,
-    PM_WAKEUP_RTC,
     PM_WAKEUP_BT,
     PM_WAKEUP_WIFI,
     PM_WAKEUP_GPIO,
@@ -183,7 +183,7 @@ int32_t pm_disable_gpio_wakeup(uint32_t mask);
 
 int32_t pm_register_gpio_retention(uint32_t pad, uint32_t gpio);
 
-int32_t pm_enable_timer_wakeup(uint32_t time_in_us);
+int32_t pm_enable_timer_wakeup(uint32_t time_in_ms);
 
 int32_t pm_disable_timer_wakeup(void);
 

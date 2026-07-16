@@ -44,12 +44,20 @@ int32_t pm_disable_gpio_wakeup(uint32_t mask)
     return 0;
 }
 
-int32_t pm_enable_timer_wakeup(uint32_t time_in_us)
+int32_t pm_enable_timer_wakeup(uint32_t time_in_ms)
 {
-    pm_env.sleep_cfg->wakeup_src_mask |= (1 << PM_WAKEUP_TIMER);
-    pm_env.sleep_cfg->time_us = time_in_us;
+    if (time_in_ms > PM_SLEEP_TIME_MIN)
+    {
+        uint32_t time_in_us = time_in_ms * 1000;
 
-    return 0;
+        pm_env.sleep_cfg->wakeup_src_mask |= (1 << PM_WAKEUP_TIMER);
+        pm_env.sleep_cfg->time_us = time_in_us;
+        return 0;
+    }
+    else
+    {
+        return -1;
+    }
 }
 
 int32_t pm_disable_timer_wakeup(void)

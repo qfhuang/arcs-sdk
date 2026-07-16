@@ -586,10 +586,10 @@ static uint32_t pm_get_core_state(uint32_t core_id)
 
 static void pm_set_wakeup_source(void)
 {
-    if (pm_env.config->auto_mode)
-        IP_AON_CTRL->REG_WAKEUP_ENABLE.all = (1 << PMU_WAKEUP_WIFI) | (1 << PMU_WAKEUP_TIMER);
-    else
-        IP_AON_CTRL->REG_WAKEUP_ENABLE.all = (1 << PMU_WAKEUP_WIFI);
+    IP_AON_CTRL->REG_WAKEUP_ENABLE.all = 1 << PMU_WAKEUP_WIFI;
+
+    if (((pm_env.sleep_cfg->wakeup_src_mask & (1 << PM_WAKEUP_TIMER)) && (pm_env.sleep_cfg->time_us > 0)) || pm_env.config->auto_mode)
+        IP_AON_CTRL->REG_WAKEUP_ENABLE.all |= 1 << PMU_WAKEUP_TIMER;
 
     if ((pm_env.sleep_cfg->wakeup_src_mask & (1<<PM_WAKEUP_GPIO)) &&pm_env.sleep_cfg->gpio_mask)
     {
@@ -952,10 +952,14 @@ static void pm_light_sleep_prepare(uint32_t sleep_time)
 
     if (pm_env.config->auto_mode)
         vrtc_set_timer(VRTC_TIMER_IDX_LOCAL, ((sleep_time * 1000) - WAKEUP_DELAY_US), NULL);
+    else if ((pm_env.sleep_cfg->wakeup_src_mask & (1 << PM_WAKEUP_TIMER)) && (pm_env.sleep_cfg->time_us > 0))
+        vrtc_set_timer(VRTC_TIMER_IDX_LOCAL, (pm_env.sleep_cfg->time_us - WAKEUP_DELAY_US), NULL);
 #else
     pm_mbx_default_priority = ECLIC_GetLevelIRQ(IRQ_MAILBOX_2_VECTOR);
     ECLIC_SetLevelIRQ(IRQ_MAILBOX_2_VECTOR, configMAX_SYSCALL_INTERRUPT_PRIORITY);
     amp_app_status_clear(AMP_APP_STATUS_VRTC_ALERT);
+    if (pm_env.config->auto_mode)
+        vrtc_set_timer(VRTC_TIMER_IDX_IPC, ((sleep_time * 1000) - WAKEUP_DELAY_US), NULL);
 #endif
 }
 
@@ -1178,6 +1182,11 @@ _PM_RAM_TEXT void vPortSuppressTicksAndSleep(TickType_t xExpectedIdleTime)
         pm_light_sleep(xExpectedIdleTime);
     else
         __WFI();
+}
+
+bool pm_ls_light_sleep_enabled(void)
+{
+    return (pm_env.config->mode == PM_MODE_LIGHT_SLEEP);
 }
 
 int32_t pm_impl_init(void)
