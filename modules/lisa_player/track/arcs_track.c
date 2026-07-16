@@ -8,6 +8,8 @@
 #include "lisa_semaphore.h"
 #include "schedule/track/platform_track.h"
 
+#include <string.h>
+
 #define TAG "arcs-track"
 
 // pcm play thread name
