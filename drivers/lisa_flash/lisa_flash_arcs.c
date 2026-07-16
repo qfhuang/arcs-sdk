@@ -396,20 +396,70 @@ static int arcs_flash_erase(lisa_device_t *dev, size_t offset, size_t size)
 
 static int arcs_flash_sr_read(lisa_device_t *dev, uint32_t id, uint32_t *value)
 {
+    if (!value || id < 1 || id > 3) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    int ret = check_device_initialized(dev);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
     lisa_flash_priv_t *priv = (lisa_flash_priv_t *)dev->priv_data;
 
-    flash_if_sr_read(priv->idx, id, value);
+    DEVICE_LOCK(priv);
+    ret = flash_if_sr_read(priv->idx, id, value);
+    DEVICE_UNLOCK(priv);
 
-    return 0;
+    if (ret != 0) {
+        LISA_LOGE(LOG_TAG, "Flash status register %u read failed: %d", id, ret);
+        return LISA_DEVICE_ERR_IO;
+    }
+
+    return LISA_DEVICE_OK;
 }
 
 static int arcs_flash_sr_write(lisa_device_t *dev, uint32_t id, uint32_t value)
 {
+    if (id < 1 || id > 3) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    int ret = check_device_initialized(dev);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
     lisa_flash_priv_t *priv = (lisa_flash_priv_t *)dev->priv_data;
+    DEVICE_LOCK(priv);
 
-    flash_if_sr_write(priv->idx, id, value);
+    int hal_ret = flash_if_write_protection_set(false);
+    if (hal_ret != 0) {
+        LISA_LOGE(LOG_TAG, "Flash write protection disable failed: %d", hal_ret);
+        ret = LISA_DEVICE_ERR_IO;
+        goto out;
+    }
 
-    return 0;
+    hal_ret = flash_if_sr_write(priv->idx, id, value);
+    if (hal_ret != 0) {
+        LISA_LOGE(LOG_TAG, "Flash status register %u write failed: %d", id, hal_ret);
+        ret = LISA_DEVICE_ERR_IO;
+        goto out_protect;
+    }
+    ret = LISA_DEVICE_OK;
+
+out_protect:
+#if CONFIG_LISA_FLASH_ARCS_WRITE_PROTECT_ENABLE
+    hal_ret = flash_if_write_protection_set(true);
+    if (hal_ret != 0) {
+        LISA_LOGE(LOG_TAG, "Flash write protection enable failed: %d", hal_ret);
+        ret = LISA_DEVICE_ERR_IO;
+    }
+#endif
+
+out:
+    DEVICE_UNLOCK(priv);
+    return ret;
 }
 
 /**
