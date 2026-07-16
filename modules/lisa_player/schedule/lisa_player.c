@@ -26,6 +26,48 @@
 
 #define TAG "lisa-player"
 
+static inline bool _player_is_seeking(const lisa_player_t *handle)
+{
+	return __atomic_load_n(&handle->m_seeking, __ATOMIC_ACQUIRE);
+}
+
+static inline void _player_set_seeking(lisa_player_t *handle, bool seeking)
+{
+	__atomic_store_n(&handle->m_seeking, seeking, __ATOMIC_RELEASE);
+}
+
+static void _player_notify_playing(lisa_player_t *handle)
+{
+	PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PLAYING, 0, 0);
+	if (handle->m_play) {
+		lisa_play_report_progress(handle->m_play, false);
+		lisa_play_set_progress_active(handle->m_play, true);
+	}
+}
+
+static int _player_enqueue_progress(lisa_player_t *handle, uint32_t position_ms,
+		bool completed, bool allow_paused)
+{
+	__atomic_store_n(&handle->m_progress_position_ms, position_ms, __ATOMIC_RELEASE);
+	if (allow_paused) {
+		__atomic_store_n(&handle->m_progress_allow_paused, true, __ATOMIC_RELEASE);
+	}
+	if (__atomic_exchange_n(&handle->m_progress_msg_pending, true, __ATOMIC_ACQ_REL)) {
+		return LISA_OK;
+	}
+
+	player_msg_t msg = {
+			.type = PLAYER_MSG_PROGRESS,
+	};
+	int ret = lisa_queue_push((lisa_queue_t *)handle->m_que, &msg, sizeof(msg),
+			completed ? LISA_OS_WAIT_FOREVER : 0);
+	if (ret != LISA_OK) {
+		__atomic_store_n(&handle->m_progress_msg_pending, false, __ATOMIC_RELEASE);
+		__atomic_store_n(&handle->m_progress_allow_paused, false, __ATOMIC_RELEASE);
+	}
+	return ret;
+}
+
 // 其它地方使用内存池地方
 #ifndef LISA_PLAYER_MEMPOOL_OTHER
 #define LISA_PLAYER_MEMPOOL_OTHER (60 * 1024)
@@ -246,6 +288,8 @@ PLAYER_HANDLE lisa_player_create_by_card(const char *name, int id, const char *c
 	handle->m_id = id;
 	handle->m_app_data_hook = NULL;
 	handle->m_app_hook_type = PLAYER_HOOK_NONE;
+	__atomic_store_n(&handle->m_progress_interval_ms,
+			LISA_PLAYER_PROGRESS_INTERVAL_MS, __ATOMIC_RELEASE);
 
 	LISA_PLY_LOGI(TAG, "lisa player create [out]");
 	return handle;
@@ -383,8 +427,27 @@ void lisa_player_destory(PLAYER_HANDLE h)
 PlayerErr lisa_player_set_callback(PLAYER_HANDLE h, player_callback cb)
 {
 	PLAYER_CODE_HANDLE_CHECK(h, "set player callback");
-	((lisa_player_t *)h)->m_cb = cb;
+	__atomic_store_n(&((lisa_player_t *)h)->m_cb, cb, __ATOMIC_RELEASE);
 
+	return PLAYER_OK;
+}
+
+PlayerErr lisa_player_set_progress_interval(PLAYER_HANDLE h, uint32_t interval_ms)
+{
+	PLAYER_CODE_HANDLE_CHECK(h, "set progress interval");
+	if (interval_ms > 0 && interval_ms < LISA_PLAYER_PROGRESS_MIN_INTERVAL_MS) {
+		LISA_PLY_LOGE(TAG, "progress interval %u is less than %u ms",
+				interval_ms, LISA_PLAYER_PROGRESS_MIN_INTERVAL_MS);
+		return PLAYER_INVALID_PARAM;
+	}
+
+	lisa_player_t *handle = (lisa_player_t *)h;
+	lisa_mutex_lock((lisa_mutex_t *)handle->m_lock, LISA_OS_WAIT_FOREVER);
+	__atomic_store_n(&handle->m_progress_interval_ms, interval_ms, __ATOMIC_RELEASE);
+	if (handle->m_play) {
+		lisa_play_set_progress_interval(handle->m_play, interval_ms);
+	}
+	lisa_mutex_unlock((lisa_mutex_t *)handle->m_lock);
 	return PLAYER_OK;
 }
 
@@ -641,7 +704,7 @@ PlayerErr lisa_player_pause(PLAYER_HANDLE h)
 	PLAYER_CODE_HANDLE_CHECK(h, "pause");
 	lisa_player_t *handle = (lisa_player_t *)h;
 
-	if (handle->m_seeking) {
+	if (_player_is_seeking(handle)) {
 		LISA_PLY_LOGW(TAG, "player seeking, can't pause");
 		return PLAYER_OP_FAIL;
 	}
@@ -719,7 +782,7 @@ PlayerErr lisa_player_stop(PLAYER_HANDLE h)
 	lisa_player_t *handle = (lisa_player_t *)h;
 	URLContext *ctx = handle->m_url_ctx;
 
-	if (handle->m_seeking) {
+	if (_player_is_seeking(handle)) {
 		LISA_PLY_LOGW(TAG, "player seeking, can't stop");
 		return PLAYER_OP_FAIL;
 	}
@@ -755,7 +818,7 @@ PlayerErr lisa_player_stop_sync(PLAYER_HANDLE h)
 	lisa_player_t *handle = (lisa_player_t *)h;
 	URLContext *ctx = handle->m_url_ctx;
 
-	if (handle->m_seeking) {
+	if (_player_is_seeking(handle)) {
 		LISA_PLY_LOGW(TAG, "player seeking, can't sync stop");
 		return PLAYER_OP_FAIL;
 	}
@@ -845,7 +908,7 @@ PlayerErr lisa_player_seek(PLAYER_HANDLE h, int seek_ms)
 		return PLAYER_DEMUX_SEEK_UNSUPPORT;
 	}
 
-	if (handle->m_seeking) {
+	if (_player_is_seeking(handle)) {
 		LISA_PLY_LOGW(TAG, "player seeking, can't seek");
 		return PLAYER_OP_FAIL;
 	}
@@ -858,12 +921,17 @@ PlayerErr lisa_player_seek(PLAYER_HANDLE h, int seek_ms)
 		handle->m_player_state == PLAYER_ST_PAUSED ||
 		handle->m_player_state == PLAYER_ST_PREPARED) {
 		// Ready Seek
+		lisa_play_set_progress_active(handle->m_play, false);
+		_player_set_seeking(handle, true);
 		int ret = PLAYER_PUSH_MSG_WITH_T_A1(handle, PLAYER_MSG_SEEK, seek_ms);
 		if (ret != LISA_OK) {
 			LISA_PLY_LOGE(TAG, "push seek msg to queue fail");
+			_player_set_seeking(handle, false);
+			if (handle->m_player_state == PLAYER_ST_PLAYING) {
+				lisa_play_set_progress_active(handle->m_play, true);
+			}
 			return PLAYER_ERR;
 		}
-		handle->m_seeking = true;
 		LISA_PLY_LOGI(TAG, "lisa player seek [out]");
 		return PLAYER_OK;
 	} else {
@@ -892,7 +960,7 @@ PlayerErr lisa_player_seek_sync(PLAYER_HANDLE h, int seek_ms)
 		return PLAYER_DEMUX_SEEK_UNSUPPORT;
 	}
 
-	if (handle->m_seeking) {
+	if (_player_is_seeking(handle)) {
 		LISA_PLY_LOGW(TAG, "player seeking, can't seek");
 		return PLAYER_OP_FAIL;
 	}
@@ -906,10 +974,13 @@ PlayerErr lisa_player_seek_sync(PLAYER_HANDLE h, int seek_ms)
 		handle->m_player_state == PLAYER_ST_PREPARED) {
 
 		// 开始Seek
+		lisa_play_set_progress_active(handle->m_play, false);
+		_player_set_seeking(handle, true);
 		PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_SEEKING, 0, 0);
 		// Seeking
 		int err_code = _player_seek(handle, seek_ms);
 		if (err_code != PLAYER_OK) {
+			_player_set_seeking(handle, false);
 			_player_error(handle, err_code);
 		}
 		LISA_PLY_LOGI(TAG, "lisa player seek sync [out]");
@@ -1028,8 +1099,19 @@ PlayerErr lisa_player_hook_data(PLAYER_HANDLE h, flow_data_hook hook, int type)
 int _flow_evt_cb(flow_type t, flow_evt evt, int arg1, void *arg)
 {
 	lisa_player_t *handle = (lisa_player_t *)arg;
+	if (evt == FLOW_EVT_AUDIO_PROGRESS || evt == FLOW_EVT_AUDIO_PROGRESS_SEEK ||
+		evt == FLOW_EVT_AUDIO_PROGRESS_COMPLETE) {
+		_player_enqueue_progress(handle, (uint32_t)arg1,
+				evt == FLOW_EVT_AUDIO_PROGRESS_COMPLETE,
+				evt == FLOW_EVT_AUDIO_PROGRESS_SEEK);
+		return 0;
+	}
 
 	player_flow_msg_t *flow_msg = (player_flow_msg_t *)lisa_mem_alloc(sizeof(player_flow_msg_t));
+	if (!flow_msg) {
+		LISA_PLY_LOGE(TAG, "alloc flow msg fail");
+		return -1;
+	}
 	flow_msg->type = t;
 	flow_msg->evt = evt;
 	flow_msg->arg1 = arg1;
@@ -1198,6 +1280,9 @@ PlayerErr _player_prepare(PLAYER_HANDLE h)
 		LISA_PLY_LOGE(TAG, "create play fail");
 		goto PLAYER_PREPARE_ERR_PLAY;
 	}
+	lisa_play_set_progress_interval(handle->m_play,
+			__atomic_load_n(&handle->m_progress_interval_ms, __ATOMIC_ACQUIRE));
+	lisa_play_set_progress_context(handle->m_play, 0, 0);
 
 	if (handle->m_app_data_hook != NULL) {
 		switch(handle->m_app_hook_type) {
@@ -1521,7 +1606,7 @@ PlayerErr _player_reset(PLAYER_HANDLE h, player_reset_type by)
 	// 恢复播放器状态
 	handle->m_player_state = PLAYER_ST_NONE;
 	// 非Seek状态
-	handle->m_seeking = false;
+	_player_set_seeking(handle, false);
 	// 恢复流打开状态
 	handle->m_stream_opened = false;
 
@@ -1608,6 +1693,9 @@ PlayerErr _player_seek(PLAYER_HANDLE h, int seek_ms)
 	// 	}
 	// }
 	lisa_play_clear_data(handle->m_play);
+	lisa_play_set_progress_context(handle->m_play,
+			lisa_demux_get_seek(handle->m_demux),
+			lisa_demux_get_duration(handle->m_demux));
 	LISA_PLY_LOGI(TAG, "player seek end");
 	return PLAYER_OK;
 }
@@ -1660,13 +1748,23 @@ int _handle_flow_evt(flow_type t, flow_evt evt, int arg1, void *arg)
 				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_NEARLY_COMPLETE, 0, 0);
 			} else if (evt == FLOW_EVT_AUDIO_SEEK_COMPLETE) {
 				// Seek Complete
-				handle->m_seeking = false;
+				_player_set_seeking(handle, false);
+				lisa_play_set_progress_context(handle->m_play,
+						lisa_demux_get_seek(handle->m_demux),
+						lisa_demux_get_duration(handle->m_demux));
 				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_SEEK_COMPLETE, 0, 0);
+				lisa_play_report_seek_progress(handle->m_play);
+				if (handle->m_player_state == PLAYER_ST_PLAYING) {
+					lisa_play_set_progress_active(handle->m_play, true);
+				}
 			}
 		} break;
 		case FLOW_DECODE: {
 			if (evt == FLOW_EVT_AUDIO_START) {
 				lisa_play_wait_thread_start(handle->m_play);
+				lisa_play_set_progress_context(handle->m_play,
+						lisa_demux_get_seek(handle->m_demux),
+						lisa_demux_get_duration(handle->m_demux));
 				// 此处相当于Prepared
 				handle->m_player_state = PLAYER_ST_PREPARED;
 				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PREPARED, 0, 0);
@@ -1685,7 +1783,7 @@ int _handle_flow_evt(flow_type t, flow_evt evt, int arg1, void *arg)
 				mempool_usage();
 			} else if (evt == FLOW_EVT_AUDIO_START) {
 				// 回调播放中
-				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PLAYING, 0, 0);
+				_player_notify_playing(handle);
 			} else if (evt == FLOW_EVT_PLAY_ERROR) {
 				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_ERROR, arg1, 0);
 			}
@@ -1729,7 +1827,7 @@ void _player_td_func(void *arg)
 				err_code = _player_play(handle);
 				if (err_code == PLAYER_OK) {
 					handle->m_player_state = PLAYER_ST_PLAYING;
-					PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PLAYING, 0, 0);
+					_player_notify_playing(handle);
 				} else {
 					_player_error(handle, err_code);
 				}
@@ -1738,6 +1836,7 @@ void _player_td_func(void *arg)
 				err_code = _player_pause(handle);
 				if (err_code == PLAYER_OK) {
 					handle->m_player_state = PLAYER_ST_PAUSED;
+					lisa_play_set_progress_active(handle->m_play, false);
 					PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PAUSED, 0, 0);
 				} else {
 					_player_error(handle, err_code);
@@ -1747,7 +1846,7 @@ void _player_td_func(void *arg)
 				err_code = _player_resume(handle);
 				if (err_code == PLAYER_OK) {
 					handle->m_player_state = PLAYER_ST_PLAYING;
-					PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PLAYING, 0, 0);
+					_player_notify_playing(handle);
 				} else {
 					_player_error(handle, err_code);
 				}
@@ -1762,6 +1861,7 @@ void _player_td_func(void *arg)
 					err_code = _player_stop(handle);
 					if (err_code == PLAYER_OK) {
 						handle->m_player_state = PLAYER_ST_STOPED;
+						lisa_play_set_progress_active(handle->m_play, false);
 						PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_STOPED, 0, 0);
 					} else {
 						_player_error(handle, err_code);
@@ -1771,6 +1871,7 @@ void _player_td_func(void *arg)
 			} break;
 			case PLAYER_MSG_SEEK: {
 				// 开始Seek
+				lisa_play_set_progress_active(handle->m_play, false);
 				PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_SEEKING, 0, 0);
 				// Seeking
 				err_code = _player_seek(handle, msg.arg1);
@@ -1778,7 +1879,7 @@ void _player_td_func(void *arg)
 					// 由Demux模块发送Seek Complete
 					// PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_SEEK_COMPLETE, 0, 0);
 				} else {
-					handle->m_seeking = false;
+					_player_set_seeking(handle, false);
 					_player_error(handle, err_code);
 				}
 			} break;
@@ -1799,6 +1900,24 @@ void _player_td_func(void *arg)
 
 					// 释放第二个参数内存
 					lisa_mem_free(msg.arg2);
+				}
+			} break;
+			case PLAYER_MSG_PROGRESS: {
+				__atomic_store_n(&handle->m_progress_msg_pending, false, __ATOMIC_RELEASE);
+				bool allow_paused = __atomic_exchange_n(
+						&handle->m_progress_allow_paused, false, __ATOMIC_ACQ_REL);
+				uint32_t position_ms = __atomic_load_n(
+						&handle->m_progress_position_ms, __ATOMIC_ACQUIRE);
+				bool state_allows_progress = handle->m_player_state == PLAYER_ST_PLAYING ||
+						(allow_paused && handle->m_player_state == PLAYER_ST_PAUSED);
+				bool progress_enabled = __atomic_load_n(
+						&handle->m_progress_interval_ms, __ATOMIC_ACQUIRE) > 0;
+				if (progress_enabled && state_allows_progress &&
+					!_player_is_seeking(handle) && handle->m_play) {
+					uint32_t duration_ms = lisa_play_get_progress_duration(handle->m_play);
+					PLAYER_NOTIFY_EVT(handle, PLAYER_EVT_PROGRESS,
+							position_ms > INT32_MAX ? INT32_MAX : (int)position_ms,
+							duration_ms > INT32_MAX ? INT32_MAX : (int)duration_ms);
 				}
 			} break;
 			default:

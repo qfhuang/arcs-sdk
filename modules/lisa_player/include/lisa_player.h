@@ -32,6 +32,7 @@ typedef enum PlayerEvt {
 	PLAYER_EVT_PLAYBACK_COMPLETE,  // 播放完成
 	PLAYER_EVT_SEEKING,  // Seek中
 	PLAYER_EVT_SEEK_COMPLETE,  // Seek完成
+	PLAYER_EVT_PROGRESS,  // 播放进度
 
 	PLAYER_EVT_INIT = 100, //  初始化状态
 } PlayerEvt;
@@ -137,6 +138,19 @@ void lisa_player_destory(PLAYER_HANDLE h);
  * @param h 句柄
  */
 PlayerErr lisa_player_set_callback(PLAYER_HANDLE h, player_callback cb);
+
+/** 播放进度回调最小间隔，单位 ms */
+#define LISA_PLAYER_PROGRESS_MIN_INTERVAL_MS (200U)
+
+/**
+ * @brief 设置播放进度回调间隔
+ * @param h 句柄
+ * @param interval_ms 回调间隔，0 表示关闭；非 0 值不得小于 200 ms
+ * @return PlayerErr
+ * @note 默认关闭。PLAYER_EVT_PROGRESS 的 arg1 为播放位置，arg2 为总时长，单位均为 ms。
+ *       arg2 为 0 时表示总时长未知。进度事件与其他播放器事件在同一消息线程串行分发。
+ */
+PlayerErr lisa_player_set_progress_interval(PLAYER_HANDLE h, uint32_t interval_ms);
 
 /**
  * @brief 设置资源路径

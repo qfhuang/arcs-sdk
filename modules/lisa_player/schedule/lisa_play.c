@@ -10,6 +10,7 @@
 #include "player_log.h"
 #include "lisa_typedef.h"
 #include "lisa_semaphore.h"
+#include "lisa_mutex.h"
 #include "mempool_util.h"
 
 #define TAG "play"
@@ -18,6 +19,73 @@ flow_ret play_proc_data_hook(void *h);
 flow_ret play_proc_data(void *h);
 flow_ret play_proc_hook(void *h, flow_ctl_state state);
 int play_clear_data(void *h);
+
+static uint32_t play_calc_play_ms(lisa_play_t *h)
+{
+	struct dev_config_s *dev_cfg = lisa_track_get_dev_cfg(h->m_track);
+	const uint32_t sample_rate = dev_cfg->sample_rate;
+	const uint8_t channel = dev_cfg->channel;
+	const uint8_t bits = 16;
+
+	if (sample_rate == 0 || channel == 0) return 0;
+
+	uint64_t len_ms = h->proc_len * 1000U;
+	uint64_t play_ms = (len_ms * 8U) /
+			((uint64_t)sample_rate * (uint64_t)channel * (uint64_t)bits);
+	return play_ms > INT32_MAX ? INT32_MAX : (uint32_t)play_ms;
+}
+
+static void play_update_progress(lisa_play_t *h, uint32_t processed_len, bool force,
+		bool completed, bool allow_paused)
+{
+	if (!h || !h->m_progress_lock) return;
+
+	uint32_t position_ms;
+	uint32_t interval_ms;
+	bool should_report = false;
+
+	lisa_mutex_lock((lisa_mutex_t *)h->m_progress_lock, LISA_OS_WAIT_FOREVER);
+	h->proc_len += processed_len;
+	interval_ms = h->m_progress_interval_ms;
+	if (interval_ms == 0 || (!force && !h->m_progress_active)) {
+		if (completed) {
+			h->m_progress_active = false;
+		}
+		lisa_mutex_unlock((lisa_mutex_t *)h->m_progress_lock);
+		return;
+	}
+
+	position_ms = h->m_progress_base_ms + play_calc_play_ms(h);
+	if (position_ms < h->m_progress_base_ms || position_ms > INT32_MAX) {
+		position_ms = INT32_MAX;
+	}
+	if (completed && h->m_progress_duration_ms > 0) {
+		position_ms = h->m_progress_duration_ms;
+	} else if (h->m_progress_duration_ms > 0 && position_ms > h->m_progress_duration_ms) {
+		position_ms = h->m_progress_duration_ms;
+	}
+	if (position_ms > INT32_MAX) position_ms = INT32_MAX;
+
+	bool interval_reached = !h->m_progress_reported ||
+			position_ms < h->m_last_progress_ms ||
+			position_ms - h->m_last_progress_ms >= interval_ms;
+	if (interval_ms > 0 && (force || (h->m_progress_active && interval_reached))) {
+		h->m_last_progress_ms = position_ms;
+		h->m_progress_reported = true;
+		should_report = true;
+	}
+	if (completed) {
+		h->m_progress_active = false;
+	}
+	lisa_mutex_unlock((lisa_mutex_t *)h->m_progress_lock);
+
+	if (should_report && h->m_cb) {
+		h->m_cb(FLOW_PLAY,
+				completed ? FLOW_EVT_AUDIO_PROGRESS_COMPLETE :
+				allow_paused ? FLOW_EVT_AUDIO_PROGRESS_SEEK : FLOW_EVT_AUDIO_PROGRESS,
+				(int)position_ms, h->m_arg);
+	}
+}
 
 lisa_play_t *lisa_play_create(int id,
 								struct lisa_decode_t *decode,
@@ -45,6 +113,12 @@ lisa_play_t *lisa_play_create(int id,
 		goto LISA_PLAY_ERR_SEM;
 	}
 
+	handle->m_progress_lock = (struct lisa_mutex_t *)lisa_mutex_create();
+	if (!handle->m_progress_lock) {
+		LISA_PLY_LOGE(TAG, "create progress mutex fail");
+		goto LISA_PLAY_ERR_PROGRESS_LOCK;
+	}
+
 	handle->m_lisa_decode = decode;
 	handle->m_cb = cb;
 	handle->m_arg = arg;
@@ -52,6 +126,7 @@ lisa_play_t *lisa_play_create(int id,
 	handle->m_first_pause = true;
 	handle->m_first_data_hook = true;
 	handle->m_complete = false;
+	handle->m_progress_interval_ms = 0;
 
 	LISA_PLY_LOGI(TAG, "Play Param [ %d %d %u ]",
 						PLAY_DATA_TD_PRIORITY,
@@ -106,6 +181,8 @@ LISA_PLAY_ERR_FLOW:
 	lisa_mem_free(handle->m_get_param.user_buf);
 #endif
 LISA_PLAY_ERR_GET_PARAM:
+	if (handle->m_progress_lock) lisa_mutex_delete((lisa_mutex_t *)handle->m_progress_lock);
+LISA_PLAY_ERR_PROGRESS_LOCK:
 	lisa_semaphore_delete((lisa_semaphore_t *)(handle->m_thread_start_sem));
 LISA_PLAY_ERR_SEM:
 	handle->m_track_id = 0;
@@ -127,6 +204,10 @@ void lisa_play_destory(lisa_play_t *h)
 	}
 
 	flow_base_uninit(&h->base);
+	if (h->m_progress_lock) {
+		lisa_mutex_delete((lisa_mutex_t *)h->m_progress_lock);
+		h->m_progress_lock = NULL;
+	}
 
 	if (h->m_get_param.user_buf) {
 #if defined(VENUSA_PLATFORM)
@@ -146,16 +227,63 @@ void lisa_play_destory(lisa_play_t *h)
 
 uint32_t lisa_play_get_play_ms(lisa_play_t *h)
 {
-	struct dev_config_s *dev_cfg = lisa_track_get_dev_cfg(h->m_track);
-	const uint32_t sample_rate = dev_cfg->sample_rate;
-	const uint8_t channel = dev_cfg->channel;
-	// Default 16bit
-	const uint8_t bits = 16;
+	if (!h || !h->m_progress_lock) return 0;
 
-	LISA_PLY_LOGI(TAG, "play proc len %d, [%d %d %d]", h->proc_len, sample_rate, channel, bits);
-	uint64_t len_ms = (uint64_t)(h->proc_len) * 1000;
-	uint64_t play_ms = (len_ms * 8) / ((uint64_t)sample_rate * (uint64_t)channel * (uint64_t)bits);
+	lisa_mutex_lock((lisa_mutex_t *)h->m_progress_lock, LISA_OS_WAIT_FOREVER);
+	uint32_t play_ms = play_calc_play_ms(h);
+	lisa_mutex_unlock((lisa_mutex_t *)h->m_progress_lock);
 	return play_ms;
+}
+
+void lisa_play_set_progress_interval(lisa_play_t *h, uint32_t interval_ms)
+{
+	if (!h || !h->m_progress_lock) return;
+
+	lisa_mutex_lock((lisa_mutex_t *)h->m_progress_lock, LISA_OS_WAIT_FOREVER);
+	h->m_progress_interval_ms = interval_ms;
+	h->m_progress_reported = false;
+	lisa_mutex_unlock((lisa_mutex_t *)h->m_progress_lock);
+}
+
+void lisa_play_set_progress_context(lisa_play_t *h, uint32_t base_ms, uint32_t duration_ms)
+{
+	if (!h || !h->m_progress_lock) return;
+
+	lisa_mutex_lock((lisa_mutex_t *)h->m_progress_lock, LISA_OS_WAIT_FOREVER);
+	h->m_progress_base_ms = base_ms;
+	h->m_progress_duration_ms = duration_ms;
+	h->m_last_progress_ms = base_ms;
+	h->m_progress_reported = false;
+	lisa_mutex_unlock((lisa_mutex_t *)h->m_progress_lock);
+}
+
+void lisa_play_set_progress_active(lisa_play_t *h, bool active)
+{
+	if (!h || !h->m_progress_lock) return;
+
+	lisa_mutex_lock((lisa_mutex_t *)h->m_progress_lock, LISA_OS_WAIT_FOREVER);
+	h->m_progress_active = active;
+	lisa_mutex_unlock((lisa_mutex_t *)h->m_progress_lock);
+}
+
+void lisa_play_report_progress(lisa_play_t *h, bool completed)
+{
+	play_update_progress(h, 0, true, completed, false);
+}
+
+void lisa_play_report_seek_progress(lisa_play_t *h)
+{
+	play_update_progress(h, 0, true, false, true);
+}
+
+uint32_t lisa_play_get_progress_duration(lisa_play_t *h)
+{
+	if (!h || !h->m_progress_lock) return 0;
+
+	lisa_mutex_lock((lisa_mutex_t *)h->m_progress_lock, LISA_OS_WAIT_FOREVER);
+	uint32_t duration_ms = h->m_progress_duration_ms;
+	lisa_mutex_unlock((lisa_mutex_t *)h->m_progress_lock);
+	return duration_ms;
 }
 
 int lisa_play_wait_thread_start(lisa_play_t *h)
@@ -222,18 +350,21 @@ flow_ret play_proc_data(void *h)
 
 	if (len == FLOW_PAUSE_DATA_LEN) {
 		// Decode没有数据需要播放了
-		LISA_PLY_LOGI(TAG, "play complete, all len %d", handle->proc_len);
+		LISA_PLY_LOGI(TAG, "play complete, all len %llu", (unsigned long long)handle->proc_len);
 		handle->m_complete = true;
 
 		lisa_track_write(handle->m_track, handle->m_track_id, NULL, 0);
+		lisa_play_report_progress(handle, true);
 
 		if (handle->m_cb) {
-			handle->m_cb(FLOW_PLAY, FLOW_EVT_AUDIO_END, handle->proc_len, handle->m_arg);
+			handle->m_cb(FLOW_PLAY, FLOW_EVT_AUDIO_END,
+					handle->proc_len > INT32_MAX ? INT32_MAX : (int)handle->proc_len,
+					handle->m_arg);
 		}
 		// 没有数据了, 暂停Play
 		return FLOW_RET_PAUSE;
 	} else if (len == FLOW_EXIT_DATA_LEN) {
-		LISA_PLY_LOGI(TAG, "play exit, all len %d", handle->proc_len);
+		LISA_PLY_LOGI(TAG, "play exit, all len %llu", (unsigned long long)handle->proc_len);
 		return FLOW_RET_EXIT;
 	} else if (len == FLOW_DECODE_ERROR_DATA_LEN) {
 		LISA_PLY_LOGE(TAG, "play receive decode error");
@@ -242,8 +373,6 @@ flow_ret play_proc_data(void *h)
 		LISA_PLY_LOGD(TAG, "play continue");
 		return FLOW_RET_OK;
 	} else if (len > 0) {
-		// 累计播放的数据量
-		handle->proc_len += len;
 		// 此处将获取的数据直接交给硬件播放
 		int w_ret = lisa_track_write(handle->m_track, handle->m_track_id, handle->m_get_param.user_buf, len);
 		if (w_ret < 0) {
@@ -253,6 +382,8 @@ flow_ret play_proc_data(void *h)
 			}
 			return FLOW_RET_ERR;
 		}
+
+		play_update_progress(handle, (uint32_t)len, false, false, false);
 	}
 
 	// LISA_PLY_LOGV(TAG, "play proc data [E]");
@@ -293,7 +424,10 @@ int play_clear_data(void *h)
 {
 	// 重置播放长度数据
 	lisa_play_t *handle = (lisa_play_t *)h;
-	LISA_PLY_LOGI(TAG, "play clear data, has proc len %d", handle->proc_len);
+	lisa_mutex_lock((lisa_mutex_t *)handle->m_progress_lock, LISA_OS_WAIT_FOREVER);
 	handle->proc_len = 0;
+	handle->m_progress_reported = false;
+	handle->m_progress_active = false;
+	lisa_mutex_unlock((lisa_mutex_t *)handle->m_progress_lock);
 	return 0;
 }

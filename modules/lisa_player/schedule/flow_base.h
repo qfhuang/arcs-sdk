@@ -39,6 +39,9 @@ typedef enum flow_evt {
 	FLOW_EVT_AUDIO_ERR,
 	FLOW_EVT_AUDIO_SEEK_COMPLETE,
 	FLOW_EVT_PLAY_ERROR,
+	FLOW_EVT_AUDIO_PROGRESS,
+	FLOW_EVT_AUDIO_PROGRESS_SEEK,
+	FLOW_EVT_AUDIO_PROGRESS_COMPLETE,
 } flow_evt;
 
 typedef int (*flow_evt_callback)(flow_type t, flow_evt evt, int arg1, void *arg);
