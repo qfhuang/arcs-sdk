@@ -36,21 +36,32 @@
 #include "task.h"
 #endif
 
-#ifdef CONFIG_BOARD_ARCS_EVB
 #include "IOMuxManager.h"
 
-#define UART1_TX_PAD     CSK_IOMUX_PAD_B
-#define UART1_TX_PIN    2
-#define UART1_RX_PAD     CSK_IOMUX_PAD_B
-#define UART1_RX_PIN    3
-#define UART1_FUNC      CSK_IOMUX_FUNC_ALTER3
+#define CAT_UART_DEVICE_NAME "uart1"
+#define CAT_UART_BAUDRATE    115200
 
-void lisa_uart1_pinmux()
-{
-    IOMuxManager_PinConfigure(UART1_TX_PAD, UART1_TX_PIN, UART1_FUNC);
-    IOMuxManager_PinConfigure(UART1_RX_PAD, UART1_RX_PIN, UART1_FUNC);
-}
+#if defined(CONFIG_BOARD_ARCS_EVB)
+#define CAT_UART_TX_PAD      CSK_IOMUX_PAD_B
+#define CAT_UART_TX_PIN      2
+#define CAT_UART_RX_PAD      CSK_IOMUX_PAD_B
+#define CAT_UART_RX_PIN      3
+#define CAT_UART_PINMUX_FUNC CSK_IOMUX_FUNC_ALTER3
+#elif defined(CONFIG_BOARD_VENUSA_RD_EVB)
+#define CAT_UART_TX_PAD      CSK_IOMUX_PAD_A
+#define CAT_UART_TX_PIN      4
+#define CAT_UART_RX_PAD      CSK_IOMUX_PAD_A
+#define CAT_UART_RX_PIN      5
+#define CAT_UART_PINMUX_FUNC CSK_IOMUX_FUNC_ALTER3
+#else
+#error "Unsupported board: cAT UART1 pinmux is not defined"
 #endif
+
+void lisa_uart1_pinmux(void)
+{
+    IOMuxManager_PinConfigure(CAT_UART_TX_PAD, CAT_UART_TX_PIN, CAT_UART_PINMUX_FUNC);
+    IOMuxManager_PinConfigure(CAT_UART_RX_PAD, CAT_UART_RX_PIN, CAT_UART_PINMUX_FUNC);
+}
 
 /* ============================================================================
  * Variables for AT commands
@@ -305,8 +316,8 @@ static struct cat_command_group *cmd_desc[] = {
  * cAT Parser Configuration
  * ============================================================================ */
 
-/* Working buffer */
-static char buf[128];
+/* cAT splits this buffer between AT and unsolicited responses. */
+static char buf[256];
 
 /* Parser descriptor */
 static struct cat_descriptor desc = {
@@ -343,8 +354,8 @@ int main(void)
 
     /* Initialize with UART adapter */
     cat_uart_config_t uart_config = {
-        .uart_device_name = "uart1",
-        .baudrate = 115200,
+        .uart_device_name = CAT_UART_DEVICE_NAME,
+        .baudrate = CAT_UART_BAUDRATE,
     };
 
     cat_uart_adapter_t *adapter = cat_uart_adapter_init(&uart_config);
@@ -374,17 +385,17 @@ int main(void)
  * to a single command.
  *
  * AT+START=0  -> Starts WiFi scan, returns multiple +SCAN results:
- *                +SCAN: -10,"wifi1"
- *                +SCAN: -50,"wifi2"
- *                +SCAN: -20,"wifi3"
+ *                +SCAN=-10,"wifi1"
+ *                +SCAN=-50,"wifi2"
+ *                +SCAN=-20,"wifi3"
  *                OK
  *
  * AT+START=1  -> Starts Bluetooth scan, returns:
- *                +SCAN: -20,"bluetooth1"
+ *                +SCAN=-20,"bluetooth1"
  *                OK
  *
  * AT+SCAN=?   -> Shows scan result format (test command)
- *                +SCAN: RSSI(INT),SSID(STRING)
+ *                +SCAN=<RSSI:INT32[RO]>,<SSID:STRING[RO]>
  *                OK
  *
  * AT#HELP     -> Lists all available commands

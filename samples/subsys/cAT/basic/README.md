@@ -4,12 +4,16 @@
 
 演示如何使用 cAT 库创建一个简单的 AT 命令接口。通过 UART 接收命令、解析执行，并返回结果。
 
-本示例包含的 AT 命令可用于查询系统状态、控制设备以及管理参数。
+本示例包含的 AT 命令可用于查询系统状态，并演示设备控制与参数管理的命令处理流程。LED、GPIO 和复位处理器当前只更新软件状态或记录请求，不直接操作硬件。
 
 ## 硬件连接
 
-- **UART1_TX (PB2)**: 传输数据，连接到 USB-UART 转接器的 RX
-- **UART1_RX (PB3)**: 接收数据，连接到 USB-UART 转接器的 TX
+| 板型 | UART1_TX | UART1_RX |
+| --- | --- | --- |
+| ARCS EVB | PB2 | PB3 |
+| VenusA RD EVB | PA4 | PA5 |
+
+测试需要一个 3.3V TTL USB-UART 转接器，并使用杜邦线连接开发板与转接器。UART1_TX 连接转接器的 RX，UART1_RX 连接转接器的 TX，并将二者的 GND 相连；不要连接转接器的 5V/VCC。ARCS EVB 的 PB2/PB3 与 LCD 接口复用，测试前应断开 LCD 转接板。
 
 连接到 PC 串口工具，配置为 **115200, 8N1, 无流控**
 
@@ -20,12 +24,14 @@
 1. 初始化 cAT 解析器并绑定 UART 通信接口
 2. 通过 UART 接收 AT 命令并实时解析
 3. 查询固件版本（`AT+VERSION?`）
-4. 控制 LED 状态（`AT+LED=<state>`）
-5. 读取和设置 GPIO 引脚（`AT+GPIO=<pin>,<value>`）
-6. 执行设备重置（`AT+RESET`）
+4. 模拟设置和读取 LED 状态（`AT+LED=<state>`）
+5. 模拟设置和读取 GPIO 状态（`AT+GPIO=<pin>,<value>`）
+6. 演示设备重置命令处理（`AT+RESET`，不执行实际复位）
 7. 列出所有可用命令（`AT+HELP`）
 
 ## 编译
+
+使用 `-DBOARD=arcs_evb` 或 `-DBOARD=venusa_rd_evb` 选择板型。编译器会根据板型宏选择 `main.c` 中对应的 UART1 引脚配置。
 
 ```{eval-rst}
 .. include:: /sample_build.rst
@@ -59,7 +65,7 @@
 **发送 `AT+VERSION?` 后的输出：**
 
 ```
-+VERSION: 1.0.0
+1.0.0
 OK
 ```
 
@@ -194,10 +200,9 @@ static cat_return_state cmd_led_read(const struct cat_command *cmd,
 | 命令 | 说明 | 示例 |
 |------|------|------|
 | `AT+VERSION?` | 查询固件版本 | `AT+VERSION?` → `1.0.0\r\nOK` |
-| `AT+LED=<state>` | 设置 LED 状态 | `AT+LED=1` → `OK` |
-| `AT+LED?` | 查询 LED 状态 | `AT+LED?` → `+LED: 1\r\nOK` |
-| `AT+GPIO=<pin>,<value>` | 设置 GPIO | `AT+GPIO=5,1` → `OK` |
-| `AT+GPIO?` | 查询 GPIO（需实现） | `AT+GPIO?` → `+GPIO: 5,1\r\nOK` |
-| `AT+RESET` | 重置设备 | `AT+RESET` → `OK` |
+| `AT+LED=<state>` | 更新模拟 LED 状态 | `AT+LED=1` → `OK` |
+| `AT+LED?` | 查询模拟 LED 状态 | `AT+LED?` → `+LED: 1\r\nOK` |
+| `AT+GPIO=<pin>,<value>` | 更新模拟 GPIO 状态 | `AT+GPIO=5,1` → `OK` |
+| `AT+GPIO?` | 查询模拟 GPIO 状态 | `AT+GPIO?` → `+GPIO: 5,1\r\nOK` |
+| `AT+RESET` | 处理复位请求（不执行实际复位） | `AT+RESET` → `OK` |
 | `AT+HELP` | 列出所有命令 | `AT+HELP` → `+HELP: ...\r\nOK` |
-

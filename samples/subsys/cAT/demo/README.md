@@ -8,8 +8,12 @@
 
 ## 硬件连接
 
-- **UART1_TX (PB2)**: 传输数据，连接到 USB-UART 转接器的 RX
-- **UART1_RX (PB3)**: 接收数据，连接到 USB-UART 转接器的 TX
+| 板型 | UART1_TX | UART1_RX |
+| --- | --- | --- |
+| ARCS EVB | PB2 | PB3 |
+| VenusA RD EVB | PA4 | PA5 |
+
+测试需要一个 3.3V TTL USB-UART 转接器，并使用杜邦线连接开发板与转接器。UART1_TX 连接转接器的 RX，UART1_RX 连接转接器的 TX，并将二者的 GND 相连；不要连接转接器的 5V/VCC。ARCS EVB 的 PB2/PB3 与 LCD 接口复用，测试前应断开 LCD 转接板。
 
 连接到 PC 串口工具，配置为 **115200, 8N1, 无流控**
 
@@ -24,6 +28,8 @@
 5. **参数验证**: 演示如何通过回调函数验证参数的有效性
 
 ## 编译
+
+使用 `-DBOARD=arcs_evb` 或 `-DBOARD=venusa_rd_evb` 选择板型。编译器会根据板型宏选择 `main.c` 中对应的 UART1 引脚配置。
 
 ```{eval-rst}
 .. include:: /sample_build.rst
@@ -258,4 +264,3 @@ static cat_return_state set_read(const struct cat_command *cmd, uint8_t *data,
 | `AT#TEST` | 运行测试 | `AT#TEST` → `OK` |
 | `AT#HELP` | 列出所有命令 | `AT#HELP` → 命令列表 |
 | `AT#QUIT` | 退出示例 | `AT#QUIT` → `OK` |
-

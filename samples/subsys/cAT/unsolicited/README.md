@@ -8,8 +8,12 @@
 
 ## 硬件连接
 
-- **UART1_TX (PB2)**: 传输数据，连接到 USB-UART 转接器的 RX
-- **UART1_RX (PB3)**: 接收数据，连接到 USB-UART 转接器的 TX
+| 板型 | UART1_TX | UART1_RX |
+| --- | --- | --- |
+| ARCS EVB | PB2 | PB3 |
+| VenusA RD EVB | PA4 | PA5 |
+
+测试需要一个 3.3V TTL USB-UART 转接器，并使用杜邦线连接开发板与转接器。UART1_TX 连接转接器的 RX，UART1_RX 连接转接器的 TX，并将二者的 GND 相连；不要连接转接器的 5V/VCC。ARCS EVB 的 PB2/PB3 与 LCD 接口复用，测试前应断开 LCD 转接板。
 
 连接到 PC 串口工具，配置为 **115200, 8N1, 无流控**
 
@@ -24,6 +28,8 @@
 5. **模式切换**: 支持 WiFi (0) 和蓝牙 (1) 两种扫描模式
 
 ## 编译
+
+使用 `-DBOARD=arcs_evb` 或 `-DBOARD=venusa_rd_evb` 选择板型。编译器会根据板型宏选择 `main.c` 中对应的 UART1 引脚配置。
 
 ```{eval-rst}
 .. include:: /sample_build.rst
@@ -61,9 +67,9 @@
 [I][cat_unsolicited] Sending scan result 1: RSSI=-50, SSID=wifi2
 [I][cat_unsolicited] Sending scan result 2: RSSI=-20, SSID=wifi3
 [I][cat_unsolicited] Scan complete, sent 3 results
-+SCAN: -10,"wifi1"
-+SCAN: -50,"wifi2"
-+SCAN: -20,"wifi3"
++SCAN=-10,"wifi1"
++SCAN=-50,"wifi2"
++SCAN=-20,"wifi3"
 OK
 ```
 
@@ -74,7 +80,7 @@ OK
 [I][cat_unsolicited] Starting Bluetooth scan...
 [I][cat_unsolicited] Sending scan result 0: RSSI=-20, SSID=bluetooth1
 [I][cat_unsolicited] Scan complete, sent 1 results
-+SCAN: -20,"bluetooth1"
++SCAN=-20,"bluetooth1"
 OK
 ```
 
@@ -260,7 +266,7 @@ static struct cat_command scan_cmd = {
 | 命令 | 说明 | 示例 |
 |------|------|------|
 | `AT+START=<mode>` | 开始扫描 (0=WiFi, 1=Bluetooth) | `AT+START=0` → 多条 +SCAN + OK |
-| `AT+SCAN=?` | 显示 SCAN 格式 | `AT+SCAN=?` → `+SCAN: RSSI(INT),SSID(STRING)` |
+| `AT+SCAN=?` | 显示 SCAN 格式 | `AT+SCAN=?` → `+SCAN=<RSSI:INT32[RO]>,<SSID:STRING[RO]>` |
 | `AT#HELP` | 列出所有命令 | `AT#HELP` → 命令列表 |
 | `AT#QUIT` | 退出示例 | `AT#QUIT` → `OK` |
 
