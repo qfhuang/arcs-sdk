@@ -9,7 +9,7 @@
 #include "Driver_JPEG.h"
 #include "FreeRTOS.h"
 #include "semphr.h"
-#include "lisa_jpeg.h"
+#include "lisa_jpeg_internal.h"
 #include "arcs_ap.h"
 #include "cache.h"
 #include "lisa_log.h"
@@ -18,7 +18,6 @@
 
 #define CSK_JPEG_GPDMA_ADDR_ALIGNMENT    32
 #define CSK_JPEG_BLOCK_ALIGN(a,b)        ((((a)+(b)-1)/(b))*(b))
-#define CSK_JPEG_BLOCK_BASIC_PIXEL_NUM   8
 
 /* 使用软件MCU格式转换或硬件DMA2D转换。*/
 #ifdef CONFIG_LISA_JPEG_ENCODER_SOFTWARE_MCU_CONVERSION
@@ -197,6 +196,24 @@ static volatile uint8_t jpeg_hw_dirty = 0U;
 static int jpeg_dma2d_channel_is_valid(csk_dma2d_ch_t ch)
 {
     return (ch >= dma_2d_ch6) && (ch <= dma_2d_ch9);
+}
+
+static int jpeg_encoder_dma2d_channels_valid(csk_dma2d_ch_t in_ch,
+                                             csk_dma2d_ch_t transfer_ch,
+                                             csk_dma2d_ch_t out_ch,
+                                             uint8_t use_input_channel)
+{
+    if (!jpeg_dma2d_channel_is_valid(transfer_ch) ||
+        !jpeg_dma2d_channel_is_valid(out_ch) || transfer_ch == out_ch) {
+        return 0;
+    }
+
+    if (use_input_channel &&
+        (!jpeg_dma2d_channel_is_valid(in_ch) || in_ch == transfer_ch || in_ch == out_ch)) {
+        return 0;
+    }
+
+    return 1;
 }
 
 static void jpeg_dma2d_stop_if_valid(csk_dma2d_ch_t ch)
@@ -979,6 +996,22 @@ int32_t lisa_jpeg_encoder_init(lisa_jpeg_encoder_t *ctx, const lisa_jpeg_encoder
     LOGI("[%s:%d] 硬件模式：已分配YUV平面转换缓冲区: %u bytes", __func__, __LINE__, ctx->jpeg_cfg.pixel_size);
 #endif
 
+    ctx->transfer_ch = LISA_JPEG_ENCODE_EXT_DMA2D_TRANSFER_CH;
+    ctx->out_ch = LISA_JPEG_ENCODE_EXT_DMA2D_OUT_CH;
+
+#if !USE_SOFTWARE_MCU_CONVERSION
+    /* 配置DMA2D通道 */
+    ctx->in_ch = LISA_JPEG_ENCODE_EXT_DMA2D_IN_CH;
+#endif
+
+    if (!jpeg_encoder_dma2d_channels_valid(ctx->in_ch, ctx->transfer_ch, ctx->out_ch,
+                                           !USE_SOFTWARE_MCU_CONVERSION)) {
+        LOGE("[%s:%d] invalid encoder DMA2D channels: input=%u transfer=%u output=%u hardware_mcu=%u",
+             __func__, __LINE__, (unsigned int)ctx->in_ch, (unsigned int)ctx->transfer_ch,
+             (unsigned int)ctx->out_ch, (unsigned int)!USE_SOFTWARE_MCU_CONVERSION);
+        goto error_cleanup;
+    }
+
     /* 初始化DMA2D */
     ret = DMA2D_Initialize();
     if (ret != 0) {
@@ -986,16 +1019,7 @@ int32_t lisa_jpeg_encoder_init(lisa_jpeg_encoder_t *ctx, const lisa_jpeg_encoder
         goto error_cleanup;
     }
 
-    if (ctx->transfer_ch == 0)
-        ctx->transfer_ch = dma_2d_ch7;
-    if (ctx->out_ch == 0)
-        ctx->out_ch = dma_2d_ch8;
-
 #if !USE_SOFTWARE_MCU_CONVERSION
-    /* 配置DMA2D通道 */
-    if (ctx->in_ch == 0)
-        ctx->in_ch = dma_2d_ch6;
-
     /* 配置DMA2D输入通道 */
     csk_dma2d_init_t jpeg_enc_input = {
         .dma_ch = ctx->in_ch,
@@ -1538,14 +1562,19 @@ int32_t lisa_jpeg_encoder_stream_init(lisa_jpeg_encoder_t *ctx,
                                          ~(CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1));
     memset(ctx->stream_mcu_buffer, 0, ctx->stream_mcu_len);
 
+    ctx->transfer_ch = LISA_JPEG_STREAM_DMA2D_TRANSFER_CH;
+    ctx->out_ch = LISA_JPEG_STREAM_DMA2D_OUT_CH;
+    if (!jpeg_encoder_dma2d_channels_valid(ctx->in_ch, ctx->transfer_ch, ctx->out_ch, 0U)) {
+        LOGE("[%s:%d] invalid stream DMA2D channels: transfer=%u output=%u",
+             __func__, __LINE__, (unsigned int)ctx->transfer_ch, (unsigned int)ctx->out_ch);
+        goto error_cleanup;
+    }
+
     ret = DMA2D_Initialize();
     if (ret != 0) {
         LOGE("[%s:%d] DMA2D_Initialize failed: %d", __func__, __LINE__, ret);
         goto error_cleanup;
     }
-
-    ctx->transfer_ch = dma_2d_ch7;
-    ctx->out_ch = dma_2d_ch8;
 
     csk_dma2d_init_t jpeg_enc_transfer = {
         .dma_ch = ctx->transfer_ch,

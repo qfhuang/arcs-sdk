@@ -1,5 +1,6 @@
 #include "lisa_jpeg_internal.h"
 
+#include <stdbool.h>
 
 #define CSK_JPEG_GPDMA_ADDR_ALIGNMENT                   32       /* gpdma addr alignment requirements about psram */
 #define CSK_JPEG_BLOCK_ALIGN(a,b)     ((((a)+(b)-1)/(b))*(b))
@@ -12,54 +13,16 @@
 #endif
 #endif
 
+#define JPEG_DECODER_MAX_WAIT_TIMEOUT_US 120000U
+#define JPEG_DECODER_PROGRESS_CHECK_US 5000U
+#define CSK_JPEG_BYTES_TO_WORDS(size) (((size) + sizeof(uint32_t) - 1U) / sizeof(uint32_t))
+
 #ifndef JPEG_DECODER_WAIT_TIMEOUT_US
 #if defined(CONFIG_LISA_JPEG_DECODER_WAIT_TIMEOUT_US)
 #define JPEG_DECODER_WAIT_TIMEOUT_US ((uint32_t)CONFIG_LISA_JPEG_DECODER_WAIT_TIMEOUT_US)
 #else
 #define JPEG_DECODER_WAIT_TIMEOUT_US 50000U
 #endif
-#endif
-
-#if defined(CONFIG_LISA_JPEG_ENCODE_GPDMA_IN_CH)
-#define LISA_JPEG_ENCODE_GPDMA_IN_CH ((csk_gpdma_ch_t)CONFIG_LISA_JPEG_ENCODE_GPDMA_IN_CH)
-#else
-#define LISA_JPEG_ENCODE_GPDMA_IN_CH gp_dma_ch0
-#endif
-
-#if defined(CONFIG_LISA_JPEG_ENCODE_DMA2D_OUT_CH)
-#define LISA_JPEG_ENCODE_DMA2D_OUT_CH ((csk_dma2d_ch_t)CONFIG_LISA_JPEG_ENCODE_DMA2D_OUT_CH)
-#else
-#define LISA_JPEG_ENCODE_DMA2D_OUT_CH dma_2d_ch6
-#endif
-
-#if defined(CONFIG_LISA_JPEG_ENCODE_EXT_DMA2D_IN_CH)
-#define LISA_JPEG_ENCODE_EXT_DMA2D_IN_CH ((csk_dma2d_ch_t)CONFIG_LISA_JPEG_ENCODE_EXT_DMA2D_IN_CH)
-#else
-#define LISA_JPEG_ENCODE_EXT_DMA2D_IN_CH dma_2d_ch6
-#endif
-
-#if defined(CONFIG_LISA_JPEG_ENCODE_EXT_DMA2D_TRANSFER_CH)
-#define LISA_JPEG_ENCODE_EXT_DMA2D_TRANSFER_CH ((csk_dma2d_ch_t)CONFIG_LISA_JPEG_ENCODE_EXT_DMA2D_TRANSFER_CH)
-#else
-#define LISA_JPEG_ENCODE_EXT_DMA2D_TRANSFER_CH dma_2d_ch7
-#endif
-
-#if defined(CONFIG_LISA_JPEG_ENCODE_EXT_DMA2D_OUT_CH)
-#define LISA_JPEG_ENCODE_EXT_DMA2D_OUT_CH ((csk_dma2d_ch_t)CONFIG_LISA_JPEG_ENCODE_EXT_DMA2D_OUT_CH)
-#else
-#define LISA_JPEG_ENCODE_EXT_DMA2D_OUT_CH dma_2d_ch8
-#endif
-
-#if defined(CONFIG_LISA_JPEG_DECODE_GPDMA_IN_CH)
-#define LISA_JPEG_DECODE_GPDMA_IN_CH ((csk_gpdma_ch_t)CONFIG_LISA_JPEG_DECODE_GPDMA_IN_CH)
-#else
-#define LISA_JPEG_DECODE_GPDMA_IN_CH gp_dma_ch2
-#endif
-
-#if defined(CONFIG_LISA_JPEG_DECODE_GPDMA_OUT_CH)
-#define LISA_JPEG_DECODE_GPDMA_OUT_CH ((csk_gpdma_ch_t)CONFIG_LISA_JPEG_DECODE_GPDMA_OUT_CH)
-#else
-#define LISA_JPEG_DECODE_GPDMA_OUT_CH gp_dma_ch3
 #endif
 
 /* encode */
@@ -116,6 +79,8 @@ static uint32_t s_gray_line_buf_size = 0;
         } \
     }while(1)
 
+static volatile uint32_t jpeg_irq_events = 0U;
+
 static void jpeg_callback(Jpeg_emIrqEvent event, uint32_t param)
 {
     //CLOGD("[%s:%d] event=%d", __func__, __LINE__, event);
@@ -123,14 +88,17 @@ static void jpeg_callback(Jpeg_emIrqEvent event, uint32_t param)
     switch(event)
     {
         case JPEG_IRQ_EVENT_CODEC_DONE:
+            jpeg_irq_events |= JPEG_INT_ST_CLR_CODEC_DONE_Msk;
             CLOGD("[%s:%d] CODEC_DONE", __func__, __LINE__);
             break;
 
         case JPEG_IRQ_EVENT_PDMA_DONE:
+            jpeg_irq_events |= JPEG_INT_ST_CLR_PDMA_DONE_Msk;
             CLOGD("[%s:%d] PDMA_DONE", __func__, __LINE__);
             break;
 
         case JPEG_IRQ_EVENT_EDMA_DONE:
+            jpeg_irq_events |= JPEG_INT_ST_CLR_EDMA_DONE_Msk;
             CLOGD("[%s:%d] EDMA_DONE", __func__, __LINE__);
             break;
 
@@ -148,6 +116,7 @@ int32_t jpeg_init(Jpeg_InitTypeDef *pcfg)
 
     CLOGD("[%s:%d]", __func__, __LINE__);
 
+    jpeg_irq_events = 0U;
     ret = Jpeg_Initialize(jpeg_dev, jpeg_callback, pcfg);
     CHECK_RET_EQ(ret, CSK_DRIVER_OK);
 
@@ -326,35 +295,113 @@ uint32_t jpeg_gpdma_output_finish_cnt_get(void)
     return jpeg_gpdma_output_finish_cnt;
 }
 
-static int32_t jpeg_decode_wait_output_done(uint32_t timeout_us, csk_gpdma_ch_t out_ch)
+static int32_t jpeg_gpdma_get_transferred_count(csk_gpdma_ch_t ch, uint32_t *transferred)
 {
+    /* GPDMA_GetCnt() returns the cumulative transferred sample count, not the remaining count. */
+    return (int32_t)GPDMA_GetCnt(ch, transferred);
+}
+
+static void jpeg_decode_log_dma_timeout(const char *reason,
+                                         csk_gpdma_ch_t in_ch,
+                                         csk_gpdma_ch_t out_ch,
+                                         uint32_t expected_in_words,
+                                         uint32_t expected_out_words)
+{
+    csk_gpdma_info_t in_info = {0};
+    csk_gpdma_info_t out_info = {0};
+    uint32_t in_transferred = 0;
+    uint32_t out_transferred = 0;
+    uint32_t jpeg_events = jpeg_irq_events;
+    int32_t in_sret = GPDMA_GetStatus(in_ch, &in_info);
+    int32_t out_sret = GPDMA_GetStatus(out_ch, &out_info);
+    int32_t in_cret = jpeg_gpdma_get_transferred_count(in_ch, &in_transferred);
+    int32_t out_cret = jpeg_gpdma_get_transferred_count(out_ch, &out_transferred);
+
+    CLOGE("jpeg DMA %s: in[ch=%u status=%d count=%u/%u] "
+          "out[ch=%u status=%d count=%u/%u] "
+          "jpeg[events=%#x codec=%u pdma=%u edma=%u ctrl=%#x]",
+          reason,
+          (unsigned)in_ch,
+          (in_sret == CSK_DRIVER_OK) ? (int32_t)in_info.status : -1,
+          (in_cret == CSK_DRIVER_OK) ? (unsigned)in_transferred : 0U,
+          (unsigned)expected_in_words,
+          (unsigned)out_ch,
+          (out_sret == CSK_DRIVER_OK) ? (int32_t)out_info.status : -1,
+          (out_cret == CSK_DRIVER_OK) ? (unsigned)out_transferred : 0U,
+          (unsigned)expected_out_words,
+          (unsigned)jpeg_events,
+          (jpeg_events & JPEG_INT_ST_CLR_CODEC_DONE_Msk) != 0U,
+          (jpeg_events & JPEG_INT_ST_CLR_PDMA_DONE_Msk) != 0U,
+          (jpeg_events & JPEG_INT_ST_CLR_EDMA_DONE_Msk) != 0U,
+          (unsigned)IP_JPEG->REG_CONTRL.all);
+}
+
+static int32_t jpeg_decode_wait_output_done(uint32_t timeout_us,
+                                            csk_gpdma_ch_t in_ch,
+                                            csk_gpdma_ch_t out_ch,
+                                            uint32_t expected_in_words,
+                                            uint32_t expected_out_words)
+{
+    uint32_t start_us = SysTick_Time();
+    uint32_t max_timeout_us = JPEG_DECODER_MAX_WAIT_TIMEOUT_US;
+    uint32_t next_progress_check_us = timeout_us;
+    uint32_t last_out_transferred = 0U;
+    bool grace_period = false;
+
+    if (max_timeout_us < timeout_us)
+    {
+        max_timeout_us = timeout_us;
+    }
+
     while (jpeg_gpdma_output_finish_cnt_get() == 0)
     {
-        SysTick_Delay_Us(1);
-        if (timeout_us-- == 0)
+        uint32_t elapsed_us = SysTick_Time() - start_us;
+
+        if (elapsed_us >= next_progress_check_us)
         {
-            csk_gpdma_info_t info = {0};
-            uint32_t left_cnt = 0;
-            int32_t sret = GPDMA_GetStatus(out_ch, &info);
-            int32_t cret = GPDMA_GetCnt(out_ch, &left_cnt);
+            csk_gpdma_info_t out_info = {0};
+            uint32_t out_transferred = 0;
+            int32_t out_sret = GPDMA_GetStatus(out_ch, &out_info);
+            int32_t out_cret = jpeg_gpdma_get_transferred_count(out_ch, &out_transferred);
 
-            if (sret == CSK_DRIVER_OK && info.status != gpdma_status_busy)
+            /* Require both the terminal channel state and the full transferred count. */
+            if (out_sret == CSK_DRIVER_OK && out_info.status != gpdma_status_busy &&
+                out_cret == CSK_DRIVER_OK && out_transferred >= expected_out_words)
             {
-                CLOGD("[%s:%d] timeout but dma status=%d, treat as done", __func__, __LINE__, info.status);
+                CLOGE("jpeg output DMA callback missing: ch=%u status=%d transferred=%u/%u",
+                      (unsigned)out_ch, (int32_t)out_info.status, (unsigned)out_transferred,
+                      (unsigned)expected_out_words);
                 return CSK_DRIVER_OK;
             }
 
-            if (cret == CSK_DRIVER_OK && left_cnt == 0)
+            if (out_sret == CSK_DRIVER_OK && out_info.status != gpdma_status_busy)
             {
-                CLOGD("[%s:%d] timeout but dma left_cnt=0, treat as done", __func__, __LINE__);
-                return CSK_DRIVER_OK;
+                jpeg_decode_log_dma_timeout("short transfer", in_ch, out_ch,
+                                            expected_in_words, expected_out_words);
+                return CSK_DRIVER_ERROR_TIMEOUT;
             }
 
-            CLOGD("[%s:%d] wait timeout, dma status=%d left_cnt=%u", __func__, __LINE__,
-                  (sret == CSK_DRIVER_OK) ? (int32_t)info.status : -1,
-                  (unsigned)left_cnt);
-            return CSK_DRIVER_ERROR;
+            if (grace_period &&
+                (out_cret != CSK_DRIVER_OK || out_transferred <= last_out_transferred))
+            {
+                jpeg_decode_log_dma_timeout("stalled", in_ch, out_ch,
+                                            expected_in_words, expected_out_words);
+                return CSK_DRIVER_ERROR_TIMEOUT;
+            }
+
+            grace_period = true;
+            last_out_transferred = out_transferred;
+            next_progress_check_us = elapsed_us + JPEG_DECODER_PROGRESS_CHECK_US;
         }
+
+        if (grace_period && elapsed_us >= max_timeout_us)
+        {
+            jpeg_decode_log_dma_timeout("hard timeout", in_ch, out_ch,
+                                        expected_in_words, expected_out_words);
+            return CSK_DRIVER_ERROR_TIMEOUT;
+        }
+
+        SysTick_Delay_Us(1);
     }
 
     return CSK_DRIVER_OK;
@@ -658,11 +705,16 @@ int32_t jpeg_decode_gpdma_start(csk_gpdma_ch_t in_ch, void *in_buf, uint32_t in_
     jpeg_gpdma_input_finish_cnt = 0;
     jpeg_gpdma_output_finish_cnt = 0;
 
-    ret = GPDMA_Start_Normal(in_ch, (uint32_t*)in_buf, (uint32_t*)Jpeg0_ECSBuf(), in_size_word);
-    CHECK_RET_EQ(ret, CSK_DRIVER_OK);
-
+    /* Arm the consumer before feeding JPEG input to avoid losing the first output handshake. */
     ret = GPDMA_Start_Normal(out_ch, (uint32_t*)Jpeg0_PixelBuf(), (uint32_t*)out_buf, out_size_word);
     CHECK_RET_EQ(ret, CSK_DRIVER_OK);
+
+    ret = GPDMA_Start_Normal(in_ch, (uint32_t*)in_buf, (uint32_t*)Jpeg0_ECSBuf(), in_size_word);
+    if (ret != CSK_DRIVER_OK)
+    {
+        (void)GPDMA_Stop(out_ch);
+        return ret;
+    }
 
     return ret;
 }
@@ -2006,7 +2058,7 @@ uint32_t jpeg_decoder_parse_jpg(const uint8_t *in_buf, uint32_t in_size, uint8_t
 uint32_t jpeg_decoder(const uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint16_t *width, uint16_t *height, Jpeg_DecoderCfg dec_cfg)
 {
     int32_t ret = CSK_DRIVER_OK;
-    uint32_t timeout = 0;
+    uint32_t ecs_words = 0;
     uint32_t t0 = 0;
     uint32_t t_total_start = SysTick_Time();
     uint32_t t_parse_ms = 0;
@@ -2039,10 +2091,8 @@ uint32_t jpeg_decoder(const uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf,
     if (CSK_DRIVER_OK != (ret = jpeg_decoder_parse_jpg(in_buf, in_size, &ecs_data, &ecs_data_ori, &jpeg_dec_cfg, jpeg_dec_qtable_golden, jpeg_dec_min_table_golden, jpeg_dec_base_table_golden, jpeg_dec_symbol_table_golden)))
     {
         t_parse_ms = SysTick_Time() - t0;
-        CLOGD("[%s:%d]jpeg_decoder_parse_jpg failed,ret=%d", __func__, __LINE__, ret);
-           CLOG("[%d] jpeg_decoder stage cost(us): parse=%u setup=%u dma_prep=%u dma_wait=%u build=%u cleanup=%u total=%u (~%u ms) ret=%d",
-            __LINE__, t_parse_ms, t_setup_ms, t_dma_prep_ms, t_dma_wait_ms, t_build_ms, t_cleanup_ms,
-               (unsigned)(SysTick_Time() - t_total_start), (unsigned)((SysTick_Time() - t_total_start) / 1000U), ret);
+        CLOGE("jpeg_decoder parse failed: ret=%d cost=%uus",
+              ret, (unsigned)(SysTick_Time() - t_total_start));
         return ret;
     }
     t_parse_ms = SysTick_Time() - t0;
@@ -2079,19 +2129,35 @@ uint32_t jpeg_decoder(const uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf,
         }
     }
     pix_output_buffer = (uint8_t*)(((size_t)pix_output_buffer_ori + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1) & ~(CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1));
-    jpeg_decode_gpdma_init(LISA_JPEG_DECODE_GPDMA_IN_CH, LISA_JPEG_DECODE_GPDMA_OUT_CH);
-    jpeg_decode_gpdma_start(LISA_JPEG_DECODE_GPDMA_IN_CH,
-                            (void*)ecs_data,
-                            jpeg_dec_cfg.ecs_size/sizeof(uint32_t) + 1,
-                            LISA_JPEG_DECODE_GPDMA_OUT_CH,
-                            (void*)pix_output_buffer,
-                            jpeg_dec_cfg.pixel_size/sizeof(uint32_t));
+    ecs_words = CSK_JPEG_BYTES_TO_WORDS(jpeg_dec_cfg.ecs_size);
+    ret = jpeg_decode_gpdma_init(LISA_JPEG_DECODE_GPDMA_IN_CH, LISA_JPEG_DECODE_GPDMA_OUT_CH);
+    if (ret != CSK_DRIVER_OK)
+    {
+        CLOGE("jpeg decode GPDMA init failed: ret=%d", ret);
+        goto error1;
+    }
+
+    ret = jpeg_decode_gpdma_start(LISA_JPEG_DECODE_GPDMA_IN_CH,
+                                  (void*)ecs_data,
+                                  ecs_words,
+                                  LISA_JPEG_DECODE_GPDMA_OUT_CH,
+                                  (void*)pix_output_buffer,
+                                  jpeg_dec_cfg.pixel_size/sizeof(uint32_t));
+    if (ret != CSK_DRIVER_OK)
+    {
+        CLOGE("jpeg decode GPDMA start failed: ret=%d", ret);
+        goto error0;
+    }
     t_dma_prep_ms = SysTick_Time() - t0;
 
     /* wait done */
     t0 = SysTick_Time();
-    timeout = JPEG_DECODER_WAIT_TIMEOUT_US;
-    if (CSK_DRIVER_OK != jpeg_decode_wait_output_done(timeout, LISA_JPEG_DECODE_GPDMA_OUT_CH))
+    if (CSK_DRIVER_OK != jpeg_decode_wait_output_done(
+            JPEG_DECODER_WAIT_TIMEOUT_US,
+            LISA_JPEG_DECODE_GPDMA_IN_CH,
+            LISA_JPEG_DECODE_GPDMA_OUT_CH,
+            ecs_words,
+            jpeg_dec_cfg.pixel_size/sizeof(uint32_t)))
     {
         ret = 1;
         goto error0;
@@ -2138,9 +2204,12 @@ error1:
     /* Buffers are cached in s_ecs_buf_cache / s_pix_buf_cache for reuse. */
 
     t_cleanup_ms = SysTick_Time() - t0;
-    CLOG("[%d]jpeg_decoder stage cost(us): parse=%u setup=%u dma_prep=%u dma_wait=%u build=%u cleanup=%u total=%u (~%u ms) ret=%d",
-        __LINE__, t_parse_ms, t_setup_ms, t_dma_prep_ms, t_dma_wait_ms, t_build_ms, t_cleanup_ms,
-        (unsigned)(SysTick_Time() - t_total_start), (unsigned)((SysTick_Time() - t_total_start) / 1000U), ret);
+    if (ret != CSK_DRIVER_OK) {
+        CLOGE("jpeg_decoder failed: ret=%d parse=%uus setup=%uus dma_prep=%uus dma_wait=%uus build=%uus cleanup=%uus total=%uus",
+              ret, t_parse_ms, t_setup_ms, t_dma_prep_ms, t_dma_wait_ms,
+              t_build_ms, t_cleanup_ms,
+              (unsigned)(SysTick_Time() - t_total_start));
+    }
 
     return ret;
 }

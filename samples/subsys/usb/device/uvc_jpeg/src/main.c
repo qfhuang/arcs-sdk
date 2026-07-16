@@ -21,7 +21,8 @@
 #include "uvc/uvc_stream.h"
 #include "sysheap.h"
 
-#if (defined(CONFIG_UVC_JPEG_OUTPUT_DECODE) && CONFIG_UVC_JPEG_OUTPUT_DECODE) || \
+#if (defined(CONFIG_UVC_JPEG_OUTPUT_ENCODE) && CONFIG_UVC_JPEG_OUTPUT_ENCODE) || \
+    (defined(CONFIG_UVC_JPEG_OUTPUT_DECODE) && CONFIG_UVC_JPEG_OUTPUT_DECODE) || \
     (defined(CONFIG_UVC_JPEG_OUTPUT_DECODE_SCALE) && CONFIG_UVC_JPEG_OUTPUT_DECODE_SCALE)
 #include "lisa_jpeg.h"
 #endif
@@ -41,6 +42,10 @@
 #define CONFIG_UVC_JPEG_OUTPUT_DIRECT 0
 #endif
 
+#ifndef CONFIG_UVC_JPEG_OUTPUT_ENCODE
+#define CONFIG_UVC_JPEG_OUTPUT_ENCODE 0
+#endif
+
 #ifndef CONFIG_UVC_JPEG_OUTPUT_DECODE
 #define CONFIG_UVC_JPEG_OUTPUT_DECODE 0
 #endif
@@ -49,9 +54,9 @@
 #define CONFIG_UVC_JPEG_OUTPUT_DECODE_SCALE 0
 #endif
 
-#if !CONFIG_UVC_JPEG_OUTPUT_DIRECT && !CONFIG_UVC_JPEG_OUTPUT_DECODE && \
-    !CONFIG_UVC_JPEG_OUTPUT_DECODE_SCALE
-#error "Select one UVC output mode: CONFIG_UVC_JPEG_OUTPUT_DIRECT, CONFIG_UVC_JPEG_OUTPUT_DECODE, or CONFIG_UVC_JPEG_OUTPUT_DECODE_SCALE"
+#if !CONFIG_UVC_JPEG_OUTPUT_DIRECT && !CONFIG_UVC_JPEG_OUTPUT_ENCODE && \
+    !CONFIG_UVC_JPEG_OUTPUT_DECODE && !CONFIG_UVC_JPEG_OUTPUT_DECODE_SCALE
+#error "Select one UVC output mode: DIRECT, ENCODE, DECODE, or DECODE_SCALE"
 #endif
 
 #ifndef CONFIG_UVC_JPEG_CAPTURE_INTERVAL_MS
@@ -62,16 +67,12 @@
 #define CONFIG_UVC_JPEG_CAMERA_WARMUP_FRAME_COUNT 4
 #endif
 
+#ifndef CONFIG_UVC_JPEG_ENCODE_QUALITY
+#define CONFIG_UVC_JPEG_ENCODE_QUALITY 50
+#endif
+
 #ifndef CONFIG_UVC_JPEG_DECODE_SCALE_DENOM
 #define CONFIG_UVC_JPEG_DECODE_SCALE_DENOM 4
-#endif
-
-#ifndef CONFIG_UVC_JPEG_DECODE_GPDMA_IN_CH
-#define CONFIG_UVC_JPEG_DECODE_GPDMA_IN_CH 5
-#endif
-
-#ifndef CONFIG_UVC_JPEG_DECODE_GPDMA_OUT_CH
-#define CONFIG_UVC_JPEG_DECODE_GPDMA_OUT_CH 4
 #endif
 
 #ifndef CONFIG_UVC_JPEG_DECODE_DMA2D_STRIP_MCU_ROWS
@@ -80,10 +81,6 @@
 
 #ifndef CONFIG_UVC_JPEG_DECODE_SCALE_FULL_FRAME
 #define CONFIG_UVC_JPEG_DECODE_SCALE_FULL_FRAME 0
-#endif
-
-#ifndef CONFIG_UVC_JPEG_DECODE_DMA2D_CH
-#define CONFIG_UVC_JPEG_DECODE_DMA2D_CH 9
 #endif
 
 #define UVC_SAMPLE_CAMERA_FORMAT     LISA_CAMERA_PIXFMT_YUV422
@@ -106,8 +103,9 @@
 #define UVC_SAMPLE_DECODE_SCALE_DENOM 1
 #endif
 
-#if CONFIG_UVC_JPEG_OUTPUT_DIRECT && defined(CONFIG_LISA_CAMERA_DVP_STREAM_JPEG) && \
-    CONFIG_LISA_CAMERA_DVP_STREAM_JPEG
+#if CONFIG_UVC_JPEG_OUTPUT_ENCODE || \
+    (CONFIG_UVC_JPEG_OUTPUT_DIRECT && defined(CONFIG_LISA_CAMERA_DVP_STREAM_JPEG) && \
+     CONFIG_LISA_CAMERA_DVP_STREAM_JPEG)
 #define UVC_SAMPLE_OUTPUT_MJPEG 1
 #else
 #define UVC_SAMPLE_OUTPUT_MJPEG 0
@@ -126,7 +124,13 @@
 #define UVC_SAMPLE_USE_FRAME_CACHE 1
 #endif
 
-#if UVC_SAMPLE_OUTPUT_MJPEG
+#if CONFIG_UVC_JPEG_OUTPUT_ENCODE
+#define UVC_SAMPLE_CAPTURE_FORMAT       UVC_SAMPLE_CAMERA_FORMAT
+#define UVC_SAMPLE_OUTPUT_FORMAT        LISA_CAMERA_PIXFMT_JPEG
+#define UVC_SAMPLE_CAPTURE_MAX_BYTES    (UVC_SAMPLE_CAMERA_WIDTH * UVC_SAMPLE_CAMERA_HEIGHT * 2U)
+#define UVC_SAMPLE_OUTPUT_MAX_BYTES     UVC_SAMPLE_JPEG_MAX_BYTES
+#define UVC_SAMPLE_MODE_NAME            "YUV422->HWENC-MJPEG"
+#elif UVC_SAMPLE_OUTPUT_MJPEG
 #define UVC_SAMPLE_CAPTURE_FORMAT       LISA_CAMERA_PIXFMT_JPEG
 #define UVC_SAMPLE_OUTPUT_FORMAT        LISA_CAMERA_PIXFMT_JPEG
 #define UVC_SAMPLE_CAPTURE_MAX_BYTES    UVC_SAMPLE_JPEG_MAX_BYTES
@@ -164,9 +168,9 @@ static void release_camera_frame(camera_frame_t *frame)
 #error "JPEG decode output modes require CONFIG_LISA_CAMERA_DVP_STREAM_JPEG=y when using camera input"
 #endif
 
-#if CONFIG_UVC_JPEG_OUTPUT_DIRECT && \
+#if (CONFIG_UVC_JPEG_OUTPUT_DIRECT || CONFIG_UVC_JPEG_OUTPUT_ENCODE) && \
     ((CONFIG_UVC_OUTPUT_WIDTH != CONFIG_IMAGE_WIDTH) || (CONFIG_UVC_OUTPUT_HEIGHT != CONFIG_IMAGE_HEIGHT))
-#error "Direct output mode requires CONFIG_UVC_OUTPUT_WIDTH/HEIGHT to match CONFIG_IMAGE_WIDTH/HEIGHT"
+#error "Direct and encode output modes require UVC output size to match camera input size"
 #endif
 
 #if CONFIG_UVC_JPEG_OUTPUT_DIRECT && !UVC_SAMPLE_OUTPUT_MJPEG
@@ -402,6 +406,72 @@ static bool acquire_latest_cache_frame(video_info_t *video_info, uint32_t *seque
     return ok;
 }
 
+#if CONFIG_UVC_JPEG_OUTPUT_ENCODE
+static lisa_jpeg_encoder_t uvc_jpeg_encoder;
+
+static int init_hardware_jpeg_encoder(void)
+{
+    lisa_jpeg_encoder_cfg_t cfg = {
+        .width = UVC_SAMPLE_CAMERA_WIDTH,
+        .height = UVC_SAMPLE_CAMERA_HEIGHT,
+        .input_format = LISA_JPEG_PIXEL_FORMAT_YUV422,
+        .quality = CONFIG_UVC_JPEG_ENCODE_QUALITY,
+    };
+
+    return lisa_jpeg_encoder_init(&uvc_jpeg_encoder, &cfg);
+}
+
+static int cache_encoded_frame_for_uvc(camera_frame_t *frame)
+{
+    uvc_frame_slot_t *slot;
+    uint32_t raw_frame_len;
+    uint32_t jpeg_len;
+
+    if (frame == NULL) {
+        return -1;
+    }
+
+    raw_frame_len = (uint32_t)frame->width * frame->height * 2U;
+    if (frame->length < raw_frame_len) {
+        LISA_LOGW(TAG, "drop short raw frame: len=%u expected=%u",
+                  (unsigned int)frame->length,
+                  (unsigned int)raw_frame_len);
+        return -1;
+    }
+
+    slot = acquire_cache_update_slot();
+    if (slot == NULL) {
+        LISA_LOGW(TAG, "drop raw frame: no free JPEG cache slot");
+        return -1;
+    }
+
+    jpeg_len = slot->capacity;
+    if (lisa_jpeg_encode(&uvc_jpeg_encoder,
+                         frame->buffer,
+                         slot->buffer,
+                         &jpeg_len) != 0 || jpeg_len == 0U || jpeg_len > slot->capacity) {
+        LISA_LOGW(TAG, "drop raw frame: JPEG encode failed len=%u cap=%u",
+                  (unsigned int)jpeg_len,
+                  (unsigned int)slot->capacity);
+        release_cache_slot(slot);
+        return -1;
+    }
+
+    HAL_FlushDCache_by_Addr((uint32_t *)slot->buffer, jpeg_len);
+    publish_cache_slot(slot,
+                       jpeg_len,
+                       frame->width,
+                       frame->height,
+                       UVC_SAMPLE_OUTPUT_FORMAT);
+    LISA_LOGI(TAG, "JPEG frame encoded: raw=%u jpeg=%u quality=%u",
+              (unsigned int)raw_frame_len,
+              (unsigned int)jpeg_len,
+              (unsigned int)CONFIG_UVC_JPEG_ENCODE_QUALITY);
+
+    return 0;
+}
+#endif
+
 #if UVC_SAMPLE_DECODE_OUTPUT
 static lisa_jpeg_decoder_t uvc_jpeg_decoder;
 
@@ -412,14 +482,14 @@ static int init_hardware_jpeg_decoder(void)
                  LISA_JPEG_SCALE_NONE :
                  (lisa_jpeg_scale_t)UVC_SAMPLE_DECODE_SCALE_DENOM,
         .out_format = LISA_JPEG_PIXEL_FORMAT_YUY2,
-        .gpdma_in_ch = (csk_gpdma_ch_t)CONFIG_UVC_JPEG_DECODE_GPDMA_IN_CH,
-        .gpdma_out_ch = (csk_gpdma_ch_t)CONFIG_UVC_JPEG_DECODE_GPDMA_OUT_CH,
+        .gpdma_in_ch = (csk_gpdma_ch_t)CONFIG_LISA_JPEG_DECODE_GPDMA_IN_CH,
+        .gpdma_out_ch = (csk_gpdma_ch_t)CONFIG_LISA_JPEG_DECODE_GPDMA_OUT_CH,
         .full_frame_dma = (CONFIG_UVC_JPEG_OUTPUT_DECODE_SCALE &&
                            CONFIG_UVC_JPEG_DECODE_SCALE_FULL_FRAME) ?
                           LISA_JPEG_FULL_FRAME_DMA_ENABLE :
                           LISA_JPEG_FULL_FRAME_DMA_DISABLE,
         .dma2d_strip_mcu_rows = CONFIG_UVC_JPEG_DECODE_DMA2D_STRIP_MCU_ROWS,
-        .dma2d_ch = (csk_dma2d_ch_t)CONFIG_UVC_JPEG_DECODE_DMA2D_CH,
+        .dma2d_ch = (csk_dma2d_ch_t)CONFIG_LISA_JPEG_DECODE_DMA2D_CH,
     };
 
     if ((UVC_SAMPLE_CAMERA_WIDTH / UVC_SAMPLE_DECODE_SCALE_DENOM) != UVC_SAMPLE_UVC_WIDTH ||
@@ -551,7 +621,9 @@ static int cache_raw_or_jpeg_frame_for_uvc(camera_frame_t *frame)
 
 static int cache_processed_frame_for_uvc(camera_frame_t *frame)
 {
-#if UVC_SAMPLE_DECODE_OUTPUT
+#if CONFIG_UVC_JPEG_OUTPUT_ENCODE
+    return cache_encoded_frame_for_uvc(frame);
+#elif UVC_SAMPLE_DECODE_OUTPUT
     return cache_decoded_frame_for_uvc(frame);
 #else
     return cache_raw_or_jpeg_frame_for_uvc(frame);
@@ -845,6 +917,13 @@ int main(void)
 
 #if UVC_SAMPLE_DECODE_OUTPUT
     if (init_hardware_jpeg_decoder() != 0) {
+        return -1;
+    }
+#endif
+
+#if CONFIG_UVC_JPEG_OUTPUT_ENCODE
+    if (init_hardware_jpeg_encoder() != 0) {
+        LISA_LOGE(TAG, "JPEG encoder init failed");
         return -1;
     }
 #endif

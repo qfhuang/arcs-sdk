@@ -107,6 +107,11 @@ static bool jpeg_decoder_dma2d_channel_valid(csk_dma2d_ch_t ch)
     return ch >= dma_2d_ch6 && ch <= dma_2d_ch9;
 }
 
+static bool jpeg_decoder_gpdma_channel_valid(csk_gpdma_ch_t ch)
+{
+    return ch >= gp_dma_ch0 && ch <= gp_dma_ch5;
+}
+
 static bool jpeg_decoder_dma2d_scale_valid(uint8_t scale)
 {
     return scale == 1U ||
@@ -392,7 +397,7 @@ static int32_t jpeg_decoder_dma_start_row_pause(lisa_jpeg_decoder_t *ctx, uint32
     ret = GPDMA_Start_Normal(ctx->in_ch,
                              (uint32_t *)ctx->ecs_buf,
                              (uint32_t *)Jpeg0_ECSBuf(),
-                             ctx->jpeg_cfg.ecs_size / sizeof(uint32_t) + 1U);
+                             (ctx->jpeg_cfg.ecs_size + sizeof(uint32_t) - 1U) / sizeof(uint32_t));
     if (ret != 0) {
         LOGE("GPDMA_Start_Normal decode input failed:%d", ret);
         (void)GPDMA_Stop(ctx->out_ch);
@@ -852,20 +857,6 @@ static int32_t jpeg_decoder_parse_jpeg(lisa_jpeg_decoder_t *ctx,
         return -1;
     }
 
-    LOGI("JPEG parse: jpeg=%u ecs=%u pad=%u image=%ux%u align=%ux%u fmt=%u sampling=%ux%u rst=%u/%u",
-         (unsigned int)len,
-         (unsigned int)ecs_index,
-         (unsigned int)tail,
-         (unsigned int)ctx->jpeg_cfg.img_width,
-         (unsigned int)ctx->jpeg_cfg.img_height,
-         (unsigned int)ctx->jpeg_cfg.img_width_align,
-         (unsigned int)ctx->jpeg_cfg.img_height_align,
-         (unsigned int)ctx->jpeg_cfg.format_in,
-         (unsigned int)ctx->jpeg_cfg.sampling_h,
-         (unsigned int)ctx->jpeg_cfg.sampling_v,
-         (unsigned int)ctx->jpeg_cfg.rst_enable,
-         (unsigned int)ctx->jpeg_cfg.rst_num);
-
     HAL_FlushDCache_by_Addr((uint32_t *)ctx->ecs_buf, ecs_index + tail);
 
     return 0;
@@ -1159,7 +1150,7 @@ static int32_t jpeg_decoder_full_frame_dma_start(lisa_jpeg_decoder_t *ctx, uint3
     ret = GPDMA_Start_Normal(ctx->in_ch,
                              (uint32_t *)ctx->ecs_buf,
                              (uint32_t *)Jpeg0_ECSBuf(),
-                             ctx->jpeg_cfg.ecs_size / sizeof(uint32_t) + 1U);
+                             (ctx->jpeg_cfg.ecs_size + sizeof(uint32_t) - 1U) / sizeof(uint32_t));
     if (ret != 0) {
         LOGE("GPDMA_Start_Normal decode input failed:%d", ret);
         (void)GPDMA_Stop(ctx->out_ch);
@@ -1830,6 +1821,14 @@ int32_t lisa_jpeg_decoder_init(lisa_jpeg_decoder_t *ctx, const lisa_jpeg_decode_
     }
     ctx->in_ch = cfg->gpdma_in_ch;
     ctx->out_ch = cfg->gpdma_out_ch;
+
+    if (ctx->output_format == LISA_JPEG_PIXEL_FORMAT_YUY2 &&
+        (!jpeg_decoder_gpdma_channel_valid(ctx->in_ch) ||
+         !jpeg_decoder_gpdma_channel_valid(ctx->out_ch) || ctx->in_ch == ctx->out_ch)) {
+        LOGE("invalid decode GPDMA channels: input=%u output=%u",
+             (unsigned int)ctx->in_ch, (unsigned int)ctx->out_ch);
+        return -1;
+    }
     switch (cfg->full_frame_dma) {
     case LISA_JPEG_FULL_FRAME_DMA_ENABLE:
         ctx->use_full_frame_dma = 1U;
@@ -1850,7 +1849,6 @@ int32_t lisa_jpeg_decoder_init(lisa_jpeg_decoder_t *ctx, const lisa_jpeg_decode_
         }
 
         ctx->initialized = 1U;
-        LOGI("hardware JPEG decoder initialized: output=RGB565");
         return 0;
     }
 
@@ -1875,14 +1873,6 @@ int32_t lisa_jpeg_decoder_init(lisa_jpeg_decoder_t *ctx, const lisa_jpeg_decode_
     }
 
     ctx->initialized = 1U;
-    LOGI("hardware JPEG decoder initialized: scale=1/%u mode=%s scaler=%s strip_mcu_rows=%u gpdma=%u/%u dma2d=%u",
-         ctx->scale_denom,
-         ctx->use_full_frame_dma ? "full-frame" : "mcu-row",
-         "dma2d",
-         (unsigned int)ctx->dma2d_strip_mcu_rows,
-         (unsigned int)ctx->in_ch, (unsigned int)ctx->out_ch,
-         (unsigned int)ctx->dma2d_ch);
-
     return 0;
 }
 
