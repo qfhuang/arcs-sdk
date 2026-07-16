@@ -4,14 +4,14 @@
 
 ## 功能特性
 
-- **设备支持**: ARCS 支持 SPI0、SPI1、SPI2；Venusa 支持 SPI0、SPI1
+- **设备支持**: ARCS 支持 SPI0、SPI1、SPI2；Venusa 支持 SPI0、SPI1；可选 `spi_sw0` GPIO 软件 SPI
 - **工作模式**: 支持主机模式和从机模式
-- **传输模式**: 支持中断模式和 DMA 模式
+- **传输模式**: 硬件 SPI 支持中断和 DMA；软件 SPI 使用同步轮询模式
 - **SPI 模式**: 支持模式0-3（CPOL/CPHA组合）
 - **位序配置**: 支持 MSB 先行或 LSB 先行
 - **片选控制**: 支持硬件片选和软件片选
 - **数据传输**: 支持单独发送、接收或全双工收发
-- **异步操作**: 支持回调通知机制
+- **异步操作**: 硬件 SPI 支持回调通知；软件 SPI 为同步 polling，不支持 callback
 - **智能管理**: DMA 通道自动管理，模式切换时自动释放
 
 ## 配置选项
@@ -23,10 +23,16 @@ CONFIG_LISA_SPI_DEVICE=y
 CONFIG_LISA_SPI0=y          # 启用 SPI0 设备
 CONFIG_LISA_SPI1=y          # 启用 SPI1 设备
 CONFIG_LISA_SPI2=y          # 启用 SPI2 设备（仅 ARCS）
-CONFIG_LISA_SPI_ASYNC_API=y # 启用异步 API（可选）
+CONFIG_LISA_SPI_SW0=y       # 启用 spi_sw0 软件 SPI（可选）
 ```
 
-根据需要选择启用 SPI0/1/2 设备。(Venusa 仅支持SPI0/1)
+根据需要选择启用 SPI0/1/2 设备。(Venusa 仅支持 SPI0/1)
+
+`spi_sw0` 与 ARCS/Venusa 平台无关，通过 `lisa_gpio` 访问 GPIO，并使用
+`lisa_spi_sw_configure_io()` 在运行时配置 SCLK、MOSI、可选 MISO 和可选 CS。它支持 Master、
+8/9-bit frame、Mode 0～3、MSB/LSB first，以及同步 polling 的 write/read/full-duplex transfer。
+不支持 DMA、interrupt、slave 和 callback。软件 SPI 频率按微秒半周期向上量化，实际时钟不会高于
+请求值，并会受 GPIO API 调用开销影响。
 
 ## API 接口
 
@@ -38,6 +44,10 @@ int lisa_spi_configure(lisa_device_t *dev, const lisa_spi_config_t *config);
 
 /* 获取当前SPI配置 */
 int lisa_spi_get_config(lisa_device_t *dev, lisa_spi_config_t *config);
+
+/* 配置软件 SPI 使用的 GPIO */
+int lisa_spi_sw_configure_io(lisa_device_t *dev, const lisa_spi_sw_io_config_t *config);
+
 ```
 
 ### 数据传输接口
@@ -255,6 +265,42 @@ config.rx_transfer_mode = LISA_SPI_INTERRUPT_TRANSFER;
 lisa_spi_configure(spi0, &config);  // 驱动自动释放DMA通道
 ```
 
+### 软件 SPI IO 配置示例
+
+```c
+#include "lisa_spi.h"
+
+lisa_device_t *spi = lisa_device_get("spi_sw0");
+lisa_device_t *gpio = lisa_device_get("gpiob");
+
+lisa_spi_sw_io_config_t io = {
+    .sclk = {.gpio_dev = gpio, .pin = 10},
+    .mosi = {.gpio_dev = gpio, .pin = 11},
+    .miso = {.gpio_dev = gpio, .pin = 12}, /* 仅写时可设为 NULL */
+    .cs = {.gpio_dev = gpio, .pin = 15},   /* SOFTWARE_CS 时可设为 NULL */
+};
+lisa_spi_sw_configure_io(spi, &io);
+
+lisa_spi_config_t config = LISA_SPI_CONFIG_DEFAULT();
+config.frequency = 100000;
+config.data_bits = 8;
+config.flags = LISA_SPI_FLAG_HARDWARE_CS; /* spi_sw0 自动产生低有效 CS */
+config.tx_transfer_mode = LISA_SPI_SOFTWARE_TRANSFER;
+config.rx_transfer_mode = LISA_SPI_SOFTWARE_TRANSFER;
+lisa_spi_configure(spi, &config);
+```
+
+`LISA_SPI_FLAG_SOFTWARE_CS` 表示调用者自行管理 CS；`LISA_SPI_FLAG_HARDWARE_CS` 在软件 SPI
+中表示由驱动使用 `io.cs` 自动产生低有效 CS。硬件 SPI 的原有 CS 行为不变。
+
+传输 API 的 `len` 表示 frame 数量，而不是 buffer 字节数。`data_bits <= 8` 时每个 frame 使用
+`uint8_t` 存储，`9 <= data_bits <= 16` 时每个 frame 使用 `uint16_t` 存储。例如两个 9-bit frame：
+
+```c
+uint16_t frames[] = {0x011, 0x1AA};
+lisa_spi_write(spi, (const uint8_t *)frames, 2);
+```
+
 ## 配置宏
 
 驱动提供便捷配置宏用于快速初始化：
@@ -273,8 +319,9 @@ lisa_spi_configure(spi0, &config);  // 驱动自动释放DMA通道
 
 ## 传输模式
 
-- `LISA_SPI_INTERRUPT_TRANSFER` - 使用中断模式传输，适用于小数据量传输
-- `LISA_SPI_DMA_TRANSFER` - 使用 DMA 模式传输，适用于大数据量传输（需预留DMA通道）
+- `LISA_SPI_INTERRUPT_TRANSFER` - 使用中断模式传输，适用于硬件 SPI 小数据量传输
+- `LISA_SPI_DMA_TRANSFER` - 使用 DMA 模式传输，适用于硬件 SPI 大数据量传输（需预留DMA通道）
+- `LISA_SPI_SOFTWARE_TRANSFER` - 使用软件模拟模式，当前供软件 SPI 使用；硬件 SPI 返回不支持
 
 ## 片选控制
 
@@ -290,4 +337,4 @@ lisa_spi_configure(spi0, &config);  // 驱动自动释放DMA通道
 5. **频率匹配**: 主从机通信时，从机的频率配置应与主机匹配或更高
 7. **回调上下文**: 传输完成回调在中断上下文执行，应保持简短快速
 8. **错误处理**: 传输函数返回错误码，应检查返回值并进行适当的错误处理
-
+9. **data_bits说明**: 硬件 SPI 只支持 8bit/16bit ，软件模拟 SPI (spi_sw0) 支持 8bit / 9bit

@@ -136,16 +136,23 @@ pub const BusRgbConfig = extern struct {
     timings: RgbTimings,
 };
 
+pub const CmdSwSpiPin = extern struct {
+    gpio_dev: ?*device.Device,
+    pin: u32,
+};
+
+pub const CmdSwSpiIoConfig = extern struct {
+    sclk: CmdSwSpiPin,
+    mosi: CmdSwSpiPin,
+    miso: CmdSwSpiPin,
+    cs: CmdSwSpiPin,
+};
+
 pub const CmdSwSpiConfig = extern struct {
-    cs_gpio: ?*device.Device,
-    cs_pin: u32,
-    scl_gpio: ?*device.Device,
-    scl_pin: u32,
-    sda_gpio: ?*device.Device,
-    sda_pin: u32,
+    spi_dev: ?*device.Device,
+    io_config: CmdSwSpiIoConfig,
     spi_freq: u32,
     lsb_first: u8,
-    cs_high_active: u8,
     spi_mode: u8,
     use_dc_bit: u8,
     dc_zero_on_data: u8,

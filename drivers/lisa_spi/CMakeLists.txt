@@ -9,6 +9,7 @@ listenai_library_named(lisa_spi)
 
 listenai_library_sources_ifdef(CONFIG_SOC_ARCS  lisa_spi_arcs.c)
 listenai_library_sources_ifdef(CONFIG_SOC_VENUSA  lisa_spi_venusa.c)
+listenai_library_sources_ifdef(CONFIG_LISA_SPI_SW0 lisa_spi_sw.c)
 
 listenai_include_directories(.)
 

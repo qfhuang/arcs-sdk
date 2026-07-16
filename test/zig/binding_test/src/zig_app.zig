@@ -468,6 +468,8 @@ export fn zig_get_sizeof(id: u32) callconv(.C) u32 {
         12 => @sizeOf(c_i2c.I2cApi),
         13 => @sizeOf(c_spi.SpiConfig),
         14 => @sizeOf(c_spi.SpiApi),
+        66 => @sizeOf(c_spi.SpiSwPin),
+        67 => @sizeOf(c_spi.SpiSwIoConfig),
         15 => @sizeOf(c_adc.AdcApi),
         65 => @sizeOf(c_adc.Capabilities),
         16 => @sizeOf(c_pwm.PwmApi),
@@ -490,6 +492,8 @@ export fn zig_get_sizeof(id: u32) callconv(.C) u32 {
         33 => @sizeOf(c_display.BusQspiConfig),
         34 => @sizeOf(c_display.RgbTimings),
         35 => @sizeOf(c_display.BusRgbConfig),
+        68 => @sizeOf(c_display.CmdSwSpiPin),
+        69 => @sizeOf(c_display.CmdSwSpiIoConfig),
         36 => @sizeOf(c_display.CmdSwSpiConfig),
         37 => @sizeOf(c_display.CmdBusConfig),
         38 => @sizeOf(c_display.BacklightPwmConfig),
@@ -540,9 +544,9 @@ export fn zig_binding_test_start() callconv(.C) i32 {
 
 export fn zig_binding_test_end(fails: i32) callconv(.C) i32 {
     if (fails == 0) {
-        arcs.log.info("=== ALL 65 BINDING TESTS PASSED ===", .{});
+        arcs.log.info("=== ALL 70 BINDING TESTS PASSED ===", .{});
     } else {
-        arcs.log.err("=== {d}/65 BINDING TESTS FAILED ===", .{fails});
+        arcs.log.err("=== {d}/70 BINDING TESTS FAILED ===", .{fails});
     }
     return fails;
 }

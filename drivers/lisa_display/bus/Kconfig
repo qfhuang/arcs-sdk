@@ -41,8 +41,13 @@ endif # LISA_DISPLAY_BUS_SPI_4WIRE
 
 	config LISA_DISPLAY_CMD_BUS_SW_SPI
 		bool "Enable Software SPI Command Bus Support"
+		select LISA_SPI_DEVICE
+		select LISA_SPI_SW0
+		select LISA_GPIO_DEVICE
 		help
-			Enable software SPI command bus interface support for display devices.
+			Enable the display command-bus adapter for the 8-bit or 9-bit
+			software SPI device "spi_sw0". GPIO resources are supplied by
+			the application through the display command-bus configuration.
 
 endif # LISA_DISPLAY_DEVICE
 endmenu

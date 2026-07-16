@@ -4,7 +4,7 @@
 
 本示例演示如何在 `venusa_rd_evb` 上通过 LISA Display RGB 总线驱动 ST7701S 480x800 屏幕、通过 FT6236 提供触摸输入，并运行 LVGL8 benchmark demo。
 
-示例使用 RGB 并行总线传输 RGB565 像素数据，使用 SDIO pad 模拟 9-bit SPI 命令通道初始化 ST7701S。初始化序列来自 `samples/drivers/devices/lisa_rgb/rgb_bounce_buffer/src/st7701s_lcd.c`，通过 `panel_init_params` 覆盖 panel 内置默认序列。
+示例使用 RGB 并行总线传输 RGB565 像素数据，将 SDIO pad 复用为 GPIOB，并通过 `spi_sw0` 模拟 9-bit SPI 命令通道初始化 ST7701S。初始化序列来自 `samples/drivers/devices/lisa_rgb/rgb_bounce_buffer/src/st7701s_lcd.c`，通过 `panel_init_params` 覆盖 panel 内置默认序列。
 
 当前版本初始化 FT6236 触摸输入，不配置 PWM 背光。
 
@@ -22,9 +22,9 @@
 
 ### ST7701S 命令通道
 
-- **SDIO_CLK**: SCL
-- **SDIO_CMD**: SDA
-- **SDIO_DAT3**: CS
+- **SDIO_CLK / GPIOB 10**: SCL
+- **SDIO_CMD / GPIOB 11**: SDA
+- **SDIO_DAT3 / GPIOB 15**: CS
 - **PA0**: RESET
 
 ### FT6236 触摸通道
@@ -58,7 +58,7 @@
 
 ```text
 === LVGL8 Benchmark RGB ST7701S example ===
-Software SPI command bus configured: freq=62500 Hz, mode=0, dc_bit=1
+SPI command bus configured: freq=62500 Hz, mode=0, data_bits=9
 st7701s initialized
 LVGL8 benchmark RGB start
 ```
@@ -78,6 +78,8 @@ CONFIG_PANEL_ST7701S_HEIGHT=800
 CONFIG_LISA_RGB_DEVICE=y
 CONFIG_LISA_DISPLAY_BUS_RGB=y
 CONFIG_LISA_DISPLAY_CMD_BUS_SW_SPI=y
+CONFIG_LISA_GPIOB=y
+CONFIG_LISA_SPI_SW0=y
 CONFIG_LISA_DISPLAY_BACKLIGHT_NONE=y
 CONFIG_LISA_TOUCH_DEVICE=y
 CONFIG_LISA_I2C=y

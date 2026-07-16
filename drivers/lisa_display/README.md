@@ -304,8 +304,9 @@ lisa_display_attach_bus(display, &config);
 // 获取设备
 lisa_device_t *display = lisa_device_get("display");
 lisa_device_t *rgb_ctrl = lisa_device_get("rgb0");      // RGB 控制器设备
-lisa_device_t *cmd_bus = lisa_device_get("sw_spi_cmd"); // 独立命令通道（软件 SPI）
-lisa_device_t *gpio = lisa_device_get("gpioa");
+lisa_device_t *spi_sw0 = lisa_device_get("spi_sw0");
+lisa_device_t *gpioa = lisa_device_get("gpioa");
+lisa_device_t *gpiob = lisa_device_get("gpiob");
 
 // 配置 RGB 总线（双通道模式）
 lisa_display_config_t config = {
@@ -331,11 +332,21 @@ lisa_display_config_t config = {
             .v_back_blanking = 1,
         },
         .pclk_hz = 6000000,  // 6MHz 像素时钟
-
-        // 独立命令通道配置（用于 Panel 初始化）
-        .cmd_bus_dev = cmd_bus,
     },
-    .rst_gpio = gpio,
+    .cmd_bus_type = LISA_DISPLAY_CMD_BUS_SW_SPI,
+    .cmd_bus_config.sw_spi = {
+        .spi_dev = spi_sw0,
+        .io_config = {
+            .sclk = {.gpio_dev = gpiob, .pin = 10},
+            .mosi = {.gpio_dev = gpiob, .pin = 11},
+            .miso = {.gpio_dev = NULL, .pin = 0},
+            .cs = {.gpio_dev = gpiob, .pin = 15},
+        },
+        .spi_freq = 62500,
+        .spi_mode = 0,
+        .use_dc_bit = 1,
+    },
+    .rst_gpio = gpioa,
     .rst_pin = 1,
 };
 lisa_display_attach_bus(display, &config);
@@ -376,8 +387,9 @@ CONFIG_LISA_DISPLAY_TE_SYNC=y
 // 1. 获取设备
 lisa_device_t *display = lisa_device_get("display");
 lisa_device_t *rgb0 = lisa_device_get("rgb0");
-lisa_device_t *sw_spi_cmd = lisa_device_get("sw_spi_cmd");
-lisa_device_t *gpio = lisa_device_get("gpioa");
+lisa_device_t *spi_sw0 = lisa_device_get("spi_sw0");
+lisa_device_t *gpioa = lisa_device_get("gpioa");
+lisa_device_t *gpiob = lisa_device_get("gpiob");
 
 // 2. 配置 RGB + 软件 SPI 命令通道
 lisa_display_config_t config = {
@@ -399,9 +411,22 @@ lisa_display_config_t config = {
             .v_back_blanking = 1,
         },
         .pclk_hz = 6000000,  // 6MHz
-        .cmd_bus_dev = sw_spi_cmd,  // 命令通道
     },
-    .rst_gpio = gpio,
+    .cmd_bus_type = LISA_DISPLAY_CMD_BUS_SW_SPI,
+    .cmd_bus_config.sw_spi = {
+        .spi_dev = spi_sw0,
+        .io_config = {
+            .sclk = {.gpio_dev = gpiob, .pin = 10},
+            .mosi = {.gpio_dev = gpiob, .pin = 11},
+            .miso = {.gpio_dev = NULL, .pin = 0},
+            .cs = {.gpio_dev = gpiob, .pin = 15},
+        },
+        .spi_freq = 62500,
+        .spi_mode = 0,
+        .use_dc_bit = 1,
+        .dc_zero_on_data = 0,
+    },
+    .rst_gpio = gpioa,
     .rst_pin = 1,
 };
 
@@ -559,7 +584,7 @@ void lisa_pwm_pinmux()
 **RGB 总线特殊说明**：
 - RGB 模式下，像素数据通过 RGB 并行接口高速传输（配置 `CONFIG_LISA_DISPLAY_BUS_RGB`）
 - Panel 初始化命令通过独立的软件 SPI 通道发送（配置 `CONFIG_LISA_DISPLAY_CMD_BUS_SW_SPI`）
-- 需要同时配置 `rgb_dev`（RGB 控制器）和 `cmd_bus_dev`（命令总线）两个设备
+- 需要同时配置 `rgb_dev`（RGB 控制器）、`cmd_bus_type` 以及 `cmd_bus_config.sw_spi`（`spi_dev` 和 CS GPIO）
 - 适用于 480x480 及以上分辨率的屏幕，如 ST7701S 等 Panel
 
 ### 像素格式
@@ -721,7 +746,7 @@ Display 驱动采用**双层锁机制**确保多线程和多屏并发访问的�
    - RGB 总线采用双通道设计：**数据通道**（RGB 并行）+ **命令通道**（软件 SPI）
    - 数据通道使用 Bounce Buffer 模式，自动管理双缓冲和 DMA 传输
    - 命令通道用于 Panel 初始化，独立于数据传输
-   - 配置时需同时提供 `rgb_dev`（RGB 控制器）和 `cmd_bus_dev`（命令总线）
+   - 配置时需同时提供 `rgb_dev`、`cmd_bus_type` 和 `cmd_bus_config.sw_spi`
    - RGB 总线层会自动路由像素数据到正确的控制器设备（`priv->rgb_dev`）
    - 命令通道实现为软件 SPI（3-Wire），仅在初始化阶段使用，运行时不影响性能
 17. **Bounce Buffer 配置**（RGB 模式）:
@@ -814,7 +839,7 @@ RGB 模式采用特殊的双通道设计，将命令传输和数据传输分离�
 | RGB 总线层             |    | 命令总线层 (cmd_bus_dev)               |  |
 | (lisa_display_bus_rgb) |    | (lisa_display_cmd_bus_sw_spi)          |  |
 | - 转发像素数据         |    | - 发送初始化命令                       |  |
-| - 持有 rgb_dev 引用    |    | - 软件 SPI 3-Wire                      |  |
+| - 持有 rgb_dev 引用    |    | - D/C 9-bit 编码并调用 lisa_spi       |  |
 +-----------|------------+    +----------------------------------------+  |
             |
             | lisa_rgb_update_framebuffer(priv->rgb_dev)

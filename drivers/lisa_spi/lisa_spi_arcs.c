@@ -125,6 +125,18 @@ static int arcs_spi_configure(lisa_device_t *dev, const lisa_spi_config_t *confi
     uint32_t control = 0;
     int32_t ret;
 
+    if (config->tx_transfer_mode == LISA_SPI_SOFTWARE_TRANSFER ||
+        config->rx_transfer_mode == LISA_SPI_SOFTWARE_TRANSFER) {
+        LISA_LOGE(LOG_TAG, "Software transfer mode is not supported by hardware SPI");
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+
+    /* 硬件 SPI 不支持 9bit */
+    if (config->data_bits == 9U) {
+        LISA_LOGE(LOG_TAG, "data_bits=9bit is not supported by hardware SPI");
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+
     /* 验证 DMA 通道 (仅当使用 DMA 传输模式时) */
     if (config->tx_transfer_mode == LISA_SPI_DMA_TRANSFER) {
         if (config->tx_dma_channel > 3) {

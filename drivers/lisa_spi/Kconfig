@@ -25,4 +25,13 @@ if LISA_SPI_DEVICE
 	config LISA_SPI2
 		bool "Enable LISA SPI2"
 		depends on SOC_ARCS
+
+	config LISA_SPI_SW0
+		bool "Enable software SPI0"
+		depends on LISA_GPIO_DEVICE
+		help
+			Enable the platform-independent GPIO bit-bang SPI master device
+			named "spi_sw0". GPIO resources are configured at runtime through
+			lisa_spi_sw_configure_io(). The driver supports synchronous 8-bit
+			and 9-bit polling write, read and full-duplex transfer.
 endif

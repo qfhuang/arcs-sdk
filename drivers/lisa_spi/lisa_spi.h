@@ -12,6 +12,7 @@
 #pragma once
 
 #include "lisa_device.h"
+#include "lisa_spi_sw.h"
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -55,6 +56,7 @@ typedef enum {
 typedef enum {
     LISA_SPI_DMA_TRANSFER = 0,       /* 使用DMA进行传输(需要用户预留DMA通道) */
     LISA_SPI_INTERRUPT_TRANSFER = 1, /* 使用中断进行传输 */
+    LISA_SPI_SOFTWARE_TRANSFER = 2,  /* 使用软件模拟方式传输(仅spi_sw0) */
 } lisa_spi_transfer_mode_t;
 
 /**
@@ -86,7 +88,7 @@ typedef struct {
 typedef struct {
     const uint8_t *tx_buf; /* 发送数据缓冲区指针*/
     uint8_t *rx_buf;       /* 接收数据缓冲区指针*/
-    uint32_t len;          /* 传输数据长度（字节） */
+    uint32_t len;          /* 传输数据帧数量；帧存储宽度由 data_bits 决定 */
 } lisa_spi_transfer_t;
 
 /* ========================================================================
@@ -141,9 +143,9 @@ static inline int lisa_spi_register_callback(lisa_device_t *dev, lisa_spi_transf
  *               - data_bits: 数据位宽
  *               - flags: 片选控制标志位（硬件/软件CS）
  *               - master_mode: 主机/从机模式
- *               - tx_transfer_mode: 发送传输模式（DMA/中断）
+ *               - tx_transfer_mode: 发送传输模式（DMA/中断/轮询）
  *               - tx_dma_channel: DMA TX通道号（0-3）
- *               - rx_transfer_mode: 接收传输模式（DMA/中断）
+ *               - rx_transfer_mode: 接收传输模式（DMA/中断/轮询）
  *               - rx_dma_channel: DMA RX通道号（0-3）
  *
  * @return 0 成功
@@ -218,7 +220,7 @@ static inline int lisa_spi_transfer(lisa_device_t *dev, const lisa_spi_transfer_
  *
  * @param dev SPI设备指针
  * @param buf 数据缓冲区指针
- * @param len 数据长度
+ * @param len 数据帧数量；data_bits<=8 时每帧使用 uint8_t，data_bits<=16 时每帧使用 uint16_t
  *
  * @return 0 成功
  * @return LISA_DEVICE_ERR_INVALID 参数无效
@@ -241,7 +243,7 @@ static inline int lisa_spi_write(lisa_device_t *dev, const uint8_t *buf, uint32_
  *
  * @param dev SPI设备指针
  * @param buf 数据缓冲区指针
- * @param len 要读取的数据长度
+ * @param len 要读取的数据帧数量；帧存储宽度由 data_bits 决定
  *
  * @return 0 成功
  * @return LISA_DEVICE_ERR_INVALID 参数无效

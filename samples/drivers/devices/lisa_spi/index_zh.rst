@@ -8,3 +8,4 @@ SPI 示例
 
     master/README.md
     master_slave/README.md
+    software_spi/README.md

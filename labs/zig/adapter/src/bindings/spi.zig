@@ -25,6 +25,7 @@ pub const TransferFlags = enum(u32) {
 pub const SpiTransferMode = enum(u32) {
     dma = 0,
     interrupt = 1,
+    polling = 2,
 };
 
 // ════════════════════════════════════════════════════════════════════
@@ -48,6 +49,20 @@ pub const SpiTransfer = extern struct {
     rx_buf: ?[*]u8 = null,
     len: u32 = 0,
 };
+
+pub const SpiSwPin = extern struct {
+    gpio_dev: ?*device.Device = null,
+    pin: u32 = 0,
+};
+
+pub const SpiSwIoConfig = extern struct {
+    sclk: SpiSwPin,
+    mosi: SpiSwPin,
+    miso: SpiSwPin,
+    cs: SpiSwPin,
+};
+
+pub extern fn lisa_spi_sw_configure_io(dev: *device.Device, config: *const SpiSwIoConfig) c_int;
 
 pub const SpiTransferCallback = *const fn (?*anyopaque) callconv(.C) void;
 

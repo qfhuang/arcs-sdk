@@ -6,231 +6,121 @@
 
 /**
  * @file lisa_display_cmd_bus_sw_spi.c
- * @brief 软件模拟 3 线 SPI 命令总线驱动实现
+ * @brief 基于 LISA SPI 的 3-wire/9-bit Display 命令总线
  *
- * 特性:
- * - 纯 GPIO 模拟 SPI 时序,无需硬件 SPI 外设
- * - 支持 3 线 SPI (CS, SCL, SDA)
- * - 支持 9 位协议 (DC 位 + 8 位数据)
- * - 支持可配置的 SPI 模式 (CPOL/CPHA)
- * - 符合 lisa_device 框架标准
- *
- * 基于 rgb_trans.c 中的实现
+ * 本驱动只负责 Display 命令协议适配：
+ * - 通过独立 GPIO 管理 CS transaction
+ * - 将 D/C 与 8-bit payload 编码为 9-bit SPI frame
+ * - 将 SPI 时序交给配置的 lisa_spi 设备（通常为 spi_sw0）
  */
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
 
 #include "lisa_device.h"
 #include "lisa_display.h"
 #include "lisa_display_bus.h"
 #include "lisa_gpio.h"
-#include "lisa_mem.h"
-#include "IOMuxManager.h"
-#include "systick.h"
-#include <string.h>
+#include "lisa_spi.h"
 
 #define LOG_TAG "cmd_bus_sw_spi"
 #include "lisa_log.h"
 
+#define SW_SPI_ENCODE_CHUNK_FRAMES 16U /** 单次编码的最大 9-bit 数据帧数量 */
+
 /* ========================================================================
  * 私有数据结构
  * ======================================================================== */
-
-typedef enum {
-    SW_SPI_IO_CS = 0,
-    SW_SPI_IO_SCL,
-    SW_SPI_IO_SDA
-} sw_spi_io_line_t;
-
 /**
  * @brief 软件 SPI 命令总线私有数据
  */
 typedef struct {
-    /* GPIO 设备和引脚 */
-    lisa_device_t *cs_gpio;
-    uint32_t cs_pin;
-    lisa_device_t *scl_gpio;
-    uint32_t scl_pin;
-    lisa_device_t *sda_gpio;
-    uint32_t sda_pin;
-    uint8_t io_backend;
-    uint8_t iomux_pad;
-    uint8_t iomux_func;
-
-    /* 时序参数 */
-    uint32_t scl_half_period_us;  /* SCL 半周期时间(微秒) */
-
-    /* 配置标志 */
-    uint8_t lsb_first;             /* LSB 优先传输 */
-    uint8_t cs_high_active;        /* CS 高电平有效 */
-    uint8_t sda_scl_idle_high;     /* SDA/SCL 空闲电平为高 */
-    uint8_t scl_active_rising_edge;/* SCL 上升沿采样 */
-
-    /* 3 线 DC 位编码 */
-    uint8_t use_dc_bit;            /* 使用 DC 位 */
-    uint8_t cmd_dc_bit;            /* 命令帧的 DC 位值 */
-    uint8_t data_dc_bit;           /* 数据帧的 DC 位值 */
-
-    /* 状态 */
-    uint8_t dc_level_curr;         /* 当前 DC 电平 */
-    bool initialized;              /* 初始化标志 */
+    lisa_device_t *spi_dev; /** LISA SPI 设备 */
+    lisa_device_t *cs_gpio; /** CS 所属 GPIO 设备 */
+    uint32_t cs_pin;        /** CS 引脚编号 */
+    uint8_t use_dc_bit;     /** 是否将 D/C 编码到 SPI 数据帧 */
+    uint8_t cmd_dc_bit;     /** 命令帧的 D/C 位 */
+    uint8_t data_dc_bit;    /** 数据帧的 D/C 位 */
+    bool initialized;       /** 命令总线是否完成初始化 */
 } sw_spi_cmd_bus_priv_t;
 
-static sw_spi_cmd_bus_priv_t sw_spi_priv = {0};
-
-static uint32_t sw_spi_line_pin(sw_spi_cmd_bus_priv_t *priv, sw_spi_io_line_t line)
-{
-    switch (line) {
-    case SW_SPI_IO_CS:
-        return priv->cs_pin;
-    case SW_SPI_IO_SCL:
-        return priv->scl_pin;
-    case SW_SPI_IO_SDA:
-        return priv->sda_pin;
-    default:
-        return 0;
-    }
-}
-
-static lisa_device_t *sw_spi_line_gpio(sw_spi_cmd_bus_priv_t *priv, sw_spi_io_line_t line)
-{
-    switch (line) {
-    case SW_SPI_IO_CS:
-        return priv->cs_gpio;
-    case SW_SPI_IO_SCL:
-        return priv->scl_gpio;
-    case SW_SPI_IO_SDA:
-        return priv->sda_gpio;
-    default:
-        return NULL;
-    }
-}
-
-/**
- * @brief 设置指定 IO 线的电平
- */
-static int sw_spi_io_set(sw_spi_cmd_bus_priv_t *priv, sw_spi_io_line_t line, uint32_t level)
-{
-    if (line > SW_SPI_IO_SDA) {
-        return LISA_DEVICE_ERR_INVALID;
-    }
-
-    const uint32_t pin = sw_spi_line_pin(priv, line);
-    const uint32_t value = level ? 1U : 0U;
-
-    switch (priv->io_backend) {
-    case LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_GPIO: {
-        lisa_device_t *gpio = sw_spi_line_gpio(priv, line);
-        if (!gpio) {
-            return LISA_DEVICE_ERR_INVALID;
-        }
-
-        return lisa_gpio_write_pin(gpio, pin, value);
-    }
-    case LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_IOMUX_FORCE: {
-        int32_t ret = IOMuxManager_PinForce(priv->iomux_pad, pin,
-                                            value ? HAL_IOMUX_FORCE_OUT_HIGH : HAL_IOMUX_FORCE_OUT_LOW);
-        return ret == 0 ? LISA_DEVICE_OK : LISA_DEVICE_ERR_IO;
-    }
-    default:
-        return LISA_DEVICE_ERR_INVALID;
-    }
-}
-
-static int sw_spi_configure_iomux_line(sw_spi_cmd_bus_priv_t *priv, sw_spi_io_line_t line)
-{
-    int32_t ret = IOMuxManager_PinConfigure(priv->iomux_pad, sw_spi_line_pin(priv, line), priv->iomux_func);
-    return ret == 0 ? LISA_DEVICE_OK : LISA_DEVICE_ERR_INVALID;
-}
-
-/**
- * @brief 微秒级延时(简单实现)
- */
-static void sw_spi_delay_us(uint32_t us)
-{
-    SysTick_Delay_Us(us);
-}
+static sw_spi_cmd_bus_priv_t sw_spi_priv; /** 软件 SPI 命令总线全局实例 */
 
 /* ========================================================================
  * 软件 SPI 时序实现
  * ======================================================================== */
 
 /**
- * @brief 获取写入顺序掩码
+ * @brief 设置命令总线 CS 状态
+ *
+ * @param priv 命令总线私有数据
+ * @param active true 表示选中设备，false 表示释放设备
+ * @return LISA_DEVICE_OK 设置成功
+ * @return 其他负值 GPIO 写入失败
  */
-static inline uint8_t sw_spi_write_order_mask(sw_spi_cmd_bus_priv_t *priv)
+static int sw_spi_set_cs(sw_spi_cmd_bus_priv_t *priv, bool active)
 {
-    return priv->lsb_first ? 0x01 : 0x80;
+    return lisa_gpio_write_pin(priv->cs_gpio, priv->cs_pin, active ? LISA_GPIO_LOW : LISA_GPIO_HIGH);
 }
 
 /**
- * @brief 写入一个字节(支持 9 位协议)
+ * @brief 发送 8-bit 命令及参数
  *
- * @param priv 私有数据
- * @param dc_bit DC 位值(仅在 9 位模式下使用)
- * @param data 要发送的数据字节
- * @return 0 成功, <0 失败
+ * @param priv 命令总线私有数据
+ * @param cmd 8-bit 命令
+ * @param data 参数数据，可为 NULL
+ * @param len 参数数据长度
+ * @return LISA_DEVICE_OK 发送成功
+ * @return 其他负值 SPI 发送失败
  */
-static int sw_spi_write_byte(sw_spi_cmd_bus_priv_t *priv, uint8_t dc_bit, uint8_t data)
+static int sw_spi_write_8bit(sw_spi_cmd_bus_priv_t *priv, uint8_t cmd, const uint8_t *data, size_t len)
 {
-    uint16_t temp = data;
-    const uint8_t bits = priv->use_dc_bit ? 9 : 8;
-    const uint32_t before = priv->scl_active_rising_edge ? 0 : 1;
-    const uint32_t after = !before;
-    const uint8_t mask = sw_spi_write_order_mask(priv);
+    int ret = lisa_spi_write(priv->spi_dev, &cmd, 1U);
+    if (ret != LISA_DEVICE_OK || !data || len == 0U) {
+        return ret;
+    }
 
-    for (uint8_t i = 0; i < bits; i++) {
-        if (bits == 9 && i == 0) {
-            /* 第一位是 DC 位 */
-            sw_spi_io_set(priv, SW_SPI_IO_SDA, dc_bit);
-        } else {
-            /* 数据位 */
-            sw_spi_io_set(priv, SW_SPI_IO_SDA, temp & mask);
-            temp = (mask == 0x01) ? (temp >> 1) : (temp << 1);
+    return lisa_spi_write(priv->spi_dev, data, (uint32_t)len);
+}
+
+/**
+ * @brief 发送 9-bit 命令及参数
+ *
+ * @param priv 命令总线私有数据
+ * @param cmd 8-bit 命令
+ * @param data 参数数据，可为 NULL
+ * @param len 参数数据长度
+ * @return LISA_DEVICE_OK 发送成功
+ * @return 其他负值 SPI 发送失败
+ */
+static int sw_spi_write_9bit(sw_spi_cmd_bus_priv_t *priv, uint8_t cmd, const uint8_t *data, size_t len)
+{
+    /* bit 8 编码命令 D/C，低 8 位保存命令 */
+    uint16_t command_frame = ((uint16_t)priv->cmd_dc_bit << 8) | cmd;
+    int ret = lisa_spi_write(priv->spi_dev, (const uint8_t *)&command_frame, 1U);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    /* 分块编码参数，避免按参数总长度占用栈空间 */
+    while (data && len > 0U) {
+        uint16_t frames[SW_SPI_ENCODE_CHUNK_FRAMES]; /** 当前分块的 9-bit 数据帧 */
+        size_t chunk = len > SW_SPI_ENCODE_CHUNK_FRAMES ? SW_SPI_ENCODE_CHUNK_FRAMES : len;
+
+        for (size_t i = 0; i < chunk; i++) {
+            frames[i] = ((uint16_t)priv->data_dc_bit << 8) | data[i];
         }
 
-        /* SCL 时钟 */
-        sw_spi_io_set(priv, SW_SPI_IO_SCL, before);
-        sw_spi_delay_us(priv->scl_half_period_us);
-        sw_spi_io_set(priv, SW_SPI_IO_SCL, after);
-        sw_spi_delay_us(priv->scl_half_period_us);
+        ret = lisa_spi_write(priv->spi_dev, (const uint8_t *)frames, (uint32_t)chunk);
+        if (ret != LISA_DEVICE_OK) {
+            return ret;
+        }
+        data += chunk;
+        len -= chunk;
     }
 
-    return 0;
-}
-
-/**
- * @brief 发送多个字节
- *
- * @param priv 私有数据
- * @param is_cmd 是否为命令(影响 DC 位)
- * @param data 数据缓冲区
- * @param len 数据长度
- * @return 0 成功, <0 失败
- */
-static int sw_spi_send_bytes(sw_spi_cmd_bus_priv_t *priv, int is_cmd,
-                              const uint8_t *data, uint32_t len)
-{
-    if (!data || len == 0) {
-        return LISA_DEVICE_ERR_INVALID;
-    }
-
-    const uint32_t cs_idle = priv->cs_high_active ? 0 : 1;
-    const uint32_t idle = priv->sda_scl_idle_high ? 1 : 0;
-
-    /* 拉低 CS */
-    sw_spi_io_set(priv, SW_SPI_IO_CS, !cs_idle);
-
-    /* 发送每个字节 */
-    for (uint32_t i = 0; i < len; i++) {
-        const uint8_t dc_bit = is_cmd ? priv->cmd_dc_bit : priv->data_dc_bit;
-        sw_spi_write_byte(priv, dc_bit, data[i]);
-    }
-
-    /* 拉高 CS 并恢复空闲状态 */
-    sw_spi_io_set(priv, SW_SPI_IO_SCL, idle);
-    sw_spi_io_set(priv, SW_SPI_IO_SDA, idle);
-    sw_spi_io_set(priv, SW_SPI_IO_CS, cs_idle);
-
-    return 0;
+    return LISA_DEVICE_OK;
 }
 
 /* ========================================================================
@@ -242,109 +132,96 @@ static int sw_spi_send_bytes(sw_spi_cmd_bus_priv_t *priv, int is_cmd,
  *
  * @param cmd_bus_type 命令总线类型
  * @param cmd_bus_config 命令总线配置
- * @return 0 成功, <0 失败
+ * @return LISA_DEVICE_OK 配置成功
+ * @return LISA_DEVICE_ERR_INVALID 参数或设备配置无效
+ * @return 其他负值 GPIO 或 SPI 配置失败
  */
 static int sw_spi_cmd_bus_configure(lisa_display_cmd_bus_type_t cmd_bus_type,
                                       const lisa_display_cmd_bus_config_u *cmd_bus_config)
 {
-    if (cmd_bus_type != LISA_DISPLAY_CMD_BUS_SW_SPI) {
-        LOGE("Invalid cmd_bus_type: %d", cmd_bus_type);
-        return LISA_DEVICE_ERR_INVALID;
-    }
-
-    if (!cmd_bus_config) {
-        LOGE("cmd_bus_config is NULL");
+    if (cmd_bus_type != LISA_DISPLAY_CMD_BUS_SW_SPI || !cmd_bus_config) {
         return LISA_DEVICE_ERR_INVALID;
     }
 
     sw_spi_cmd_bus_priv_t *priv = &sw_spi_priv;
+    priv->initialized = false;
+
     const lisa_display_cmd_sw_spi_config_t *config = &cmd_bus_config->sw_spi;
-
-    /* 保存 GPIO 设备和引脚 */
-    priv->cs_gpio = config->cs_gpio;
-    priv->cs_pin = config->cs_pin;
-    priv->scl_gpio = config->scl_gpio;
-    priv->scl_pin = config->scl_pin;
-    priv->sda_gpio = config->sda_gpio;
-    priv->sda_pin = config->sda_pin;
-    priv->io_backend = config->io_backend;
-    priv->iomux_pad = config->iomux_pad;
-    priv->iomux_func = config->iomux_func;
-
-    /* 计算 SCL 半周期时间 */
-    uint32_t freq = config->spi_freq ? config->spi_freq : 500000;  /* 默认 500kHz */
-    priv->scl_half_period_us = (1000000U / (freq * 2U));
-
-    /* 保存配置标志 */
-    priv->lsb_first = config->lsb_first;
-    priv->cs_high_active = config->cs_high_active;
-
-    /* 根据 SPI 模式配置时序 */
-    priv->sda_scl_idle_high = (config->spi_mode & 0x1) ? 1 : 0;
-    if (priv->sda_scl_idle_high) {
-        priv->scl_active_rising_edge = (config->spi_mode & 0x2) ? 1 : 0;
-    } else {
-        priv->scl_active_rising_edge = (config->spi_mode & 0x2) ? 0 : 1;
-    }
-
-    /* 配置 DC 位 */
-    priv->use_dc_bit = config->use_dc_bit;
-    if (priv->use_dc_bit) {
-        priv->data_dc_bit = config->dc_zero_on_data ? 0 : 1;
-        priv->cmd_dc_bit = config->dc_zero_on_data ? 1 : 0;
-    } else {
-        priv->data_dc_bit = 0;
-        priv->cmd_dc_bit = 0;
-    }
-
-    switch (priv->io_backend) {
-    case LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_GPIO:
-        if (priv->cs_gpio) {
-            lisa_gpio_configure(priv->cs_gpio, priv->cs_pin, LISA_GPIO_CONFIG_OUTPUT_HIGH);
-        }
-        if (priv->scl_gpio) {
-            lisa_gpio_configure(priv->scl_gpio, priv->scl_pin, LISA_GPIO_CONFIG_OUTPUT_HIGH);
-        }
-        if (priv->sda_gpio) {
-            lisa_gpio_configure(priv->sda_gpio, priv->sda_pin, LISA_GPIO_CONFIG_OUTPUT_HIGH);
-        }
-        break;
-    case LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_IOMUX_FORCE:
-        if (sw_spi_configure_iomux_line(priv, SW_SPI_IO_CS) != LISA_DEVICE_OK ||
-            sw_spi_configure_iomux_line(priv, SW_SPI_IO_SCL) != LISA_DEVICE_OK ||
-            sw_spi_configure_iomux_line(priv, SW_SPI_IO_SDA) != LISA_DEVICE_OK) {
-            LOGE("Failed to configure IOMUX force pins");
-            return LISA_DEVICE_ERR_INVALID;
-        }
-        break;
-    default:
-        LOGE("Unsupported SW SPI IO backend: %d", priv->io_backend);
+    if (!lisa_device_ready(config->spi_dev) || !lisa_device_ready(config->io_config.sclk.gpio_dev) ||
+        !lisa_device_ready(config->io_config.mosi.gpio_dev) || !lisa_device_ready(config->io_config.cs.gpio_dev) ||
+        (config->io_config.miso.gpio_dev && !lisa_device_ready(config->io_config.miso.gpio_dev)) ||
+        config->spi_mode > LISA_SPI_MODE_3) {
+        LOGE("SPI command IO device not ready, or invalid SPI mode");
         return LISA_DEVICE_ERR_INVALID;
     }
 
-    /* 设置空闲状态 */
-    const uint32_t cs_idle = priv->cs_high_active ? 0 : 1;
-    const uint32_t idle = priv->sda_scl_idle_high ? 1 : 0;
-    sw_spi_io_set(priv, SW_SPI_IO_CS, cs_idle);
-    sw_spi_io_set(priv, SW_SPI_IO_SCL, idle);
-    sw_spi_io_set(priv, SW_SPI_IO_SDA, idle);
+    /* 将 Display IO 配置转换为通用软件 SPI IO 配置 */
+    lisa_spi_sw_io_config_t spi_io = {
+        .sclk = { .gpio_dev = config->io_config.sclk.gpio_dev, .pin = config->io_config.sclk.pin },
+        .mosi = { .gpio_dev = config->io_config.mosi.gpio_dev, .pin = config->io_config.mosi.pin },
+        .miso = { .gpio_dev = config->io_config.miso.gpio_dev, .pin = config->io_config.miso.pin },
+        .cs = { .gpio_dev = config->io_config.cs.gpio_dev, .pin = config->io_config.cs.pin },
+    };
+    int ret = lisa_spi_sw_configure_io(config->spi_dev, &spi_io);
+    if (ret != LISA_DEVICE_OK) {
+        LOGE("Failed to configure software SPI IO: %d", ret);
+        return ret;
+    }
+
+    priv->spi_dev = config->spi_dev;
+    priv->cs_gpio = config->io_config.cs.gpio_dev;
+    priv->cs_pin = config->io_config.cs.pin;
+    priv->use_dc_bit = config->use_dc_bit;
+    /* 根据面板协议确定命令帧和数据帧的 D/C 极性 */
+    if (priv->use_dc_bit) {
+        priv->data_dc_bit = config->dc_zero_on_data ? 0U : 1U;
+        priv->cmd_dc_bit = config->dc_zero_on_data ? 1U : 0U;
+    } else {
+        priv->data_dc_bit = 0U;
+        priv->cmd_dc_bit = 0U;
+    }
+
+    ret = lisa_gpio_configure(priv->cs_gpio, priv->cs_pin, LISA_GPIO_CONFIG_OUTPUT_HIGH);
+    if (ret != LISA_DEVICE_OK) {
+        LOGE("Failed to configure command CS pin: %d", ret);
+        return ret;
+    }
+
+    /* CS 由命令总线统一管理，底层 SPI 仅负责连续输出数据帧 */
+    lisa_spi_config_t spi_config = LISA_SPI_CONFIG_DEFAULT();
+    spi_config.frequency = config->spi_freq ? config->spi_freq : 500000U;
+    spi_config.mode = (lisa_spi_mode_t)config->spi_mode;
+    spi_config.bit_order = config->lsb_first ? LISA_SPI_BIT_ORDER_LSB_FIRST : LISA_SPI_BIT_ORDER_MSB_FIRST;
+    spi_config.data_bits = priv->use_dc_bit ? 9U : 8U;
+    spi_config.flags = LISA_SPI_FLAG_SOFTWARE_CS;
+    spi_config.master_mode = true;
+    spi_config.tx_transfer_mode = LISA_SPI_SOFTWARE_TRANSFER;
+    spi_config.rx_transfer_mode = LISA_SPI_SOFTWARE_TRANSFER;
+
+    ret = lisa_spi_configure(priv->spi_dev, &spi_config);
+    if (ret != LISA_DEVICE_OK) {
+        LOGE("Failed to configure SPI command device: %d", ret);
+        return ret;
+    }
 
     priv->initialized = true;
-
-    LOGI("Software SPI command bus configured: freq=%lu Hz, mode=%d, dc_bit=%d",
-              (unsigned long)freq, config->spi_mode, config->use_dc_bit);
-
+    LOGI("SPI command bus configured: freq=%lu Hz, mode=%u, data_bits=%u",
+         (unsigned long)spi_config.frequency, (unsigned int)spi_config.mode,
+         (unsigned int)spi_config.data_bits);
     return LISA_DEVICE_OK;
 }
 
 /**
- * @brief 发送命令和参数数据
+ * @brief 发送命令及参数数据
  *
- * @param cmd 命令字节
- * @param cmd_bits 命令位宽
- * @param data 参数数据缓冲区
+ * @param cmd 命令值
+ * @param cmd_bits 命令位宽，当前仅支持 8 bit
+ * @param data 参数数据，可为 NULL
  * @param len 参数数据长度
- * @return 0 成功, <0 失败
+ * @return LISA_DEVICE_OK 发送成功
+ * @return LISA_DEVICE_ERR_NOT_READY 命令总线未初始化
+ * @return LISA_DEVICE_ERR_INVALID 参数无效
+ * @return 其他负值 CS 或 SPI 操作失败
  */
 static int sw_spi_cmd_bus_write_cmd(uint32_t cmd, uint8_t cmd_bits,
                                       const void *data, size_t len)
@@ -355,33 +232,35 @@ static int sw_spi_cmd_bus_write_cmd(uint32_t cmd, uint8_t cmd_bits,
         LOGE("Bus not initialized");
         return LISA_DEVICE_ERR_NOT_READY;
     }
+    if (cmd_bits != 8U || (len > 0U && !data)) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
 
-    /* 发送命令字节(is_cmd=1) */
-    uint8_t cmd_byte = (uint8_t)cmd;
-    int ret = sw_spi_send_bytes(priv, 1, &cmd_byte, 1);
-    if (ret != 0) {
+    /* 命令和全部参数共用一次 CS transaction */
+    int ret = sw_spi_set_cs(priv, true);
+    if (ret != LISA_DEVICE_OK) {
         return ret;
     }
 
-    /* 发送参数数据(is_cmd=0) */
-    if (data && len > 0) {
-        ret = sw_spi_send_bytes(priv, 0, data, len);
+    if (priv->use_dc_bit) {
+        ret = sw_spi_write_9bit(priv, (uint8_t)cmd, (const uint8_t *)data, len);
+    } else {
+        ret = sw_spi_write_8bit(priv, (uint8_t)cmd, (const uint8_t *)data, len);
     }
 
-    return ret;
+    /* 即使 SPI 发送失败也必须释放 CS，并优先返回发送错误 */
+    int cs_ret = sw_spi_set_cs(priv, false);
+    return ret != LISA_DEVICE_OK ? ret : cs_ret;
 }
 
 /**
- * @brief 读取屏幕配置参数
+ * @brief 读取面板命令数据
  *
- * 注意: 软件模拟 SPI 的读取功能较为复杂,当前版本暂不实现。
- * 如需读取功能,建议使用硬件 SPI。
- *
- * @param cmd 命令字节
+ * @param cmd 命令值
  * @param cmd_bits 命令位宽
- * @param data 接收数据缓冲区
- * @param len 要读取的数据长度
- * @return 0 成功, <0 失败
+ * @param data 接收缓冲区
+ * @param len 接收数据长度
+ * @return LISA_DEVICE_ERR_NOT_SUPPORT 当前不支持读取
  */
 static int sw_spi_cmd_bus_read_cmd(uint32_t cmd, uint8_t cmd_bits,
                                      void *data, size_t len)
@@ -401,6 +280,11 @@ static const lisa_display_cmd_bus_api_t sw_spi_cmd_bus_api = {
     .read_cmd = sw_spi_cmd_bus_read_cmd,
 };
 
+/**
+ * @brief 初始化软件 SPI 命令总线设备
+ *
+ * @return LISA_DEVICE_OK 初始化成功
+ */
 static int bus_sw_spi_init(void)
 {
     memset(&sw_spi_priv, 0, sizeof(sw_spi_priv));
@@ -408,4 +292,6 @@ static int bus_sw_spi_init(void)
     return LISA_DEVICE_OK;
 }
 
-LISA_DEVICE_REGISTER(cmd_bus_sw_spi, &sw_spi_cmd_bus_api, &sw_spi_priv, NULL, bus_sw_spi_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_HIGH);
+/** 注册软件 SPI 命令总线设备 */
+LISA_DEVICE_REGISTER(cmd_bus_sw_spi, &sw_spi_cmd_bus_api, &sw_spi_priv, NULL, bus_sw_spi_init,
+                     LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_HIGH);

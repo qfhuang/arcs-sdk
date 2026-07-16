@@ -52,6 +52,8 @@ int main(int argc, char **argv)
     CHECK(12, "I2cApi",          lisa_i2c_api_t);
     CHECK(13, "SpiConfig",       lisa_spi_config_t);
     CHECK(14, "SpiApi",          lisa_spi_api_t);
+    CHECK(66, "SpiSwPin",        lisa_spi_sw_pin_t);
+    CHECK(67, "SpiSwIoConfig",   lisa_spi_sw_io_config_t);
     CHECK(15, "AdcApi",          lisa_adc_api_t);
     CHECK(65, "AdcCapabilities", lisa_adc_capabilities_t);
     CHECK(16, "PwmApi",          lisa_pwm_api_t);
@@ -74,6 +76,8 @@ int main(int argc, char **argv)
     CHECK(33, "DisplayQspiCfg",  lisa_display_bus_qspi_config_t);
     CHECK(34, "DisplayRgbTimings", ((lisa_display_bus_rgb_config_t *)0)->timings);
     CHECK(35, "DisplayRgbCfg",   lisa_display_bus_rgb_config_t);
+    CHECK(68, "DisplayCmdSwSpiPin", lisa_display_cmd_sw_spi_pin_t);
+    CHECK(69, "DisplayCmdSwSpiIoCfg", lisa_display_cmd_sw_spi_io_config_t);
     CHECK(36, "DisplayCmdSwSpiCfg", lisa_display_cmd_sw_spi_config_t);
     CHECK(37, "DisplayCmdBusCfg", lisa_display_cmd_bus_config_u);
     CHECK(38, "DisplayBacklightPwmCfg", lisa_display_backlight_pwm_config_t);

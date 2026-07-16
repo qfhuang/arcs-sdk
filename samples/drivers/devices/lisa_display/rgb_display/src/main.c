@@ -34,15 +34,15 @@
 #define DISPLAY_DEVICE_NAME "display" /**< LISA Display 设备名称 */
 #define RGB_DEVICE_NAME     "rgb0"    /**< LISA RGB 控制器设备名称 */
 #define GPIOA_DEVICE_NAME   "gpioa"   /**< ST7701S 复位引脚所属 GPIO 设备名称 */
+#define GPIOB_DEVICE_NAME   "gpiob"   /**< ST7701S 命令通道所属 GPIO 设备名称 */
+#define SW_SPI_DEVICE_NAME  "spi_sw0" /**< ST7701S 软件 SPI 设备名称 */
 
 #define ST7701S_RST_PIN 0 /**< ST7701S 复位引脚号，硬件连接到 PA0 */
 
-#define ST7701S_CMD_PAD     CSK_IOMUX_PAD_SDIO    /**< ST7701S 命令通道所在 IOMUX pad */
-#define ST7701S_CMD_FUNC    CSK_IOMUX_FUNC_ALTER1 /**< ST7701S 命令通道使用的 IOMUX 功能 */
-#define ST7701S_CMD_SCL_PIN 0                     /**< ST7701S 软件 SPI 时钟线，映射到 SDIO_CLK */
-#define ST7701S_CMD_SDA_PIN 1                     /**< ST7701S 软件 SPI 数据线，映射到 SDIO_CMD */
-#define ST7701S_CMD_CS_PIN  5                     /**< ST7701S 软件 SPI 片选线，映射到 SDIO_DAT3 */
-#define ST7701S_CMD_SPI_HZ  62500U                /**< ST7701S 软件 SPI 命令通道频率 */
+#define ST7701S_CMD_SCLK_PIN 10U    /**< SDIO_CLK 对应 GPIOB 10 */
+#define ST7701S_CMD_MOSI_PIN 11U    /**< SDIO_CMD 对应 GPIOB 11 */
+#define ST7701S_CMD_CS_PIN   15U    /**< SDIO_DAT3 对应 GPIOB 15 */
+#define ST7701S_CMD_SPI_HZ   62500U /**< ST7701S 软件 SPI 命令通道频率 */
 
 #define LCD_WIDTH         CONFIG_PANEL_ST7701S_WIDTH  /**< LCD 横向分辨率 */
 #define LCD_HEIGHT        CONFIG_PANEL_ST7701S_HEIGHT /**< LCD 纵向分辨率 */
@@ -144,6 +144,16 @@ void lisa_rgb_pinmux(void)
 void lisa_gpioa_pinmux(void)
 {
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, ST7701S_RST_PIN, CSK_IOMUX_FUNC_ALTER1);
+}
+
+/**
+ * @brief 将 ST7701S 命令通道使用的 SDIO 引脚复用为 GPIOB
+ */
+void lisa_gpiob_pinmux(void)
+{
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_SDIO, 0, CSK_IOMUX_FUNC_ALTER1); /* SDIO_CLK -> GPIOB 10 */
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_SDIO, 1, CSK_IOMUX_FUNC_ALTER1); /* SDIO_CMD -> GPIOB 11 */
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_SDIO, 5, CSK_IOMUX_FUNC_ALTER1); /* SDIO_DAT3 -> GPIOB 15 */
 }
 
 /**
@@ -272,8 +282,12 @@ int main(void)
     lisa_device_t *display = lisa_device_get(DISPLAY_DEVICE_NAME);
     lisa_device_t *rgb = lisa_device_get(RGB_DEVICE_NAME);
     lisa_device_t *gpioa = lisa_device_get(GPIOA_DEVICE_NAME);
-    if (!lisa_device_ready(display) || !lisa_device_ready(rgb) || !lisa_device_ready(gpioa)) {
-        LOGE("Required device not ready: display=%p rgb=%p gpioa=%p", (void *)display, (void *)rgb, (void *)gpioa);
+    lisa_device_t *gpiob = lisa_device_get(GPIOB_DEVICE_NAME);
+    lisa_device_t *sw_spi = lisa_device_get(SW_SPI_DEVICE_NAME);
+    if (!lisa_device_ready(display) || !lisa_device_ready(rgb) || !lisa_device_ready(gpioa) ||
+        !lisa_device_ready(gpiob) || !lisa_device_ready(sw_spi)) {
+        LOGE("Required device not ready: display=%p rgb=%p gpioa=%p gpiob=%p sw_spi=%p",
+             (void *)display, (void *)rgb, (void *)gpioa, (void *)gpiob, (void *)sw_spi);
         return -1;
     }
 
@@ -312,18 +326,19 @@ int main(void)
             {
                 .sw_spi =
                     {
-                        .cs_pin = ST7701S_CMD_CS_PIN,
-                        .scl_pin = ST7701S_CMD_SCL_PIN,
-                        .sda_pin = ST7701S_CMD_SDA_PIN,
+                        .spi_dev = sw_spi,
+                        .io_config =
+                            {
+                                .sclk = {.gpio_dev = gpiob, .pin = ST7701S_CMD_SCLK_PIN},
+                                .mosi = {.gpio_dev = gpiob, .pin = ST7701S_CMD_MOSI_PIN},
+                                .miso = {.gpio_dev = NULL, .pin = 0},
+                                .cs = {.gpio_dev = gpiob, .pin = ST7701S_CMD_CS_PIN},
+                            },
                         .spi_freq = ST7701S_CMD_SPI_HZ,
                         .lsb_first = 0,
-                        .cs_high_active = 0,
                         .spi_mode = 0,
                         .use_dc_bit = 1,
                         .dc_zero_on_data = 0,
-                        .io_backend = LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_IOMUX_FORCE,
-                        .iomux_pad = ST7701S_CMD_PAD,
-                        .iomux_func = ST7701S_CMD_FUNC,
                     },
             },
         .rst_gpio = gpioa,

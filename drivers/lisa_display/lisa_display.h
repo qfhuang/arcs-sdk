@@ -131,35 +131,40 @@ typedef struct {
 } lisa_display_bus_rgb_config_t;
 
 /**
- * @brief Display 命令通道配置（软件模拟 3 线 SPI）
+ * @brief Display 软件 SPI 命令通道的一个 GPIO 引脚
  */
-typedef enum {
-    LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_GPIO = 0,        /* 使用 lisa_gpio 输出 */
-    LISA_DISPLAY_CMD_SW_SPI_IO_BACKEND_IOMUX_FORCE = 1, /* 使用 IOMuxManager_PinForce() 输出 */
-} lisa_display_cmd_sw_spi_io_backend_t;
-
 typedef struct {
-    lisa_device_t *cs_gpio;     /* CS 信号的 GPIO 设备 */
-    uint32_t cs_pin;            /* CS 引脚号 */
-    lisa_device_t *scl_gpio;    /* SCL 信号的 GPIO 设备 */
-    uint32_t scl_pin;           /* SCL 引脚号 */
-    lisa_device_t *sda_gpio;    /* SDA 信号的 GPIO 设备 */
-    uint32_t sda_pin;           /* SDA 引脚号 */
+    lisa_device_t *gpio_dev;
+    uint32_t pin;
+} lisa_display_cmd_sw_spi_pin_t;
+
+/**
+ * @brief Display 软件 SPI 命令通道的 IO 配置
+ *
+ * SCLK、MOSI、CS 必须配置，MISO 可选；CS 固定低电平有效。
+ */
+typedef struct {
+    lisa_display_cmd_sw_spi_pin_t sclk;
+    lisa_display_cmd_sw_spi_pin_t mosi;
+    lisa_display_cmd_sw_spi_pin_t miso;
+    lisa_display_cmd_sw_spi_pin_t cs;
+} lisa_display_cmd_sw_spi_io_config_t;
+
+/**
+ * @brief Display 命令通道配置
+ */
+typedef struct {
+    lisa_device_t *spi_dev;     /* 软件 SPI 设备，当前使用 spi_sw0 */
+    lisa_display_cmd_sw_spi_io_config_t io_config; /* 命令通道 GPIO 配置 */
     uint32_t spi_freq;          /* SPI 频率（Hz）*/
 
     /* 时序和选项配置 */
     uint8_t lsb_first;          /* 1=LSB先传输, 0=MSB先传输 */
-    uint8_t cs_high_active;     /* 1=CS高电平有效, 0=CS低电平有效 */
     uint8_t spi_mode;           /* SPI模式 0-3 (CPOL/CPHA) */
 
     /* 3线DC位编码配置 */
     uint8_t use_dc_bit;         /* 1=使用DC位（9位协议）, 0=标准8位 */
     uint8_t dc_zero_on_data;    /* 1=数据时DC=0,命令时DC=1; 0=相反 */
-
-    /* IO 后端配置：默认 GPIO；IOMUX_FORCE 时 *_pin 表示同一 iomux_pad 下的 pin index */
-    uint8_t io_backend;         /* lisa_display_cmd_sw_spi_io_backend_t */
-    uint8_t iomux_pad;          /* IOMux pad，如 CSK_IOMUX_PAD_SDIO */
-    uint8_t iomux_func;         /* IOMux function，如 CSK_IOMUX_FUNC_ALTER1 */
 } lisa_display_cmd_sw_spi_config_t;
 
 /**
