@@ -354,6 +354,8 @@ SKIP_FUNCTIONS = {
     # 仅在 CONFIG_LISA_PM=y 下定义，lua 样例未启用 PM，跳过避免未声明类型
     "lisa_gpio_configure_wakeup",
     "lisa_gpio_clear_wakeup",
+    "lisa_hwtimer_configure_wakeup",
+    "lisa_hwtimer_clear_wakeup",
 }
 
 # Enum typedefs guarded by optional config; skip emitting their constants

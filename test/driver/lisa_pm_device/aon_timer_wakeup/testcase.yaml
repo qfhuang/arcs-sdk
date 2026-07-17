@@ -1,0 +1,3 @@
+tests:
+  test.driver.lisa_pm_device.aon_timer_wakeup:
+    build_only: true

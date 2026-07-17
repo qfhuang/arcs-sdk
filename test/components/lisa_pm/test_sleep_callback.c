@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "FreeRTOS.h"
+#include "semphr.h"
 #include "lisa_pm.h"
 #include "unity.h"
 
@@ -42,6 +44,7 @@ static void *g_before_user_data;
 static void *g_after_user_data;
 static void *g_alt_before_user_data;
 static void *g_alt_after_user_data;
+static SemaphoreHandle_t g_after_wake_done;
 
 static void sleep_callback_reset_capture(void)
 {
@@ -88,6 +91,9 @@ static void sleep_after_cb(void *user_data, lisa_pm_wakeup_cause_t cause)
     g_after_count++;
     g_after_user_data = user_data;
     sleep_callback_record_event(TEST_SLEEP_EVENT_AFTER);
+    if (g_after_wake_done != NULL) {
+        (void)xSemaphoreGive(g_after_wake_done);
+    }
 }
 
 static void sleep_alt_before_cb(void *user_data)
@@ -245,10 +251,15 @@ static void test_sleep_callback_accepts_one_sided_callbacks(void)
 static void test_sleep_callback_framework_hook_order(void)
 {
     int marker;
+    lisa_pm_system_policy_t previous_policy;
     int32_t register_ret;
+    int32_t policy_ret;
+    int32_t restore_policy_ret;
     int32_t device_register_ret = -1;
     int32_t enter_ret = -1;
     int32_t wake_ret = -1;
+    BaseType_t after_wake_wait_ret = pdFAIL;
+    SemaphoreHandle_t after_wake_done;
     lisa_pm_sleep_callback_t callback = {
         .before_sleep = sleep_before_cb,
         .after_wake = sleep_after_cb,
@@ -259,28 +270,57 @@ static void test_sleep_callback_framework_hook_order(void)
     (void)lisa_pm_device_unregister(&g_sleep_test_device);
     sleep_callback_reset_capture();
 
-    register_ret = lisa_pm_sleep_callback_register(&callback);
+    previous_policy = lisa_pm_get_system_policy();
+    policy_ret = lisa_pm_set_system_policy(LISA_PM_SYSTEM_POLICY_ACTIVE);
+    after_wake_done = xSemaphoreCreateBinary();
+    g_after_wake_done = after_wake_done;
+
+    register_ret = -1;
+    if (policy_ret == 0 && after_wake_done != NULL) {
+        register_ret = lisa_pm_sleep_callback_register(&callback);
+    }
     if (register_ret == 0) {
         device_register_ret = lisa_pm_device_register(&g_sleep_test_device);
     }
     if (register_ret == 0 && device_register_ret == 0) {
         enter_ret = lisa_pm_framework_device_on_enter(0, NULL);
         wake_ret = lisa_pm_framework_device_on_wake(0, NULL);
-        lisa_pm_dispatch_app_after_wake_in_task(LISA_PM_WAKEUP_UNKNOWN);
+        if (wake_ret == 0) {
+            after_wake_wait_ret = xSemaphoreTake(after_wake_done,
+                                                  pdMS_TO_TICKS(1000));
+        }
     }
 
     (void)lisa_pm_device_unregister(&g_sleep_test_device);
     sleep_callback_cleanup();
+    g_after_wake_done = NULL;
+    if (after_wake_done != NULL) {
+        vSemaphoreDelete(after_wake_done);
+    }
+    restore_policy_ret = lisa_pm_set_system_policy(previous_policy);
 
-    printf("[SLEEP_CB] hook_order register=%ld device=%ld enter=%ld wake=%ld events=%lu\n",
+    printf("[SLEEP_CB] hook_order policy=%ld register=%ld device=%ld enter=%ld "
+           "wake=%ld wait=%ld restore=%ld events=%lu sequence=%d,%d,%d,%d\n",
+           (long)policy_ret,
            (long)register_ret,
            (long)device_register_ret,
            (long)enter_ret,
            (long)wake_ret,
-           (unsigned long)g_event_count);
+           (long)after_wake_wait_ret,
+           (long)restore_policy_ret,
+           (unsigned long)g_event_count,
+           (int)g_events[0],
+           (int)g_events[1],
+           (int)g_events[2],
+           (int)g_events[3]);
 
+    TEST_ASSERT_EQUAL_INT32(0, policy_ret);
     TEST_ASSERT_EQUAL_INT32(0, register_ret);
     TEST_ASSERT_EQUAL_INT32(0, device_register_ret);
+    TEST_ASSERT_EQUAL_INT32(0, enter_ret);
+    TEST_ASSERT_EQUAL_INT32(0, wake_ret);
+    TEST_ASSERT_EQUAL_INT(pdTRUE, after_wake_wait_ret);
+    TEST_ASSERT_EQUAL_INT32(0, restore_policy_ret);
     TEST_ASSERT_EQUAL_UINT32(4U, g_event_count);
     TEST_ASSERT_EQUAL_INT(TEST_SLEEP_EVENT_BEFORE, g_events[0]);
     TEST_ASSERT_EQUAL_INT(TEST_SLEEP_EVENT_DEVICE_PREPARE, g_events[1]);

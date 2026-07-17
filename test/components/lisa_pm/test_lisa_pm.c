@@ -1,8 +1,8 @@
 /*
  * lisa_pm 测试 — 主运行器
  *
- * 调用 test_common_setup() 完成 WiFi + lisa_pm + AUTO_LIGHT_SLEEP
- * 的标准环境，然后用 Unity 顺序执行各 case 入口 run_xxx_tests()。
+ * 调用 test_common_setup() 完成 WiFi 初始化/连接、WiFi PS 配置和
+ * lisa_pm AUTO_LIGHT_SLEEP 的标准环境，然后用 Unity 顺序执行各 case。
  *
  * 添加新 case：在 test_common.h 加 run_<name>_tests() 声明，新建
  * test_<name>.c 实现，并在下方 main() 里追加调用。

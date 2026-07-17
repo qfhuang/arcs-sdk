@@ -88,7 +88,7 @@ static void test_wifi_set_invalid_ps_mode(void)
 
     /* 越界 mode: lisa_pm_wifi.c::switch 走 default → ret = -1
      * 源码保证 ret != 0 时不更新 s_wifi_ps_mode (lisa_pm_wifi.c:137-139) */
-    int32_t ret = lisa_pm_wifi_set_ps_mode((lisa_pm_wifi_ps_mode_t)99, NULL);
+    int32_t ret = lisa_pm_wifi_set_ps_mode((lisa_pm_wifi_ps_mode_t)99);
     printf("[ERR] wifi_set_ps_mode(99) ret=%ld get_after=%d\n",
            (long)ret, (int)lisa_pm_wifi_get_ps_mode());
 
@@ -102,23 +102,20 @@ static void test_wifi_set_listen_invalid_interval(void)
     TEST_ASSERT_EQUAL_INT(LISA_PM_WIFI_PS_LISTEN, lisa_pm_wifi_get_ps_mode());
 
     /* 下界违例 interval=0 (< MIN=1) */
-    lisa_pm_wifi_ps_config_t cfg_low = { .listen_interval = 0U };
-    int32_t ret_low = lisa_pm_wifi_set_ps_mode(LISA_PM_WIFI_PS_LISTEN, &cfg_low);
-    printf("[ERR] wifi_set_ps_mode(LISTEN, interval=0) ret=%ld get_after=%d\n",
+    int32_t ret_low = lisa_pm_wifi_set_listen_interval(0U);
+    printf("[ERR] wifi_set_listen_interval(0) ret=%ld get_after=%d\n",
            (long)ret_low, (int)lisa_pm_wifi_get_ps_mode());
     TEST_ASSERT_TRUE(ret_low < 0);
     TEST_ASSERT_EQUAL_INT(LISA_PM_WIFI_PS_LISTEN, lisa_pm_wifi_get_ps_mode());
 
     /* 上界违例 interval=20 (> MAX=19) */
-    lisa_pm_wifi_ps_config_t cfg_high = { .listen_interval = 20U };
-    int32_t ret_high = lisa_pm_wifi_set_ps_mode(LISA_PM_WIFI_PS_LISTEN, &cfg_high);
-    printf("[ERR] wifi_set_ps_mode(LISTEN, interval=20) ret=%ld get_after=%d\n",
+    int32_t ret_high = lisa_pm_wifi_set_listen_interval(20U);
+    printf("[ERR] wifi_set_listen_interval(20) ret=%ld get_after=%d\n",
            (long)ret_high, (int)lisa_pm_wifi_get_ps_mode());
     TEST_ASSERT_TRUE(ret_high < 0);
     TEST_ASSERT_EQUAL_INT(LISA_PM_WIFI_PS_LISTEN, lisa_pm_wifi_get_ps_mode());
 
-    /* validate 失败发生在 wifi_sta_set_listen_itv() / wifi_ps_mode_set() 之前
-     * (lisa_pm_wifi.c:119-122), 所以 wifi 层 interval 也未被破坏 */
+    /* validate 失败发生在 wifi_sta_set_listen_itv() 之前，且不改变 PS mode。 */
 }
 
 /* ---------- D. 幂等性 ---------- */

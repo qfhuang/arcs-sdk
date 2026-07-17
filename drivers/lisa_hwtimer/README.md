@@ -169,6 +169,32 @@ lisa_hwtimer_set_callback(aon_timer, 0, timer_timeout_callback, NULL);
 lisa_hwtimer_start(aon_timer, 0, aon_freq, LISA_HWTIMER_MODE_PERIODIC);
 ```
 
+### ARCS AON Timer 低功耗唤醒
+
+启用 `CONFIG_LISA_PM=y` 后，物理 AON_TIMER 由 VRTC/PM 管理。应用必须先初始化
+`lisa_pm`，再通过 wakeup API 启用 AON timer 的系统唤醒能力：
+
+```c
+lisa_pm_init();
+
+lisa_device_t *aon_timer = lisa_device_get("aon_timer");
+lisa_hwtimer_capabilities_t caps;
+lisa_hwtimer_get_capabilities(aon_timer, &caps);
+lisa_hwtimer_set_frequency(aon_timer, 0, caps.max_freq_hz);
+lisa_hwtimer_set_callback(aon_timer, 0, timer_timeout_callback, NULL);
+
+lisa_hwtimer_configure_wakeup(aon_timer, 0);
+lisa_device_wakeup_enable(aon_timer, true);
+lisa_hwtimer_start(aon_timer, 0, caps.max_freq_hz * 3,
+                   LISA_HWTIMER_MODE_PERIODIC);
+```
+
+- PM TIMER 唤醒通道是系统共享资源，同一时刻只支持一个业务定时唤醒任务。
+- 低功耗唤醒周期必须大于 10 ms，驱动会将计数周期向上换算为毫秒。
+- 非 TIMER 原因提前唤醒时，驱动按绝对截止时间重算剩余时间；周期模式按原始
+  截止时间推进，避免恢复耗时引入累计漂移。
+- 完整双核示例见 `samples/subsys/lisa_pm/aon_timer_wakeup`。
+
 ### 读取定时器计数值
 
 ```c

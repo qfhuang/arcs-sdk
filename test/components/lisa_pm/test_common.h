@@ -22,8 +22,8 @@ extern "C" {
 /**
  * @brief 完成 lisa_pm + WiFi 连接 + 进入 AUTO_LIGHT_SLEEP 的公共环境。
  *
- * 同步等待 WiFi 连上并拿到 IP，然后启用 WiFi LISTEN 模式 + lisa_pm
- * AUTO_LIGHT_SLEEP 系统策略。返回后系统已进入低功耗循环，case 即可
+ * 同步等待 WiFi 连上并拿到 IP，然后先启用 WiFi LISTEN 模式，再设置
+ * lisa_pm AUTO_LIGHT_SLEEP 系统策略。返回后系统已进入低功耗循环，case 即可
  * 在 vTaskDelay 期间观察深度睡眠/唤醒行为。
  *
  * @return 0 成功，<0 失败

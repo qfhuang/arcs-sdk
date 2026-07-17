@@ -29,13 +29,32 @@
 
 #define TAG "test_lisa_pm"
 
-#define TARGET_WIFI_SSID   "Xiaomi_listenai_2.4G"
-#define TARGET_WIFI_PWD    "Xiaomi_listenai_2.4G"
+#define TARGET_WIFI_SSID    "YOUR_WIFI_SSID"
+#define TARGET_WIFI_PWD     "YOUR_WIFI_PASSWORD"
 
 #define WIFI_PS_LISTEN_INTERVAL  10
 #define WIFI_RECONNECT_DELAY_MS  3000
 #define WIFI_RECONNECT_TASK_STACK_SIZE 1024
 #define WIFI_RECONNECT_TASK_PRIORITY   4
+
+#ifndef EXPECTED_CP_FLASH_BASE
+#define EXPECTED_CP_FLASH_BASE 0x30100000U
+#endif
+
+#ifndef EXPECTED_CP_PSRAM_BASE
+#define EXPECTED_CP_PSRAM_BASE 0x28400000U
+#endif
+
+#ifndef EXPECTED_CP_PSRAM_SIZE
+#define EXPECTED_CP_PSRAM_SIZE 0x00400000U
+#endif
+
+_Static_assert(CONFIG_MEM_FLASH_BASE == EXPECTED_CP_FLASH_BASE,
+               "CP flash base must match top-level CMake/remote memap");
+_Static_assert(CONFIG_MEM_PSRAM_BASE == EXPECTED_CP_PSRAM_BASE,
+               "CP PSRAM base must be 0x28400000");
+_Static_assert(CONFIG_MEM_PSRAM_SIZE == EXPECTED_CP_PSRAM_SIZE,
+               "CP PSRAM size must be 4M");
 
 static mac_manager_t *m_mac_manager;
 
@@ -47,7 +66,7 @@ static TaskHandle_t g_wifi_reconnect_task = NULL;
 static volatile bool g_wifi_reconnect_requested = false;
 
 static ls_err_t user_wifi_direct_connect(void);
-static void set_low_power_enabled(bool enable);
+static int set_low_power_enabled(bool enable);
 
 void lisa_uart1_pinmux(void)
 {
@@ -140,7 +159,11 @@ static void wifi_reconnect_task(void *arg)
                 continue;
             }
 
-            set_low_power_enabled(true);
+            if (set_low_power_enabled(true) != 0) {
+                LOGE("Failed to restore low-power mode after WiFi reconnect");
+                ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WIFI_RECONNECT_DELAY_MS));
+                continue;
+            }
             g_wifi_reconnect_requested = false;
             wifi_attempt = 0;
         }
@@ -227,13 +250,8 @@ static void cb_lisa_wifi_init_done(void)
         LOGW("Failed to enable WiFi auto reconnect: %d", ret);
     }
 
-    /* lisa_pm_wifi_set_ps_mode(LISTEN, ...) 必须在 connect 前调用，
-     * 否则 listen_interval 不会下发到 chip。见 lisa_pm.h note。 */
-    lisa_pm_wifi_ps_config_t cfg = {
-        .listen_interval = WIFI_PS_LISTEN_INTERVAL,
-    };
-    if (lisa_pm_wifi_set_ps_mode(LISA_PM_WIFI_PS_LISTEN, &cfg) != 0) {
-        LOGE("Failed to pre-configure lisa_pm WiFi LISTEN mode");
+    if (lisa_pm_wifi_set_listen_interval(WIFI_PS_LISTEN_INTERVAL) != 0) {
+        LOGE("Failed to configure lisa_pm WiFi LISTEN interval");
         return;
     }
 
@@ -261,33 +279,39 @@ static int wait_for_wifi_connection(void)
     return -1;
 }
 
-static void enable_wifi_power_save(void)
+static int enable_wifi_power_save(void)
 {
-    lisa_pm_wifi_ps_config_t cfg = {
-        .listen_interval = WIFI_PS_LISTEN_INTERVAL,
-    };
-    int ret = lisa_pm_wifi_set_ps_mode(LISA_PM_WIFI_PS_LISTEN, &cfg);
+    int ret = lisa_pm_wifi_set_ps_mode(LISA_PM_WIFI_PS_LISTEN);
     if (ret != 0) {
         LOGE("Failed to enable lisa_pm WiFi LISTEN mode: %d", ret);
-        return;
+        return ret;
     }
-    net_enable_keep_alive();
+
+    ret = net_enable_keep_alive();
+    if (ret != 0) {
+        LOGE("Failed to enable network keep alive: %d", ret);
+        (void)lisa_pm_wifi_set_ps_mode(LISA_PM_WIFI_PS_OFF);
+        return ret;
+    }
+
     LOGI("WiFi power save enabled (LISTEN mode, interval=%d)", WIFI_PS_LISTEN_INTERVAL);
+    return 0;
 }
 
-static void enable_system_low_power(void)
+static int enable_system_low_power(void)
 {
     int ret = lisa_pm_set_system_policy(LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP);
     if (ret != 0) {
         LOGE("Failed to set lisa_pm AUTO_LIGHT_SLEEP policy: %d", ret);
-        return;
+        return ret;
     }
     LOGI("System power management enabled (Light Sleep mode with keep alive)");
+    return 0;
 }
 
 static void disable_wifi_power_save(void)
 {
-    int ret = lisa_pm_wifi_set_ps_mode(LISA_PM_WIFI_PS_OFF, NULL);
+    int ret = lisa_pm_wifi_set_ps_mode(LISA_PM_WIFI_PS_OFF);
     if (ret != 0) {
         LOGW("Failed to disable lisa_pm WiFi power save: %d", ret);
         return;
@@ -306,24 +330,30 @@ static void disable_system_low_power(void)
     LOGI("System power management disabled");
 }
 
-static void set_low_power_enabled(bool enable)
+static int set_low_power_enabled(bool enable)
 {
     if (enable) {
         if (g_low_power_enabled) {
-            return;
+            return 0;
         }
-        enable_wifi_power_save();
-        enable_system_low_power();
+        if (enable_wifi_power_save() != 0) {
+            return -1;
+        }
+        if (enable_system_low_power() != 0) {
+            disable_wifi_power_save();
+            return -1;
+        }
         g_low_power_enabled = true;
-        return;
+        return 0;
     }
 
     if (!g_low_power_enabled) {
-        return;
+        return 0;
     }
-    disable_wifi_power_save();
     disable_system_low_power();
+    disable_wifi_power_save();
     g_low_power_enabled = false;
+    return 0;
 }
 
 int test_common_setup(void)
@@ -350,14 +380,20 @@ int test_common_setup(void)
         .init_done  = cb_lisa_wifi_init_done,
         .custom_mac = custom_get_wifi_mac,
     };
-    lisa_wifi_init(&ops);
+    if (lisa_wifi_init(&ops) != 0) {
+        LOGE("lisa_wifi_init failed");
+        return -1;
+    }
 
     if (wait_for_wifi_connection() != 0) {
         LOGE("Failed to connect to WiFi");
         return -1;
     }
 
-    set_low_power_enabled(true);
+    if (set_low_power_enabled(true) != 0) {
+        LOGE("Failed to enable low-power mode after WiFi initialization");
+        return -1;
+    }
 
     return 0;
 }

@@ -1,0 +1,3 @@
+tests:
+  samples.subsys.lisa_pm.aon_timer_wakeup:
+    build_only: true

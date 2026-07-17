@@ -123,6 +123,16 @@ lisa_pm_system_policy_t lisa_pm_get_system_policy(void);
 
 当前 HAL `PM_MODE_LIGHT_SLEEP` 使用深睡恢复路径承载自动轻睡语义。除 AON/保留域和 snapshot 覆盖区域外，外设寄存器和普通内存状态需要通过 driver 的 `resume_restore()` 或应用重配置恢复。
 
+进入 `LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP` 前是否需要配置 WiFi PS，取决于应用是否初始化 WiFi：
+
+| WiFi 使用方式 | 进入自动轻睡眠前的要求 |
+|---|---|
+| 未调用 `lisa_wifi_init()` | 不依赖 `lisa_pm_wifi_set_ps_mode()`，可直接设置系统策略 |
+| 已调用 `lisa_wifi_init()`，但不连接热点 | 等待 WiFi 初始化完成，调用 `lisa_pm_wifi_set_ps_mode()` 配置 WiFi PS 后再设置系统策略 |
+| 已调用 `lisa_wifi_init()` 并连接热点 | 连接前配置 LISTEN interval，连接完成后启用 WiFi PS，再设置系统策略 |
+
+这是当前版本的进入低功耗约束。只要工程调用了 `lisa_wifi_init()`，即使没有发起连接，也不能跳过 `lisa_pm_wifi_set_ps_mode()`。
+
 ### 系统睡眠锁
 
 ```c
@@ -199,12 +209,8 @@ typedef enum {
     LISA_PM_WIFI_PS_LISTEN,
 } lisa_pm_wifi_ps_mode_t;
 
-typedef struct {
-    uint16_t listen_interval;
-} lisa_pm_wifi_ps_config_t;
-
-int32_t lisa_pm_wifi_set_ps_mode(lisa_pm_wifi_ps_mode_t mode,
-                                 const lisa_pm_wifi_ps_config_t *config);
+int32_t lisa_pm_wifi_set_listen_interval(uint16_t listen_interval);
+int32_t lisa_pm_wifi_set_ps_mode(lisa_pm_wifi_ps_mode_t mode);
 lisa_pm_wifi_ps_mode_t lisa_pm_wifi_get_ps_mode(void);
 int32_t lisa_pm_wifi_lock_acquire(void);
 int32_t lisa_pm_wifi_lock_release(void);
@@ -212,7 +218,7 @@ int32_t lisa_pm_wifi_lock_get_count(void);
 bool lisa_pm_wifi_is_power_save_blocked(void);
 ```
 
-`LISA_PM_WIFI_PS_LISTEN` 的 `listen_interval` 有效范围是 1 到 19，未传配置时默认使用 10。对当前 WiFi 库而言，LISTEN 参数必须在 WiFi 发起连接前设置，否则监听周期不会生效。WiFi PS 锁只控制 WiFi 省电，不等同于系统睡眠锁。
+`listen_interval` 的有效范围是 1 到 19。连接热点时，调用者应分两个阶段配置 LISTEN 省电：连接前调用 `lisa_pm_wifi_set_listen_interval()` 下发监听周期，连接成功后调用 `lisa_pm_wifi_set_ps_mode(LISA_PM_WIFI_PS_LISTEN)` 启用省电模式。只初始化 WiFi 而不连接热点时，仍需在 WiFi 初始化完成后、设置 `AUTO_LIGHT_SLEEP` 前调用 `lisa_pm_wifi_set_ps_mode()`。WiFi PS 锁只控制 WiFi 省电，不等同于系统睡眠锁。
 
 ### 远端 AP 睡眠锁
 
@@ -433,7 +439,7 @@ ARCS HAL 当前用 PMU deep sleep mode2 实现这层语义，而不是传统意�
 | 核 | 典型职责 |
 |---|---|
 | AP remote 固件 | 引导 CP，初始化 IPC 和 `lisa_pm`，作为非 primary PM 对端保持运行 |
-| CP 主固件 | 运行 WiFi/LWIP/业务逻辑，IP ready 后切到 `AUTO_LIGHT_SLEEP`，作为 primary 触发最终硬件睡眠 |
+| CP 主固件 | 运行应用逻辑以及可选的 WiFi/LWIP；满足对应前置条件后切到 `AUTO_LIGHT_SLEEP`，作为 primary 触发最终硬件睡眠 |
 
 双核共享状态来自 `amp_shared_info.pm_data`：
 
@@ -461,12 +467,14 @@ AP 恢复              -> 重新置位 CP cross_core_lock -> AP/CP 回到 ACTIVE
 
 参考示例：
 
-- `samples/subsys/lisa_pm/dual_core/basic/`
-- `samples/subsys/lisa_pm/dual_core/gpio_wakeup/`
+- `samples/subsys/lisa_pm/gpio_wakeup/`
+- `samples/subsys/lisa_pm/wifi_ps/`
 
 ## 使用示例
 
 ### 基础系统睡眠
+
+以下流程适用于未调用 `lisa_wifi_init()` 的工程，因此不需要配置 WiFi PS：
 
 ```c
 #include "lisa_pm.h"
@@ -523,22 +531,24 @@ void board_pm_callback_init(void)
 ```c
 int app_wifi_pm_prepare(void)
 {
-    lisa_pm_wifi_ps_config_t ps_cfg = {
-        .listen_interval = 10,
-    };
-
     int32_t ret = lisa_pm_init();
     if (ret != 0) {
         return ret;
     }
 
-    ret = lisa_pm_wifi_set_ps_mode(LISA_PM_WIFI_PS_LISTEN, &ps_cfg);
+    ret = lisa_pm_wifi_set_listen_interval(10);
     if (ret != 0) {
         return ret;
     }
 
     wifi_sta_connect(ssid, pwd);
     wait_until_ip_ready();
+
+    ret = lisa_pm_wifi_set_ps_mode(LISA_PM_WIFI_PS_LISTEN);
+    if (ret != 0) {
+        return ret;
+    }
+
     net_enable_keep_alive();
 
     return lisa_pm_set_system_policy(LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP);
@@ -550,7 +560,7 @@ int app_wifi_pm_prepare(void)
 1. **先初始化**：使用系统策略、统计、设备 system PM 或应用睡眠回调前，应先调用 `lisa_pm_init()`。
 2. **区分锁类型**：`lisa_pm_lock_*()` 阻止系统 deep sleep；`lisa_pm_wifi_lock_*()` 只阻止 WiFi 进入省电。
 3. **回调上下文受限**：`before_sleep` 和 device `system_ops` 属于 PM 关键路径，不能执行阻塞操作；复杂业务恢复应放到 `after_wake` 或普通任务。
-4. **LISTEN 参数时机**：WiFi LISTEN interval 必须在 WiFi 发起连接前设置。
+4. **WiFi 初始化约束**：未调用 `lisa_wifi_init()` 时可直接进入自动轻睡眠；调用后必须先完成 WiFi 初始化并调用 `lisa_pm_wifi_set_ps_mode()`。连接热点时，还应在连接前设置 LISTEN interval，并在连接成功后启用 LISTEN PS mode。
 5. **双核不要关闭 AP**：AP/CP runtime 双核模式下 CP 必须启用 `CONFIG_LISA_PM_DUAL_CORE`，确保不会走 `CONFIG_ARCS_HAL_PM_CLOSE_AP` 单核 boot-shim 路径。
 6. **GPIO 唤醒范围**：ARCS PMU GPIO 唤醒只支持 GPIOB_00..GPIOB_09，进入睡眠前引脚不能已经处于触发电平。
 7. **snapshot 按需配置**：启用 ILM/DLM/SRAM snapshot 时需同时确认 `CONFIG_PM_PSRAM`、`CONFIG_PM_SNAPSHOT_PSRAM_SIZE` 和各固件 PSRAM 布局足够。

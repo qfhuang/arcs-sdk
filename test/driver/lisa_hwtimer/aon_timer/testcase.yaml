@@ -1,0 +1,5 @@
+tests:
+  test.driver.lisa_hwtimer.aon_timer:
+    programmer: arcs
+    runner: uart
+    log_analyzer: Unity

@@ -6,4 +6,6 @@ lisa_pm 低功耗示例
 .. toctree::
     :maxdepth: 2
     
-    dual_core/index_zh.rst
+    aon_timer_wakeup/README.md
+    gpio_wakeup/README.md
+    wifi_ps/README.md

@@ -12,7 +12,6 @@
 #include "task.h"
 #include "wifi_api.h"
 
-#define LISA_PM_WIFI_LISTEN_INTERVAL_DEFAULT 10U
 #define LISA_PM_WIFI_LISTEN_INTERVAL_MIN     1U
 #define LISA_PM_WIFI_LISTEN_INTERVAL_MAX     19U
 
@@ -85,18 +84,42 @@ static int32_t lisa_pm_wifi_validate_listen_interval(uint16_t interval)
 }
 
 /**
- * @brief 设置 WiFi 省电模式
+ * @brief 配置 WiFi LISTEN 模式监听周期
  *
- * @param mode 目标省电模式
- * @param config LISTEN 模式配置；其它模式可传 `NULL`
+ * @param listen_interval 监听周期，单位 beacon interval
  *
  * @retval 0 成功
  * @retval <0 参数错误或底层设置失败
  */
-int32_t lisa_pm_wifi_set_ps_mode(lisa_pm_wifi_ps_mode_t mode,
-                                 const lisa_pm_wifi_ps_config_t *config)
+int32_t lisa_pm_wifi_set_listen_interval(uint16_t listen_interval)
 {
-    int32_t ret = 0;
+    int32_t ret;
+
+    if (lisa_pm_wifi_state_lock_acquire() != 0) {
+        return -1;
+    }
+
+    if (lisa_pm_wifi_validate_listen_interval(listen_interval) != 0) {
+        lisa_pm_wifi_state_lock_release();
+        return -1;
+    }
+
+    ret = wifi_sta_set_listen_itv((uint8_t)listen_interval);
+    lisa_pm_wifi_state_lock_release();
+    return ret;
+}
+
+/**
+ * @brief 设置 WiFi 省电模式
+ *
+ * @param mode 目标省电模式
+ *
+ * @retval 0 成功
+ * @retval <0 参数错误或底层设置失败
+ */
+int32_t lisa_pm_wifi_set_ps_mode(lisa_pm_wifi_ps_mode_t mode)
+{
+    int32_t ret;
 
     if (lisa_pm_wifi_state_lock_acquire() != 0) {
         return -1;
@@ -109,26 +132,9 @@ int32_t lisa_pm_wifi_set_ps_mode(lisa_pm_wifi_ps_mode_t mode,
     case LISA_PM_WIFI_PS_DTIM:
         ret = wifi_ps_mode_set(WIFI_PS_MODE_DTIM);
         break;
-    case LISA_PM_WIFI_PS_LISTEN: {
-        uint16_t listen_interval = LISA_PM_WIFI_LISTEN_INTERVAL_DEFAULT;
-
-        if (config != NULL) {
-            listen_interval = config->listen_interval;
-        }
-
-        if (lisa_pm_wifi_validate_listen_interval(listen_interval) != 0) {
-            ret = -1;
-            break;
-        }
-
-        ret = wifi_sta_set_listen_itv((uint8_t)listen_interval);
-        if (ret != 0) {
-            break;
-        }
-
+    case LISA_PM_WIFI_PS_LISTEN:
         ret = wifi_ps_mode_set(WIFI_PS_MODE_LISTEN);
         break;
-    }
     default:
         ret = -1;
         break;

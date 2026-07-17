@@ -249,6 +249,63 @@ static inline int lisa_hwtimer_set_callback(lisa_device_t *dev,
     return api->set_callback ? api->set_callback(dev, channel, callback, user_data) : LISA_DEVICE_ERR_NOT_SUPPORT;
 }
 
+#if CONFIG_LISA_PM
+/**
+ * @brief 配置定时器通道作为系统低功耗唤醒源
+ *
+ * 仅更新驱动内部唤醒配置。配置完成后还需要调用
+ * lisa_device_wakeup_enable(dev, true) 下发使能，再启动定时器。
+ *
+ * @param dev 定时器设备指针
+ * @param channel 通道号（从0开始）
+ *
+ * @return 0 成功
+ * @return LISA_DEVICE_ERR_INVALID 参数无效
+ * @return LISA_DEVICE_ERR_NOT_SUPPORT 设备不支持低功耗唤醒
+ * @return LISA_DEVICE_ERR_RANGE 通道号无效
+ * @return <0 其他错误
+ *
+ * @note 当前 ARCS AON timer 低功耗唤醒与系统 PM 共用 TIMER 唤醒通道，
+ *       同一时刻只能有一个业务定时唤醒任务。
+ */
+static inline int32_t lisa_hwtimer_configure_wakeup(lisa_device_t *dev, uint8_t channel)
+{
+    if (!dev) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    if (!dev->pm || !dev->pm->wakeup_ops || !dev->pm->wakeup_ops->configure) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+    return dev->pm->wakeup_ops->configure(dev, channel, 0U);
+}
+
+/**
+ * @brief 清除定时器通道的系统低功耗唤醒配置
+ *
+ * 若唤醒源已经使能，应先调用 lisa_device_wakeup_enable(dev, false)，
+ * 再清除配置。
+ *
+ * @param dev 定时器设备指针
+ * @param channel 通道号（从0开始）
+ *
+ * @return 0 成功（含幂等清除未配置的通道）
+ * @return LISA_DEVICE_ERR_INVALID 参数无效
+ * @return LISA_DEVICE_ERR_NOT_SUPPORT 设备不支持低功耗唤醒
+ * @return LISA_DEVICE_ERR_RANGE 通道号无效
+ * @return <0 其他错误
+ */
+static inline int32_t lisa_hwtimer_clear_wakeup(lisa_device_t *dev, uint8_t channel)
+{
+    if (!dev) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    if (!dev->pm || !dev->pm->wakeup_ops || !dev->pm->wakeup_ops->clear) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+    return dev->pm->wakeup_ops->clear(dev, channel);
+}
+#endif /* CONFIG_LISA_PM */
+
 /* ========================================================================
  * 便捷宏定义
  * ======================================================================== */

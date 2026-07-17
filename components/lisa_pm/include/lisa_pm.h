@@ -42,6 +42,11 @@ typedef enum {
  * 如果启用了 WiFi 扩展能力，WiFi 侧的省电行为应通过
  * `lisa_pm_wifi_*()` 接口单独控制。
  *
+ * @note 进入 `LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP` 前是否需要配置
+ *       WiFi PS，取决于应用是否调用了 `lisa_wifi_init()`：未调用时可直接
+ *       设置系统策略；调用后必须先等待 WiFi 初始化完成，并通过
+ *       `lisa_pm_wifi_set_ps_mode()` 完成 WiFi PS 模式配置。
+ *
  * @param policy 目标系统电源策略
  *
  * @retval 0 成功
@@ -254,9 +259,7 @@ int32_t lisa_pm_init(void);
 /**
  * @brief WiFi 省电模式
  *
- * `LISA_PM_WIFI_PS_DTIM` 仅作为模式标识，不携带额外参数。
- * `LISA_PM_WIFI_PS_LISTEN` 需要通过
- * `lisa_pm_wifi_ps_config_t::listen_interval` 指定监听周期。
+ * LISTEN 模式的监听周期通过 `lisa_pm_wifi_set_listen_interval()` 单独配置。
  */
 typedef enum {
     /** 关闭 WiFi 省电，保持链路活跃 */
@@ -268,29 +271,31 @@ typedef enum {
 } lisa_pm_wifi_ps_mode_t;
 
 /**
- * @brief WiFi 省电配置
+ * @brief 配置 WiFi LISTEN 模式的监听周期
  *
- * 当前仅 `LISA_PM_WIFI_PS_LISTEN` 模式使用该配置，其它模式可传 `NULL`。
+ * @param listen_interval 监听周期，单位为 beacon interval，有效范围 1 到 19
+ *
+ * @retval 0 成功
+ * @retval <0 参数错误或底层设置失败
+ *
+ * @note 必须在 `wifi_sta_connect()` 前调用。
  */
-typedef struct {
-    /** LISTEN 模式下的监听周期，单位为 beacon interval */
-    uint16_t listen_interval;
-} lisa_pm_wifi_ps_config_t;
+int32_t lisa_pm_wifi_set_listen_interval(uint16_t listen_interval);
 
 /**
  * @brief 设置 WiFi 省电模式
  *
  * @param mode 目标 WiFi 省电模式
- * @param config LISTEN 模式配置；其它模式可传 `NULL`
- *
  * @retval 0 成功
  * @retval <0 参数错误或底层设置失败
  *
- * @note 对当前 WiFi 库而言，LISTEN 模式相关配置必须在 WiFi 发起连接前完成，
- *       否则 `listen_interval` 不会生效。
+ * @note 本接口必须在 `lisa_wifi_init()` 初始化完成后调用。应用一旦调用
+ *       `lisa_wifi_init()`，进入 `LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP` 前
+ *       必须先通过本接口完成 WiFi PS 模式配置，即使应用不连接热点。
+ *       若应用需要连接热点，LISTEN 模式的 `listen_interval` 应在连接前
+ *       通过 `lisa_pm_wifi_set_listen_interval()` 配置，PS 模式在连接完成后启用。
  */
-int32_t lisa_pm_wifi_set_ps_mode(lisa_pm_wifi_ps_mode_t mode,
-                                 const lisa_pm_wifi_ps_config_t *config);
+int32_t lisa_pm_wifi_set_ps_mode(lisa_pm_wifi_ps_mode_t mode);
 
 /**
  * @brief 获取当前记录的 WiFi 省电模式
