@@ -24,13 +24,13 @@ void test_set_volume_min(void)
     app_player_t *player = app_player_create(TEST_PLAYER_NAME);
     TEST_ASSERT_NOT_NULL(player);
 
-    uint8_t volume = 1;  /* 最小音量 */
+    uint8_t volume = 0;  /* 最小音量 */
     printf("  [Test] Setting volume to %u\n", volume);
     int ret = app_player_set_volume(player, volume);
     printf("  [Test] set_volume returns: %s\n", error_to_string(ret));
 
     TEST_ASSERT_EQUAL_MESSAGE(APP_PLAYER_OK, ret,
-                              "Set volume to 1 should return OK");
+                              "Set volume to 0 should return OK");
 
     /* 清理 */
     app_player_destroy(player);
@@ -89,8 +89,8 @@ void test_set_volume_zero(void)
     int ret = app_player_set_volume(player, volume);
     printf("  [Test] set_volume(0) returns: %s\n", error_to_string(ret));
 
-    /* 音量0可能被拒绝(要求1-100),也可能接受,这里只验证不崩溃 */
-    TEST_ASSERT_TRUE_MESSAGE(1, "Set volume to 0 should not crash");
+    TEST_ASSERT_EQUAL_MESSAGE(APP_PLAYER_OK, ret,
+                              "Set volume to 0 should return OK");
 
     /* 清理 */
     app_player_destroy(player);
@@ -109,8 +109,8 @@ void test_set_volume_over_max(void)
     int ret = app_player_set_volume(player, volume);
     printf("  [Test] set_volume(101) returns: %s\n", error_to_string(ret));
 
-    /* 超过最大值应该返回错误或被限制到100 */
-    TEST_ASSERT_TRUE_MESSAGE(1, "Set volume over max should not crash");
+    TEST_ASSERT_EQUAL_MESSAGE(APP_PLAYER_ERR_INVALID_PARAM, ret,
+                              "Set volume over max should return INVALID_PARAM");
 
     /* 清理 */
     app_player_destroy(player);
@@ -229,7 +229,7 @@ void test_set_volume_multiple_times(void)
     TEST_ASSERT_NOT_NULL(player);
 
     /* 多次设置不同音量 */
-    uint8_t volumes[] = {10, 20, 50, 80, 100, 1};
+    uint8_t volumes[] = {0, 10, 20, 50, 80, 100};
     for (int i = 0; i < sizeof(volumes)/sizeof(volumes[0]); i++) {
         printf("  [Test] Setting volume to %u\n", volumes[i]);
         int ret = app_player_set_volume(player, volumes[i]);

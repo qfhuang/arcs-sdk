@@ -344,7 +344,7 @@ int app_player_get_duration(app_player_t *player, uint32_t *duration);
 /**
  * @brief   设置音量
  * @param   player 播放器实例
- * @param   volume 音量值（1-100）
+ * @param   volume 音量值（0-100）
  * @return  APP_PLAYER_OK 成功，其他表示错误
  */
 int app_player_set_volume(app_player_t *player, uint8_t volume);

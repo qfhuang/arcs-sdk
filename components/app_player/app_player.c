@@ -21,7 +21,7 @@
 
 #define TAG "APP_PLAYER"
 
-#define APP_PLAYER_VOL_MIN (1)
+#define APP_PLAYER_VOL_MIN (0)
 #define APP_PLAYER_VOL_MAX (100)
 
 // 注意：互斥锁宏和数据结构已移到 app_player_internal.h
