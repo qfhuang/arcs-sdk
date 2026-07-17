@@ -87,8 +87,21 @@ static void wakeup_event_callback(acomp_ipc_message_t *message, void *priv)
                     }
                     gcl_cb_event_dispatch(handle->event_callbacks, WAKEUP_CB_EVENT_ENGINE_SWITCH_MODE, &mode,
                                               sizeof(acomp_wakeup_algo_mode_e));
-                } 
-                else{
+                } else if (hdr->cmd == WAKEUP_IPC_NOTIFY_SUBCMD_CAE_CLIPPING) {
+                    wakeup_ipc_notify_subcmd_cae_clipping_t *clipping;
+                    int32_t error_code;
+
+                    if (subcmd->len < sizeof(wakeup_ipc_notify_subcmd_cae_clipping_t)) {
+                        LISA_LOGW(TAG, "invalid cae clipping notify len:%u", subcmd->len);
+                        return;
+                    }
+                    clipping = (wakeup_ipc_notify_subcmd_cae_clipping_t *)subcmd->data;
+                    error_code = clipping->error_code;
+                    gcl_cb_event_dispatch(handle->event_callbacks,
+                                          WAKEUP_CB_EVENT_ENGINE_CAE_CLIPPING,
+                                          &error_code,
+                                          sizeof(error_code));
+                } else {
                     LISA_LOGW(TAG,"unknow notify hdr cmd:%d",hdr->cmd);
                 }
             }

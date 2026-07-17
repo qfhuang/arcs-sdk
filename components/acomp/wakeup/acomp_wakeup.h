@@ -45,6 +45,7 @@ typedef struct {
 #define WAKEUP_CB_EVENT_ENGINE_TIMEOUT   BIT(2) /*唤醒超时*/
 #define WAKEUP_CB_EVENT_ENGINE_ANGLE     BIT(3) /*角度信息*/
 #define WAKEUP_CB_EVENT_ENGINE_SWITCH_MODE BIT(4) /*模式切换*/
+#define WAKEUP_CB_EVENT_ENGINE_CAE_CLIPPING BIT(5) /*CAE 输出截幅*/
 
 /* 语音唤醒组件输入音频数据帧信息 */
 #define ACOMP_WAKEUP_AUDIO_INPUT_LEN_ONE_SAMPLE     (sizeof(acomp_wakeup_audio_in_t))   /* 单个输入音频采样点的字节数 */
