@@ -153,50 +153,6 @@ static inline int set_write_protection(venusa_flash_priv_t *priv, bool enable)
     return LISA_DEVICE_OK;
 }
 
-static void venusa_flash_dcache_flush(const void *addr, size_t len)
-{
-    if (!addr || len == 0U) {
-        return;
-    }
-
-    uintptr_t start = (uintptr_t)addr;
-    uintptr_t end = start + len;
-    uintptr_t line_mask = HAL_DCACHE_CFG_LINE_SIZE - 1U;
-    uintptr_t aligned_start = start & ~line_mask;
-    uintptr_t aligned_end = (end + line_mask) & ~line_mask;
-
-    HAL_FlushDCache_by_Addr((uint32_t *)aligned_start, (uint32_t)(aligned_end - aligned_start));
-}
-
-static void venusa_flash_dcache_invalidate(void *addr, size_t len)
-{
-    if (!addr || len == 0U) {
-        return;
-    }
-
-    uintptr_t start = (uintptr_t)addr;
-    uintptr_t end = start + len;
-    uintptr_t line_mask = HAL_DCACHE_CFG_LINE_SIZE - 1U;
-    uintptr_t aligned_start = start & ~line_mask;
-    uintptr_t aligned_end = (end + line_mask) & ~line_mask;
-
-    HAL_InvalidateDCache_by_Addr((uint32_t *)aligned_start, (uint32_t)(aligned_end - aligned_start));
-}
-
-static void venusa_flash_dcache_flush_invalidate(void *addr, size_t len)
-{
-    if (!addr || len == 0U) {
-        return;
-    }
-
-    uintptr_t start = (uintptr_t)addr;
-    uintptr_t end = start + len;
-    uintptr_t line_mask = HAL_DCACHE_CFG_LINE_SIZE - 1U;
-    uintptr_t aligned_start = start & ~line_mask;
-    uintptr_t aligned_end = (end + line_mask) & ~line_mask;
-
-    HAL_FlushInvalidateDCache_by_Addr((uint32_t *)aligned_start, (uint32_t)(aligned_end - aligned_start));
-}
 
 __attribute__((weak)) int lisa_flash_hook_init(void)
 {
@@ -282,9 +238,7 @@ static int venusa_flash_hal_read_wrap(venusa_flash_priv_t *priv, size_t offset, 
         return ret;
     }
 
-    venusa_flash_dcache_flush_invalidate(data, len);
     ret = flash_read(&priv->hal_dev, (off_t)offset, data, len);
-    venusa_flash_dcache_invalidate(data, len);
     if (ret != 0) {
         LISA_LOGE(LOG_TAG, "Flash read failed at offset 0x%zx, len %zu: %d", offset, len, ret);
         ret = LISA_DEVICE_ERR_IO;
@@ -302,7 +256,6 @@ static int venusa_flash_hal_read_wrap(venusa_flash_priv_t *priv, size_t offset, 
 
 static int venusa_flash_hal_write_raw(venusa_flash_priv_t *priv, size_t offset, const void *data, size_t len)
 {
-    venusa_flash_dcache_flush(data, len);
     int ret = flash_write(&priv->hal_dev, (off_t)offset, data, len);
     if (ret != 0) {
         LISA_LOGE(LOG_TAG, "Flash write failed at offset 0x%zx, len %zu: %d", offset, len, ret);

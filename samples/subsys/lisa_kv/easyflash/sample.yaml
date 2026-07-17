@@ -1,3 +1,8 @@
 tests:
   samples.subsys.lisa_kv.easyflash:
-    build_only: true
+    platform:
+      - arcs_evb
+      - venusa_rd_evb
+    log_analyzer:
+      type: "regex"
+      pattern: "LISA KV EasyFlash Example completed"
