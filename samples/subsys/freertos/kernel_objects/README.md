@@ -26,10 +26,11 @@
 .. include:: /sample_build.rst
 ```
 
-也可以直接在 SDK 根目录执行：
+也可以直接在 SDK 根目录执行，通过 `BOARD` 选择 ARCS 或 VenusA 开发板：
 
 ```bash
 ./build.sh -C -S samples/subsys/freertos/kernel_objects -DBOARD=arcs_evb
+./build.sh -C -S samples/subsys/freertos/kernel_objects -DBOARD=venusa_rd_evb
 ```
 
 ## 烧录
