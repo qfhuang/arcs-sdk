@@ -95,6 +95,22 @@ target_compile_definitions(acmf_adc_stereo PRIVATE
     acmf_card_adc_init=acmf_card_adc_stereo_init
 )
 
+add_library(acmf_bt_a2dp_only OBJECT ${ACMF_ROOT}/acmf_bt.c)
+target_include_directories(acmf_bt_a2dp_only BEFORE PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/fakes/include
+)
+target_include_directories(acmf_bt_a2dp_only PRIVATE ${ACMF_ROOT})
+target_compile_definitions(acmf_bt_a2dp_only PRIVATE
+    ${ACMF_COMMON_DEFINES}
+    BT_CALL_PRESENT=0
+    acmf_bt_set_profile=acmf_bt_a2dp_set_profile
+    acmf_bt_get_profile=acmf_bt_a2dp_get_profile
+    acmf_bt_set_profile_caps=acmf_bt_a2dp_set_profile_caps
+    acmf_bt_get_profile_caps=acmf_bt_a2dp_get_profile_caps
+    acmf_bt_register=acmf_bt_a2dp_register
+    acmf_bt_unregister=acmf_bt_a2dp_unregister
+)
+
 add_acmf_host_suite(acmf_adapters_host_tests adapters/test_main.c
     ${CMAKE_CURRENT_SOURCE_DIR}/fakes/fake_bt_audio.c
     ${CMAKE_CURRENT_SOURCE_DIR}/fakes/fake_lisa_device.c
@@ -105,6 +121,7 @@ add_acmf_host_suite(acmf_adapters_host_tests adapters/test_main.c
     ${CMAKE_CURRENT_SOURCE_DIR}/adapters/test_card_i2s.c
     ${CMAKE_CURRENT_SOURCE_DIR}/adapters/test_card_bt.c
     ${CMAKE_CURRENT_SOURCE_DIR}/adapters/test_acmf_bt.c
+    $<TARGET_OBJECTS:acmf_bt_a2dp_only>
     ${ACMF_ROOT}/acmf.c
     ${ACMF_ROOT}/utils/audio_resample.c
     ${ACMF_ROOT}/card/card_adc.c

@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 if (CONFIG_LISA_BLUETOOTH)
-    listenai_library_named(lisa_bluetooth)
+    listenai_psram_library_named(lisa_bluetooth)
 
     set(HAL_CHIP_DIR ${ARCS_SDK_BASE}/soc/arcs/hal/chip/arcs)
 

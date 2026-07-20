@@ -24,6 +24,13 @@ static fake_card_t s_default_input_card;
 static fake_card_t s_duplicate_card;
 static const acmf_config_t s_hfp_format = {8000, 1, 16};
 
+extern int acmf_bt_a2dp_set_profile(int profile);
+extern int acmf_bt_a2dp_get_profile(void);
+extern int acmf_bt_a2dp_set_profile_caps(uint32_t caps);
+extern uint32_t acmf_bt_a2dp_get_profile_caps(void);
+extern int acmf_bt_a2dp_register(void);
+extern int acmf_bt_a2dp_unregister(void);
+
 static void caps_changed(acmf_card_t *card, acmf_cap_t old_caps,
                          acmf_cap_t new_caps)
 {
@@ -145,6 +152,35 @@ void test_acmf_bt_cap_update_reroutes_default_proxy_both_directions(void)
     TEST_ASSERT_TRUE(fake_card_deinit(&s_default_input_card));
 }
 
+void test_acmf_bt_a2dp_only_rejects_hfp_and_clamps_caps(void)
+{
+    acmf_card_t *card;
+
+    TEST_ASSERT_EQUAL_INT(ACMF_BT_PROFILE_A2DP, acmf_bt_a2dp_get_profile());
+    TEST_ASSERT_EQUAL_INT(-ENOTSUP,
+                          acmf_bt_a2dp_set_profile(ACMF_BT_PROFILE_HFP));
+    TEST_ASSERT_EQUAL_INT(ACMF_BT_PROFILE_A2DP, acmf_bt_a2dp_get_profile());
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_a2dp_set_profile_caps(
+                                 ACMF_BT_PROFILE_CAP_A2DP |
+                                 ACMF_BT_PROFILE_CAP_HFP));
+    TEST_ASSERT_EQUAL_UINT32(ACMF_BT_PROFILE_CAP_A2DP,
+                             acmf_bt_a2dp_get_profile_caps());
+    TEST_ASSERT_EQUAL_INT(ACMF_BT_PROFILE_A2DP, acmf_bt_a2dp_get_profile());
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_a2dp_set_profile_caps(
+                                 ACMF_BT_PROFILE_CAP_HFP));
+    TEST_ASSERT_EQUAL_UINT32(0, acmf_bt_a2dp_get_profile_caps());
+    TEST_ASSERT_EQUAL_INT(ACMF_BT_PROFILE_A2DP, acmf_bt_a2dp_get_profile());
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_a2dp_register());
+    card = acmf_card_find("bluetooth");
+    TEST_ASSERT_NOT_NULL(card);
+    TEST_ASSERT_EQUAL_INT(ACMF_CAP_OUTPUT, acmf_card_get_caps(card));
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_a2dp_unregister());
+    TEST_ASSERT_NULL(acmf_card_find("bluetooth"));
+}
+
 void run_acmf_bt_tests(void)
 {
     RUN_TEST(test_acmf_bt_profile_and_profile_caps_validate_and_round_trip);
@@ -152,4 +188,5 @@ void run_acmf_bt_tests(void)
     RUN_TEST(test_acmf_bt_register_failure_does_not_claim_duplicate_card);
     RUN_TEST(test_acmf_bt_profile_updates_real_card_caps_and_callback);
     RUN_TEST(test_acmf_bt_cap_update_reroutes_default_proxy_both_directions);
+    RUN_TEST(test_acmf_bt_a2dp_only_rejects_hfp_and_clamps_caps);
 }

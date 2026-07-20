@@ -298,6 +298,9 @@ acmf_card_t *acmf_card_register(const char *name, acmf_cap_t caps,
     LISA_LOGI(TAG, "registered '%s' caps=0x%x in_pri=%d out_pri=%d",
               name, caps, input_priority, output_priority);
 
+    /* Re-evaluate default proxies after a new card becomes available. */
+    refresh_default_proxies_unlocked();
+
     ACMF_UNLOCK();
     return card;
 }
@@ -693,7 +696,8 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
         return -ENODEV;
     }
 
-    /* Snapshot ops+ctx under lock */
+    /* Keep the ACMF lock through conversion and the driver write.  Proxy
+     * migration can tear down these buffers and resamplers. */
     int (*write_fn)(void *, const int16_t *, int) = card->ops->write;
     void *ctx = card->ctx;
     audio_resampler_t *rs = handle->wr_resampler;
@@ -704,8 +708,6 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
     int ch_buf_cap = handle->channel_buf_samples;
     int user_ch = handle->format.channels;
     int hw_ch = handle->hw_config.channels;
-    ACMF_UNLOCK();
-
     /* Pipeline: stereo->mono downmix (if needed) -> resample -> mono->stereo upmix
      * (if needed) -> card. Resampler operates on mono samples only. */
     const int16_t *src = data;
@@ -722,16 +724,17 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
             dst = (int16_t *)lisa_mem_alloc((size_t)frames * sizeof(int16_t));
             if (!dst) {
                 LISA_LOGE(TAG, "downmix buf alloc failed (%d samples)", frames);
-                return -ENOMEM;
+                ret = -ENOMEM;
+                goto write_done;
             }
             dst_cap = frames;
             temp_alloc1 = dst;
         }
         int n = downmix_stereo_to_mono(src, src_samples, dst, dst_cap);
         if (n < 0) {
-            if (temp_alloc1) lisa_mem_free(temp_alloc1);
             LISA_LOGE(TAG, "downmix failed: %d", n);
-            return n;
+            ret = n;
+            goto write_done;
         }
         src = dst;
         src_samples = n;
@@ -756,10 +759,10 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
         if (dst == NULL || needed_out_samples > dst_cap) {
             dst = (int16_t *)lisa_mem_alloc((size_t)needed_out_samples * sizeof(int16_t));
             if (!dst) {
-                if (temp_alloc1) lisa_mem_free(temp_alloc1);
                 LISA_LOGE(TAG, "write temp resample buf alloc failed (%d samples)",
                           needed_out_samples);
-                return -ENOMEM;
+                ret = -ENOMEM;
+                goto write_done;
             }
             dst_cap = needed_out_samples;
             temp_alloc2 = dst;
@@ -775,11 +778,10 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
             if (scratch == NULL || needed_scratch > scratch_cap) {
                 scratch = (int16_t *)lisa_mem_alloc((size_t)needed_scratch * sizeof(int16_t));
                 if (!scratch) {
-                    if (temp_alloc1) lisa_mem_free(temp_alloc1);
-                    if (temp_alloc2) lisa_mem_free(temp_alloc2);
                     LISA_LOGE(TAG, "write stereo scratch buf alloc failed (%d samples)",
                               needed_scratch);
-                    return -ENOMEM;
+                    ret = -ENOMEM;
+                    goto write_done;
                 }
                 scratch_cap = needed_scratch;
                 temp_alloc1 = scratch;
@@ -792,10 +794,9 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
             out_samples = audio_resample_process(rs, src, src_samples, dst, dst_cap);
         }
         if (out_samples <= 0) {
-            if (temp_alloc1) lisa_mem_free(temp_alloc1);
-            if (temp_alloc2) lisa_mem_free(temp_alloc2);
             LISA_LOGE(TAG, "write resample failed: %d", out_samples);
-            return out_samples < 0 ? out_samples : -EIO;
+            ret = out_samples < 0 ? out_samples : -EIO;
+            goto write_done;
         }
         src = dst;
         src_samples = out_samples;
@@ -811,10 +812,9 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
         if (dst == NULL || needed > dst_cap) {
             dst = (int16_t *)lisa_mem_alloc((size_t)needed * sizeof(int16_t));
             if (!dst) {
-                if (temp_alloc1) lisa_mem_free(temp_alloc1);
-                if (temp_alloc2) lisa_mem_free(temp_alloc2);
                 LISA_LOGE(TAG, "upmix buf alloc failed (%d samples)", needed);
-                return -ENOMEM;
+                ret = -ENOMEM;
+                goto write_done;
             }
             dst_cap = needed;
             /* track for free; reuse temp_alloc1 slot since Phase A didn't run */
@@ -822,10 +822,9 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
         }
         int n = upmix_mono_to_stereo(src, src_samples, dst, dst_cap);
         if (n < 0) {
-            if (temp_alloc1) lisa_mem_free(temp_alloc1);
-            if (temp_alloc2) lisa_mem_free(temp_alloc2);
             LISA_LOGE(TAG, "upmix failed: %d", n);
-            return n;
+            ret = n;
+            goto write_done;
         }
         src = dst;
         src_samples = n;
@@ -833,8 +832,10 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
 
     ret = write_fn(ctx, src, src_samples);
 
+write_done:
     if (temp_alloc1) lisa_mem_free(temp_alloc1);
     if (temp_alloc2) lisa_mem_free(temp_alloc2);
+    ACMF_UNLOCK();
     return ret;
 }
 
@@ -858,17 +859,18 @@ int acmf_handle_read(acmf_handle_t *handle, int16_t *buf, int samples,
         return -ENODEV;
     }
 
-    /* Snapshot all needed fields under a single lock acquisition */
+    /* Keep the ACMF lock through driver read and resampling.  Proxy migration
+     * can otherwise close the card or free rd_resampler/resample_buf. */
     int (*read_fn)(void *, int16_t *, int, int) = card->ops->read;
     void *ctx = card->ctx;
     audio_resampler_t *rs = handle->rd_resampler;
     int16_t *rs_buf = handle->resample_buf;
     int rs_buf_cap = handle->resample_buf_samples;
-    ACMF_UNLOCK();
-
     /* If no resampling, read directly into user buffer */
     if (!rs) {
-        return read_fn(ctx, buf, samples, timeout_ms);
+        int ret = read_fn(ctx, buf, samples, timeout_ms);
+        ACMF_UNLOCK();
+        return ret;
     }
 
     /* Estimate hw samples needed for desired output */
@@ -879,16 +881,21 @@ int acmf_handle_read(acmf_handle_t *handle, int16_t *buf, int samples,
 
     if (!rs_buf || hw_samples > rs_buf_cap) {
         /* Buffer too small, read without resampling */
-        return read_fn(ctx, buf, samples, timeout_ms);
+        int ret = read_fn(ctx, buf, samples, timeout_ms);
+        ACMF_UNLOCK();
+        return ret;
     }
 
     int n = read_fn(ctx, rs_buf, hw_samples, timeout_ms);
     if (n <= 0) {
+        ACMF_UNLOCK();
         return n;
     }
 
     int out = audio_resample_process(rs, rs_buf, n, buf, samples);
-    return out > 0 ? out : n;
+    int ret = out > 0 ? out : n;
+    ACMF_UNLOCK();
+    return ret;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1458,13 +1465,21 @@ static int count_capture_handles_on_card(acmf_card_t *card)
 
 /**
  * Driver capture callback -- dispatches to all handles on the card.
- * Called from driver context (possibly ISR or driver thread).
- * Snapshots handle list under lock, then iterates outside lock.
+ * The driver must invoke this from task context, never an ISR.  The global
+ * lock remains held while snapshots are consumed and callbacks run.
  */
 static void card_capture_dispatch(const acmf_card_capture_event_t *card_event, void *ctx)
 {
     acmf_card_t *card = (acmf_card_t *)ctx;
-    if (!card) {
+    if (!card || !card_event) {
+        return;
+    }
+
+    /* Keep the ACMF lock across snapshot use, resampling, and user callbacks.
+     * Migration may otherwise free these buffers or close the card context. */
+    ACMF_LOCK();
+    if (!card->in_use) {
+        ACMF_UNLOCK();
         return;
     }
 
@@ -1481,7 +1496,6 @@ static void card_capture_dispatch(const acmf_card_capture_event_t *card_event, v
     } snap[CONFIG_ACMF_MAX_HANDLES];
     int snap_count = 0;
 
-    ACMF_LOCK();
     for (acmf_handle_t *h = card->handles; h && snap_count < CONFIG_ACMF_MAX_HANDLES; h = h->next) {
         if (h->capture_cb) {
             snap[snap_count].cb = h->capture_cb;
@@ -1492,9 +1506,7 @@ static void card_capture_dispatch(const acmf_card_capture_event_t *card_event, v
             snap_count++;
         }
     }
-    ACMF_UNLOCK();
-
-    /* Dispatch outside lock — use pre-allocated capture buffers */
+    /* Use pre-allocated capture buffers while migration is excluded. */
     for (int i = 0; i < snap_count; i++) {
         if (snap[i].rs && snap[i].buf) {
             int out_n = audio_resample_process(snap[i].rs, data, samples,
@@ -1518,6 +1530,7 @@ static void card_capture_dispatch(const acmf_card_capture_event_t *card_event, v
             snap[i].cb(&event, snap[i].user_data);
         }
     }
+    ACMF_UNLOCK();
 }
 
 /**
@@ -1537,39 +1550,85 @@ static void refresh_default_proxies_unlocked(void)
             continue; /* best card unchanged */
         }
 
+        acmf_card_t *old_card = h->card;
+        acmf_handle_t candidate;
+        int ret = 0;
+
         LISA_LOGI(TAG, "proxy handle switching: %s -> %s",
                   h->card ? h->card->name : "(none)",
                   new_card ? new_card->name : "(none)");
 
-        /* Teardown old resampler and unlink from old card */
-        handle_teardown_resampler(h);
-        if (h->card) {
-            /* Unregister capture cb from old card if needed */
-            bool had_capture = h->capture_cb != NULL;
-            if (had_capture && h->card->ops && h->card->ops->set_capture_cb) {
-                if (count_capture_handles_on_card(h->card) <= 1) {
-                    h->card->ops->set_capture_cb(h->card->ctx, NULL, NULL);
+        /* Prepare the new target independently.  This leaves the live handle
+         * and its old buffers untouched if open/configuration fails. */
+        if (new_card) {
+            candidate = *h;
+            candidate.card = new_card;
+            candidate.next = NULL;
+            candidate.wr_resampler = NULL;
+            candidate.wr_resampler_r = NULL;
+            candidate.rd_resampler = NULL;
+            candidate.resample_buf = NULL;
+            candidate.resample_buf_samples = 0;
+            candidate.channel_buf = NULL;
+            candidate.channel_buf_samples = 0;
+            candidate.capture_resample_buf = NULL;
+            candidate.capture_resample_buf_samples = 0;
+            candidate.capture_channel_buf = NULL;
+            candidate.capture_channel_buf_samples = 0;
+
+            ret = open_card(new_card);
+            if (ret == 0) {
+                ret = handle_setup_resampler(&candidate);
+            }
+            if (ret != 0) {
+                if (new_card->ref_count > 0) {
+                    close_card(new_card);
+                }
+                LISA_LOGW(TAG, "proxy handle: new card '%s' unavailable: %d",
+                          new_card->name, ret);
+                continue;
+            }
+
+            /* Register the new driver callback before touching the old card.
+             * A failure leaves both the old handle and its callback intact. */
+            if (candidate.capture_cb && new_card->ops &&
+                new_card->ops->set_capture_cb &&
+                count_capture_handles_on_card(new_card) == 0) {
+                ret = new_card->ops->set_capture_cb(new_card->ctx,
+                                                    card_capture_dispatch,
+                                                    new_card);
+                if (ret != 0) {
+                    handle_teardown_resampler(&candidate);
+                    close_card(new_card);
+                    LISA_LOGW(TAG,
+                              "proxy handle: new card '%s' capture callback unavailable: %d",
+                              new_card->name, ret);
+                    continue;
                 }
             }
-            unlink_handle(h->card, h);
-            close_card(h->card);
         }
 
-        /* Open and link to new card */
-        if (new_card && open_card(new_card) == 0) {
-            h->card = new_card;
-            link_handle(new_card, h);
-            handle_setup_resampler(h);
-
-            /* Re-register capture cb on new card if needed */
-            if (h->capture_cb && new_card->ops && new_card->ops->set_capture_cb) {
-                if (count_capture_handles_on_card(new_card) == 1) {
-                    new_card->ops->set_capture_cb(new_card->ctx,
-                                                  card_capture_dispatch, new_card);
+        /* New target is ready.  Now tear down the old target and commit the
+         * handle switch. */
+        if (old_card) {
+            bool had_capture = h->capture_cb != NULL;
+            if (had_capture && old_card->ops && old_card->ops->set_capture_cb) {
+                if (count_capture_handles_on_card(old_card) <= 1) {
+                    old_card->ops->set_capture_cb(old_card->ctx, NULL, NULL);
                 }
             }
+            handle_teardown_resampler(h);
+            unlink_handle(old_card, h);
+            close_card(old_card);
+        }
+
+        if (new_card) {
+            *h = candidate;
+            link_handle(new_card, h);
+
         } else {
             h->card = NULL;
+            h->next = NULL;
             LISA_LOGW(TAG, "proxy handle: no valid card available");
         }
     }

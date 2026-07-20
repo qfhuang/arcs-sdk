@@ -11,6 +11,7 @@
 fake_runtime_state_t g_fake_runtime = {
     .fail_alloc_index = -1,
 };
+bool g_fake_inside_interrupt;
 
 static pthread_mutex_t s_runtime_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *s_allocations[FAKE_ALLOCATION_TABLE_MAX];
@@ -65,6 +66,14 @@ void fake_runtime_reset(void)
     g_fake_runtime.call_count = 0;
     g_fake_runtime.fail_alloc_index = -1;
     g_fake_runtime.allocation_attempts = 0;
+    g_fake_inside_interrupt = false;
+    pthread_mutex_unlock(&s_runtime_lock);
+}
+
+void fake_runtime_set_inside_interrupt(bool inside_interrupt)
+{
+    pthread_mutex_lock(&s_runtime_lock);
+    g_fake_inside_interrupt = inside_interrupt;
     pthread_mutex_unlock(&s_runtime_lock);
 }
 

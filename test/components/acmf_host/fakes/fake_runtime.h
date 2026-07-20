@@ -76,6 +76,7 @@ extern fake_runtime_state_t g_fake_runtime;
 
 void fake_runtime_reset(void);
 void fake_runtime_record(fake_call_t call);
+void fake_runtime_set_inside_interrupt(bool inside_interrupt);
 
 /* N is one-based among allocation attempts following this call. */
 void fake_runtime_fail_allocation(int allocation_index);

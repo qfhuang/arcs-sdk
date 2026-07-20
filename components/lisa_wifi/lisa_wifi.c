@@ -277,7 +277,6 @@ static int single_core_wifi_init(lisa_wifi_ops_t *ops)
         return ret;
     }
 
-    vrtc_init();
     return ret;
 }
 

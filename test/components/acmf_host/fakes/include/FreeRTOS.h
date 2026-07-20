@@ -2,6 +2,7 @@
 #define ACMF_HOST_FREERTOS_H
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef int BaseType_t;
@@ -21,5 +22,12 @@ typedef struct {
 #define portTICK_PERIOD_MS ((TickType_t)1U)
 
 #include "projdefs.h"
+
+extern bool g_fake_inside_interrupt;
+
+static inline BaseType_t xPortIsInsideInterrupt(void)
+{
+    return g_fake_inside_interrupt ? pdTRUE : pdFALSE;
+}
 
 #endif

@@ -44,6 +44,11 @@ typedef struct acmf_card_capture_event {
     int echo_samples;
 } acmf_card_capture_event_t;
 
+/* Invoked from task context only (never ISR).  The callback runs under the
+ * global ACMF mutex and must not synchronously call ACMF APIs or unregister/
+ * close its handle.  Card adapters may retain ISR-originated audio for
+ * acmf_handle_read() while skipping capture callbacks; consumers that require
+ * every frame must use task-context reads. */
 typedef void (*acmf_card_capture_cb_t)(const acmf_card_capture_event_t *event, void *ctx);
 
 /* Capture event delivered to user callbacks */
@@ -55,12 +60,18 @@ typedef struct acmf_capture_event {
 } acmf_capture_event_t;
 
 /* User-level capture callback (registered per handle) */
+/* Invoked from task context only (never ISR).  The callback runs under the
+ * global ACMF mutex and must not synchronously call ACMF APIs or unregister/
+ * close its handle.  ISR-originated card events may be omitted; consumers
+ * that require every frame must use acmf_handle_read() from task context. */
 typedef void (*acmf_capture_cb_t)(const acmf_capture_event_t *event, void *user_data);
 
 /* ================================================================== */
 /*  Card operations interface                                         */
 /* ================================================================== */
 
+/* Card operations execute while the global ACMF lock is held.  Drivers must
+ * not synchronously re-enter ACMF APIs from an operation callback. */
 typedef struct acmf_ops {
     int (*open)(void *ctx);
     void (*close)(void *ctx);

@@ -6,6 +6,7 @@
  */
 
 #include "acmf.h"
+#include "FreeRTOS.h"
 
 #include <string.h>
 #include <errno.h>
@@ -64,7 +65,10 @@ static void adc_audio_cb(const lisa_audio_event_t *event, void *user_data)
     }
     c->ring_head = head;
 
-    if (c->capture_cb) {
+    if (c->capture_cb && !xPortIsInsideInterrupt()) {
+        /* ACMF capture dispatch takes a mutex and must stay in task context;
+         * retain the ring-buffer write above but drop ISR-originated callbacks.
+         * Consumers requiring every frame must use acmf_handle_read(). */
         acmf_card_capture_event_t cap_event = {
             .mic_data = src,
             .mic_samples = (int)event->record_samples,

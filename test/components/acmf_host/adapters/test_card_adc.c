@@ -295,6 +295,30 @@ void test_card_adc_capture_forwards_mic_and_echo(void)
     TEST_ASSERT_EQUAL_INT16_ARRAY(echo, s_capture.echo, 2);
 }
 
+void test_card_adc_isr_keeps_ring_data_and_skips_capture_callback(void)
+{
+    const int16_t isr_mic[] = {11, -12};
+    const int16_t task_mic[] = {21, -22};
+    int16_t output[2] = {0};
+    acmf_handle_t *handle = open_adc(acmf_card_adc_init(), false);
+
+    memset(&s_capture, 0, sizeof(s_capture));
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_capture_register(
+                                 handle, capture_audio, &s_capture));
+
+    fake_runtime_set_inside_interrupt(true);
+    TEST_ASSERT_TRUE(fake_lisa_audio_deliver(isr_mic, 2, NULL, 0));
+    TEST_ASSERT_EQUAL_INT(0, s_capture.calls);
+    TEST_ASSERT_EQUAL_INT(2, acmf_handle_read(handle, output, 2, 0));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(isr_mic, output, 2);
+
+    fake_runtime_set_inside_interrupt(false);
+    TEST_ASSERT_TRUE(fake_lisa_audio_deliver(task_mic, 2, NULL, 0));
+    TEST_ASSERT_EQUAL_INT(1, s_capture.calls);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(task_mic, s_capture.mic, 2);
+}
+
 void test_card_adc_drain_waits_for_inflight_capture_before_close(void)
 {
     fake_lisa_audio_snapshot_t snapshot;
@@ -380,6 +404,7 @@ void run_card_adc_tests(void)
     RUN_TEST(test_card_adc_ring_wrap_preserves_sample_order);
     RUN_TEST(test_card_adc_full_ring_discards_new_samples);
     RUN_TEST(test_card_adc_capture_forwards_mic_and_echo);
+    RUN_TEST(test_card_adc_isr_keeps_ring_data_and_skips_capture_callback);
     RUN_TEST(test_card_adc_drain_waits_for_inflight_capture_before_close);
     RUN_TEST(test_card_adc_reports_fixed_hw_format_and_rejects_bad_io);
     RUN_TEST(test_card_adc_close_unregisters_callback_and_releases_ring);

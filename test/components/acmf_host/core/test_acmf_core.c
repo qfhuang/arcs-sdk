@@ -14,6 +14,12 @@ static const acmf_config_t s_mono_16k = {
     .bits_per_sample = 16,
 };
 
+static void noop_capture(const acmf_capture_event_t *event, void *user_data)
+{
+    (void)event;
+    (void)user_data;
+}
+
 bool acmf_core_track_handle(acmf_handle_t *handle);
 void acmf_core_untrack_handle(acmf_handle_t *handle);
 bool acmf_core_track_card(acmf_card_t *card);
@@ -322,6 +328,106 @@ void test_acmf_default_routes_and_reroutes_by_output_priority(void)
     TEST_ASSERT_EQUAL_INT(1, high_state.open_calls);
     TEST_ASSERT_EQUAL_INT(1, high_state.close_calls);
     TEST_ASSERT_EQUAL_INT(1, low_state.open_calls);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(high_card, &high);
+    cleanup_card(low_card, &low);
+}
+
+void test_acmf_default_proxy_reroutes_when_higher_priority_card_registers(void)
+{
+    static fake_card_t low = {0};
+    static fake_card_t high = {0};
+    fake_card_snapshot_t low_state;
+    fake_card_snapshot_t high_state;
+    acmf_card_t *low_card = register_card(&low, "register-low",
+                                          ACMF_CAP_OUTPUT, 16000, 1, 0, 10);
+    acmf_handle_t *handle = tracked_handle_open(ACMF_DEFAULT, ACMF_CAP_OUTPUT,
+                                                &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_STRING("register-low", acmf_handle_get_card_name(handle));
+
+    acmf_card_t *high_card = register_card(&high, "register-high",
+                                           ACMF_CAP_OUTPUT, 16000, 1, 0, 20);
+
+    TEST_ASSERT_EQUAL_STRING("register-high", acmf_handle_get_card_name(handle));
+    TEST_ASSERT_TRUE(fake_card_get_snapshot(&low, &low_state));
+    TEST_ASSERT_TRUE(fake_card_get_snapshot(&high, &high_state));
+    TEST_ASSERT_EQUAL_INT(1, low_state.open_calls);
+    TEST_ASSERT_EQUAL_INT(1, low_state.close_calls);
+    TEST_ASSERT_EQUAL_INT(1, high_state.open_calls);
+    TEST_ASSERT_EQUAL_INT(0, high_state.close_calls);
+
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(high_card, &high);
+    cleanup_card(low_card, &low);
+}
+
+void test_acmf_default_proxy_keeps_old_card_when_new_card_open_fails(void)
+{
+    static fake_card_t low = {0};
+    static fake_card_t high = {0};
+    fake_card_snapshot_t low_state;
+    fake_card_snapshot_t high_state;
+    acmf_card_t *low_card = register_card(&low, "open-fail-low",
+                                          ACMF_CAP_OUTPUT, 16000, 1, 0, 10);
+    acmf_handle_t *handle = tracked_handle_open(ACMF_DEFAULT, ACMF_CAP_OUTPUT,
+                                                &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_STRING("open-fail-low", acmf_handle_get_card_name(handle));
+
+    tracked_fake_reset(&high, "open-fail-high", ACMF_CAP_OUTPUT,
+                       16000, 1);
+    TEST_ASSERT_TRUE(fake_card_set_result(&high, FAKE_CARD_OPEN_RESULT, -EIO));
+    acmf_card_t *high_card = tracked_fake_register(&high, 0, 20);
+
+    TEST_ASSERT_NOT_NULL(high_card);
+    TEST_ASSERT_EQUAL_STRING("open-fail-low", acmf_handle_get_card_name(handle));
+    TEST_ASSERT_TRUE(fake_card_get_snapshot(&low, &low_state));
+    TEST_ASSERT_TRUE(fake_card_get_snapshot(&high, &high_state));
+    TEST_ASSERT_EQUAL_INT(1, low_state.open_calls);
+    TEST_ASSERT_EQUAL_INT(0, low_state.close_calls);
+    TEST_ASSERT_EQUAL_INT(1, high_state.open_calls);
+    TEST_ASSERT_EQUAL_INT(0, high_state.close_calls);
+
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(high_card, &high);
+    cleanup_card(low_card, &low);
+}
+
+void test_acmf_default_proxy_keeps_old_capture_when_new_callback_fails(void)
+{
+    static fake_card_t low = {0};
+    static fake_card_t high = {0};
+    fake_card_snapshot_t low_state;
+    fake_card_snapshot_t high_state;
+    acmf_card_t *low_card = register_card(&low, "capture-fail-low",
+                                          ACMF_CAP_INPUT, 16000, 1, 10, 0);
+    acmf_handle_t *handle = tracked_handle_open(ACMF_DEFAULT, ACMF_CAP_INPUT,
+                                                &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_capture_register(handle, noop_capture,
+                                                          NULL));
+
+    tracked_fake_reset(&high, "capture-fail-high", ACMF_CAP_INPUT,
+                       16000, 1);
+    TEST_ASSERT_TRUE(fake_card_set_result(&high,
+                                          FAKE_CARD_SET_CAPTURE_CB_RESULT,
+                                          -EIO));
+    acmf_card_t *high_card = tracked_fake_register(&high, 20, 0);
+
+    TEST_ASSERT_NOT_NULL(high_card);
+    TEST_ASSERT_EQUAL_STRING("capture-fail-low", acmf_handle_get_card_name(handle));
+    TEST_ASSERT_TRUE(fake_card_get_snapshot(&low, &low_state));
+    TEST_ASSERT_TRUE(fake_card_get_snapshot(&high, &high_state));
+    TEST_ASSERT_TRUE(low_state.capture_registered);
+    TEST_ASSERT_EQUAL_INT(1, low_state.set_capture_cb_calls);
+    TEST_ASSERT_FALSE(high_state.capture_registered);
+    TEST_ASSERT_EQUAL_INT(1, high_state.set_capture_cb_calls);
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_capture_unregister(handle));
     TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
     cleanup_card(high_card, &high);
     cleanup_card(low_card, &low);
@@ -685,6 +791,9 @@ void run_acmf_core_tests(void)
     RUN_TEST(test_acmf_card_queries_and_caps_callback_report_updates);
     RUN_TEST(test_acmf_card_query_and_priority_validate_arguments);
     RUN_TEST(test_acmf_default_routes_and_reroutes_by_output_priority);
+    RUN_TEST(test_acmf_default_proxy_reroutes_when_higher_priority_card_registers);
+    RUN_TEST(test_acmf_default_proxy_keeps_old_card_when_new_card_open_fails);
+    RUN_TEST(test_acmf_default_proxy_keeps_old_capture_when_new_callback_fails);
     RUN_TEST(test_acmf_input_priority_and_named_route_are_independent);
     RUN_TEST(test_acmf_open_rejects_caps_and_propagates_card_open_failure);
     RUN_TEST(test_acmf_handle_slots_are_bounded);
