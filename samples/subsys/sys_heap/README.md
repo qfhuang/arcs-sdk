@@ -6,7 +6,7 @@
 
 ## 硬件连接
 
-无需外部连接，系统堆为芯片内部资源。
+无需额外连接，示例使用开发板的 SRAM 和板载 PSRAM。
 
 ## 示例内容
 
@@ -34,30 +34,30 @@
 [I][sample] === System Heap Example ===
 [I][sample]
 1. SRAM allocation:
-[I][sample]    Allocated 256 bytes at: 0x2005a100
+[I][sample]    Allocated 256 bytes at: 0x...
 [I][sample]    Data: Hello from SRAM
 [I][sample]
 2. PSRAM allocation:
-[I][sample]    Allocated 1024 bytes at: 0x28000400
+[I][sample]    Allocated 1024 bytes at: 0x...
 [I][sample]    Data: Hello from PSRAM
 [I][sample]
 3. PSRAM calloc (zeroed):
-[I][sample]    Allocated 10 uint32_t at: 0x28000800
+[I][sample]    Allocated 10 uint32_t at: 0x...
 [I][sample]    First element (0): 0
 [I][sample]    Modified to: 12345
 [I][sample]
 4. Memory reallocation:
 [I][sample]    64 bytes: Initial data
-[I][sample]    Reallocated to 128 bytes at: 0x28000c00
+[I][sample]    Reallocated to 128 bytes at: 0x...
 [I][sample]    Data preserved: Initial data
 [I][sample]
 5. Heap summary:
-   [Start]      [End]   [Alloc/BK]    [Free/BK]   [Total/BK] [MaxFree/BK]    [Alloc/B]     [Free/B]  [MinFree/B]
-0x20055000 0x2005a000           0            1            1         20480            0        20480        20480
-0x28000000 0x28020000           0            1            1        131072            0       131072       131072
+[Start] ... [End] ... [Free/B] ...
 [I][sample]
 === Example completed ===
 ```
+
+堆地址和统计值取决于板型及当前 Kconfig 配置，以实际日志为准。
 
 ## 核心 API
 
@@ -103,12 +103,12 @@ heap_summary_info();
 系统堆组件支持两种内存类型：
 
 ### 内部 SRAM
-- **特点**：访问速度快，容量小（约 20KB）
+- **特点**：访问速度快，容量小；组件默认堆配置为 20KB
 - **适用场景**：频繁访问的小数据结构、临时变量
 - **接口**：`inram_malloc()`, `inram_calloc()`, `inram_realloc()`, `inram_free()`
 
 ### 外部 PSRAM
-- **特点**：容量大（约 128KB），访问速度较 SRAM 慢
+- **特点**：容量大，访问速度较 SRAM 慢；组件默认堆配置为 128KB
 - **适用场景**：大缓冲区、图像数据、音频数据
 - **接口**：`psram_malloc()`, `psram_calloc()`, `psram_realloc()`, `psram_free()`
 
