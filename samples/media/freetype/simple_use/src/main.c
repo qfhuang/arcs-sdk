@@ -6,8 +6,9 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 
+/* Read-only font data stays in Flash/XIP instead of consuming board SRAM. */
 extern const unsigned char data_As_I_Lay_Dying_ttf[];
-extern const unsigned long data_As_I_Lay_Dying_ttf_len;
+extern const unsigned int data_As_I_Lay_Dying_ttf_len;
 
 // 打印位图数据
 void print_bitmap(FT_Bitmap* bitmap) {
