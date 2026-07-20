@@ -59,26 +59,26 @@ SHELL_EXPORT_CMD(
  * @brief echo 命令 - 回显输入的参数
  *
  * 演示: 如何处理命令参数
- * @param argc 参数个数
- * @param argv 参数数组,argv[0]是第一个参数
+ * @param argc 参数个数，包含命令名
+ * @param argv 参数数组，argv[0]是命令名，argv[1]是第一个参数
  */
 static int cmd_echo(int argc, char **argv)
 {
     Shell *shell = shellGetCurrent();
 
     /* 检查参数 */
-    if (argc < 1) {
+    if (argc < 2) {
         shellPrint(shell, "Usage: echo <message>\n");
         return -1;
     }
 
     /* 输出所有参数 */
-    for (int i = 0; i < argc; i++) {
+    for (int i = 1; i < argc; i++) {
         shellPrint(shell, "%s ", argv[i]);
     }
     shellPrint(shell, "\n");
 
-    LISA_LOGI(LOG_TAG, "Echo %d arguments\n", argc);
+    LISA_LOGI(LOG_TAG, "Echo %d arguments\n", argc - 1);
     return 0;
 }
 
@@ -96,8 +96,8 @@ SHELL_EXPORT_CMD(
  * @brief 内存读取命令
  *
  * 演示: 如何处理必选参数和可选参数
- * @param argc 参数个数
- * @param argv argv[0]=地址(必选), argv[1]=长度(可选,默认64)
+ * @param argc 参数个数，包含命令名
+ * @param argv argv[0]=命令名, argv[1]=地址(必选), argv[2]=长度(可选,默认64)
  */
 static int cmd_memread(int argc, char **argv)
 {
@@ -106,8 +106,7 @@ static int cmd_memread(int argc, char **argv)
     uint32_t len = 64;  /* 默认长度 */
     uint8_t *ptr;
 
-    /* 检查必选参数 */
-    if (argc < 1) {
+    if (argc < 2) {
         shellPrint(shell, "Usage: memread <address> [length]\n");
         shellPrint(shell, "  address : memory address (hex format supported)\n");
         shellPrint(shell, "  length  : bytes to read (optional, default 64)\n");
@@ -115,11 +114,11 @@ static int cmd_memread(int argc, char **argv)
     }
 
     /* 解析地址(支持十进制和十六进制) */
-    addr = strtoul(argv[0], NULL, 0);
+    addr = strtoul(argv[1], NULL, 0);
 
     /* 解析可选的长度参数 */
-    if (argc >= 2) {
-        len = strtoul(argv[1], NULL, 0);
+    if (argc >= 3) {
+        len = strtoul(argv[2], NULL, 0);
         if (len == 0 || len > 256) {
             shellPrint(shell, "Error: length must be 1-256\n");
             LISA_LOGE(LOG_TAG, "Invalid length parameter: %u\n", len);
@@ -157,6 +156,9 @@ SHELL_EXPORT_CMD(
 
 /* ========== 示例4: 命令组 - 组织相关命令 ========== */
 
+/* Keep the sample task report bounded by the FreeRTOS formatting API. */
+#define TASK_LIST_BUFFER_SIZE 1024U
+
 /* 定义命令表结构 */
 struct shell_cmd_entry {
     const char *name;                        /* 子命令名称 */
@@ -189,7 +191,7 @@ static int subcmd_info_tasks(int argc, char **argv)
     char *buffer;
 
     /* 分配缓冲区 */
-    buffer = pvPortMalloc(1024);
+    buffer = pvPortMalloc(TASK_LIST_BUFFER_SIZE);
     if (buffer == NULL) {
         shellPrint(shell, "Error: out of memory\n");
         LISA_LOGE(LOG_TAG, "Failed to allocate memory for task list\n");
@@ -200,8 +202,8 @@ static int subcmd_info_tasks(int argc, char **argv)
     shellPrint(shell, "\nTask List:\n");
     shellPrint(shell, "Name                State  Pri  Stack  Num\n");
     shellPrint(shell, "---------------------------------------------\n");
-    vTaskList(buffer);
-    shellPrint(shell, "%s", buffer);
+    vTaskListTasks(buffer, TASK_LIST_BUFFER_SIZE);
+    shellWriteString(shell, buffer);
     shellPrint(shell, "---------------------------------------------\n");
 
     vPortFree(buffer);
@@ -292,7 +294,7 @@ static int cmd_list(int argc, char **argv)
     int show_all = 0;  /* -a 选项 */
 
     /* 解析选项 */
-    for (int i = 0; i < argc; i++) {
+    for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-') {
             for (int j = 1; argv[i][j] != '\0'; j++) {
                 if (argv[i][j] == 'l') {

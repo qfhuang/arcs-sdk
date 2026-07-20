@@ -8,10 +8,10 @@
 
 ## 硬件连接
 
-- **PA2**: UART0 RX (接收)
-- **PA3**: UART0 TX (发送)
+Shell 使用系统 console UART0，与日志共用串口。ARCS EVB 和 VenusA RD EVB
+均可通过板载烧录/日志 USB 连接 PC。
 
-连接到 PC 串口工具,配置为 **115200, 8N1, 无流控**
+串口工具配置为 **921600, 8N1, 无流控**。
 
 ## 示例步骤
 
@@ -176,15 +176,15 @@ SHELL_EXPORT_CMD(
 ```c
 static int cmd_echo(int argc, char **argv)
 {
-    /* argc: 参数个数 */
-    /* argv: 参数数组,argv[0]是第一个参数 */
+    /* argc: 包含命令名的参数个数 */
+    /* argv[0]是命令名，argv[1]是第一个参数 */
 
-    if (argc < 1) {
+    if (argc < 2) {
         printf("Usage: echo <message>\n");
         return -1;
     }
 
-    for (int i = 0; i < argc; i++) {
+    for (int i = 1; i < argc; i++) {
         printf("%s ", argv[i]);
     }
     printf("\n");
@@ -193,8 +193,8 @@ static int cmd_echo(int argc, char **argv)
 ```
 
 **要点:**
-- `argc` 不包括命令名本身,只计算参数个数
-- `argv[0]` 是第一个参数(不是命令名)
+- `SHELL_TYPE_CMD_MAIN` 命令的 `argc` 包含命令名
+- `argv[0]` 是命令名，第一个用户参数从 `argv[1]` 开始
 - 需要检查参数个数,避免数组越界
 
 ### 示例3: 可选参数 (memread)
@@ -207,18 +207,18 @@ static int cmd_memread(int argc, char **argv)
     uint32_t addr;
     uint32_t len = 64;  /* 可选参数的默认值 */
 
-    if (argc < 1) {
+    if (argc < 2) {
         /* 必选参数缺失 */
         printf("Usage: memread <address> [length]\n");
         return -1;
     }
 
     /* 解析必选参数 */
-    addr = strtoul(argv[0], NULL, 0);
+    addr = strtoul(argv[1], NULL, 0);
 
     /* 解析可选参数 */
-    if (argc >= 2) {
-        len = strtoul(argv[1], NULL, 0);
+    if (argc >= 3) {
+        len = strtoul(argv[2], NULL, 0);
     }
 
     /* 使用参数... */
@@ -293,7 +293,7 @@ static int cmd_list(int argc, char **argv)
     int show_all = 0;  /* -a 选项 */
 
     /* 解析选项 */
-    for (int i = 0; i < argc; i++) {
+    for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-') {
             /* 这是一个选项 */
             for (int j = 1; argv[i][j] != '\0'; j++) {
@@ -332,7 +332,7 @@ CONFIG_LISA_SHELL=y
 ## 注意事项
 
 1. **命令注册位置**: `SHELL_EXPORT_CMD` 宏必须在全局作用域使用,不能在函数内部
-2. **参数索引**: 命令函数的 `argc` 不包括命令名,`argv[0]` 是第一个参数
+2. **参数索引**: `SHELL_TYPE_CMD_MAIN` 命令的 `argc` 包含命令名，`argv[0]` 是命令名
 3. **命令组参数**: 命令组处理函数的 `argc` 包括命令名,`argv[0]` 是命令名本身
 4. **返回值**: 命令函数返回 0 表示成功,-1 表示失败
 5. **日志接口**: 使用 `LISA_LOGI()` / `LISA_LOGE()` 输出日志,消息使用英文
