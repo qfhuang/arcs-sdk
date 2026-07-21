@@ -43,7 +43,7 @@ static int32_t lisa_pm_stats_hook_exit(uint32_t sleep_time_us, void *arg)
     lisa_pm_wakeup_cause_t cause;
     uint64_t now;
 
-    cause = lisa_pm_porting_map_wakeup_cause((uint32_t)(uintptr_t)arg);
+    cause = lisa_pm_internal_update_wakeup_info((uint32_t)(uintptr_t)arg);
     now = lisa_pm_get_time_us();
 
     taskENTER_CRITICAL();
@@ -58,8 +58,6 @@ static int32_t lisa_pm_stats_hook_exit(uint32_t sleep_time_us, void *arg)
 
     s_last_active_start = now;
     taskEXIT_CRITICAL();
-
-    lisa_pm_internal_update_wakeup_cause(cause);
 
     return 0;
 }

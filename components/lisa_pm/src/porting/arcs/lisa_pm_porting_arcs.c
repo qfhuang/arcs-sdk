@@ -95,6 +95,18 @@ static lisa_pm_wakeup_cause_t lisa_pm_porting_arcs_map_wakeup_cause(uint32_t cau
 
     return LISA_PM_WAKEUP_UNKNOWN;
 }
+
+static int32_t lisa_pm_porting_arcs_map_wakeup_gpio_index(uint32_t cause)
+{
+    for (uint32_t source = PMU_WAKEUP_GPIOB_00; source <= PMU_WAKEUP_GPIOB_09; ++source) {
+        if ((cause & (1U << source)) != 0U) {
+            return (int32_t)(source - PMU_WAKEUP_GPIOB_00);
+        }
+    }
+
+    return -1;
+}
+
 static int32_t lisa_pm_porting_arcs_apply_policy(lisa_pm_system_policy_t policy)
 {
     pm_config_t config = {
@@ -205,6 +217,7 @@ const lisa_pm_porting_ops_t g_lisa_pm_porting_ops = {
     .unregister_managed_device = lisa_pm_porting_arcs_unregister_managed_device,
     .get_wakeup_cause = lisa_pm_porting_arcs_get_wakeup_cause,
     .map_wakeup_cause = lisa_pm_porting_arcs_map_wakeup_cause,
+    .map_wakeup_gpio_index = lisa_pm_porting_arcs_map_wakeup_gpio_index,
 #if CONFIG_LISA_PM_REMOTE_LOCK_CLIENT
     .remote_lock_acquire = lisa_pm_porting_arcs_remote_lock_acquire,
     .remote_lock_release = lisa_pm_porting_arcs_remote_lock_release,

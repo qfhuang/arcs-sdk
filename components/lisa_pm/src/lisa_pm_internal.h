@@ -145,8 +145,10 @@ void lisa_pm_dispatch_app_after_wake(lisa_pm_wakeup_cause_t cause);
 void lisa_pm_dispatch_app_after_wake_in_task(lisa_pm_wakeup_cause_t cause);
 
 /**
- * @brief 更新 `lisa_pm` 当前记录的归一化唤醒原因。
+ * @brief 根据 SoC 原始唤醒原因更新 `lisa_pm` 唤醒信息。
  *
- * @param cause 新的唤醒原因
+ * @param cause SoC PM 层返回的原始唤醒原因
+ *
+ * @return 归一化后的唤醒原因
  */
-void lisa_pm_internal_update_wakeup_cause(lisa_pm_wakeup_cause_t cause);
+lisa_pm_wakeup_cause_t lisa_pm_internal_update_wakeup_info(uint32_t cause);

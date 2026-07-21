@@ -61,6 +61,15 @@ lisa_pm_wakeup_cause_t lisa_pm_porting_map_wakeup_cause(uint32_t cause)
     return CALL_PORTING_OP(map_wakeup_cause, cause);
 }
 
+int32_t lisa_pm_porting_map_wakeup_gpio_index(uint32_t cause)
+{
+    if (lisa_pm_porting_get_ops()->map_wakeup_gpio_index == NULL) {
+        return -1;
+    }
+
+    return CALL_PORTING_OP(map_wakeup_gpio_index, cause);
+}
+
 #if CONFIG_LISA_PM_REMOTE_LOCK_CLIENT
 int32_t lisa_pm_porting_remote_lock_acquire(void)
 {

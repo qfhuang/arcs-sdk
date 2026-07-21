@@ -176,9 +176,10 @@ typedef enum {
 } lisa_pm_wakeup_cause_t;
 
 lisa_pm_wakeup_cause_t lisa_pm_get_wakeup_cause(void);
+int32_t lisa_pm_get_wakeup_gpio_index(void);
 ```
 
-ARCS porting 使用 AON `PMU_WAKEUP_*` ISR 位做归一化映射：WiFi、GPIOB_00..09、Timer、RTC、BT 分别映射到对应的 `LISA_PM_WAKEUP_*`。注意 `PMU_WAKEUP_*` 是 AON 唤醒状态位，和 `pm_sleep_config_t.wakeup_src_mask` 使用的 `PM_WAKEUP_*` 不是同一个 namespace。
+ARCS porting 使用 AON `PMU_WAKEUP_*` ISR 位做归一化映射：WiFi、GPIOB_00..09、Timer、RTC、BT 分别映射到对应的 `LISA_PM_WAKEUP_*`。最近一次归一化结果为 `LISA_PM_WAKEUP_GPIO` 时，`lisa_pm_get_wakeup_gpio_index()` 可进一步查询 GPIOB 引脚索引；没有有效 GPIO 唤醒信息时返回 `-1`，多个 GPIO 同时触发时返回最小索引。注意 `PMU_WAKEUP_*` 是 AON 唤醒状态位，和 `pm_sleep_config_t.wakeup_src_mask` 使用的 `PM_WAKEUP_*` 不是同一个 namespace。
 
 ### 睡眠统计
 

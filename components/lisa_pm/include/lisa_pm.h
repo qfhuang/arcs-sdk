@@ -355,6 +355,17 @@ bool lisa_pm_wifi_is_power_save_blocked(void);
  */
 lisa_pm_wakeup_cause_t lisa_pm_get_wakeup_cause(void);
 
+/**
+ * @brief 获取最近一次 GPIO 唤醒源的引脚索引
+ *
+ * 仅当最近一次唤醒原因是 `LISA_PM_WAKEUP_GPIO` 时返回有效索引。
+ * 若多个 GPIO 同时触发，返回索引最小的 GPIO。
+ *
+ * @return >=0 最近一次 GPIO 唤醒源的引脚索引
+ * @return -1 最近一次不是 GPIO 唤醒，或尚未记录有效 GPIO 唤醒源
+ */
+int32_t lisa_pm_get_wakeup_gpio_index(void);
+
 #if CONFIG_LISA_PM_STATS
 /**
  * @brief 睡眠统计快照

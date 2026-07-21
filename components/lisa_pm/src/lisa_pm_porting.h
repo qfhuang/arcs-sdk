@@ -31,6 +31,8 @@ typedef struct {
     lisa_pm_wakeup_cause_t (*get_wakeup_cause)(void);
     /** 将 SoC 原始唤醒原因转换为 `lisa_pm` 语义。 */
     lisa_pm_wakeup_cause_t (*map_wakeup_cause)(uint32_t cause);
+    /** 从 SoC 原始唤醒原因中提取 GPIO 引脚索引。 */
+    int32_t (*map_wakeup_gpio_index)(uint32_t cause);
 #if CONFIG_LISA_PM_REMOTE_LOCK_CLIENT
     /** 请求远端 AP 持有系统级 PM 锁。 */
     int32_t (*remote_lock_acquire)(void);
@@ -122,6 +124,16 @@ lisa_pm_wakeup_cause_t lisa_pm_porting_get_wakeup_cause(void);
  * @return 归一化后的唤醒原因；无法识别时返回 `LISA_PM_WAKEUP_UNKNOWN`
  */
 lisa_pm_wakeup_cause_t lisa_pm_porting_map_wakeup_cause(uint32_t cause);
+
+/**
+ * @brief 从 SoC 原始唤醒原因中提取 GPIO 引脚索引。
+ *
+ * @param cause SoC PM 层返回的原始唤醒原因
+ *
+ * @return >=0 GPIO 引脚索引
+ * @return -1 原始唤醒原因中没有有效 GPIO 唤醒源
+ */
+int32_t lisa_pm_porting_map_wakeup_gpio_index(uint32_t cause);
 
 #if CONFIG_LISA_PM_REMOTE_LOCK_CLIENT
 /**

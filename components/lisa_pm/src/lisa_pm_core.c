@@ -22,6 +22,7 @@ int32_t lisa_pm_stats_init(void);
 #endif
 
 static volatile lisa_pm_wakeup_cause_t s_wakeup_cause = LISA_PM_WAKEUP_UNKNOWN;
+static volatile int32_t s_wakeup_gpio_index = -1;
 static bool s_initialized;
 static lisa_pm_system_policy_t s_system_policy = LISA_PM_SYSTEM_POLICY_ACTIVE;
 static int32_t s_system_lock_count;
@@ -38,9 +39,14 @@ static void lisa_pm_state_lock_release(void);
 static int32_t lisa_pm_init_after_wake_task(void);
 static void lisa_pm_after_wake_task(void *arg);
 
-void lisa_pm_internal_update_wakeup_cause(lisa_pm_wakeup_cause_t cause)
+lisa_pm_wakeup_cause_t lisa_pm_internal_update_wakeup_info(uint32_t cause)
 {
-    s_wakeup_cause = cause;
+    lisa_pm_wakeup_cause_t mapped_cause = lisa_pm_porting_map_wakeup_cause(cause);
+
+    s_wakeup_cause = mapped_cause;
+    s_wakeup_gpio_index = (mapped_cause == LISA_PM_WAKEUP_GPIO) ? lisa_pm_porting_map_wakeup_gpio_index(cause) : -1;
+
+    return mapped_cause;
 }
 
 static bool lisa_pm_sleep_callback_is_valid(const lisa_pm_sleep_callback_t *callback)
@@ -91,8 +97,7 @@ int32_t lisa_pm_framework_hook_enter(uint32_t sleep_time_us, void *arg)
 int32_t lisa_pm_framework_hook_exit(uint32_t sleep_time_us, void *arg)
 {
     (void)sleep_time_us;
-    lisa_pm_internal_update_wakeup_cause(
-        lisa_pm_porting_map_wakeup_cause((uint32_t)(uintptr_t)arg));
+    (void)lisa_pm_internal_update_wakeup_info((uint32_t)(uintptr_t)arg);
 
     return 0;
 }
@@ -120,8 +125,7 @@ int32_t lisa_pm_framework_device_on_wake(uint32_t sleep_time_us, void *arg)
     int32_t ret;
 
     (void)sleep_time_us;
-    cause = lisa_pm_porting_map_wakeup_cause((uint32_t)(uintptr_t)arg);
-    lisa_pm_internal_update_wakeup_cause(cause);
+    cause = lisa_pm_internal_update_wakeup_info((uint32_t)(uintptr_t)arg);
 
     ret = lisa_pm_devices_resume_restore();
     lisa_pm_dispatch_app_after_wake(cause);
@@ -198,6 +202,11 @@ int32_t lisa_pm_init(void)
 lisa_pm_wakeup_cause_t lisa_pm_get_wakeup_cause(void)
 {
     return s_wakeup_cause;
+}
+
+int32_t lisa_pm_get_wakeup_gpio_index(void)
+{
+    return s_wakeup_gpio_index;
 }
 
 int32_t lisa_pm_set_system_policy(lisa_pm_system_policy_t policy)
