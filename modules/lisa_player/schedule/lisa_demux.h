@@ -57,20 +57,18 @@ typedef struct lisa_demux_t {
 
 /**
  * @brief Lisa Demux实例创建
- * @param id 实例ID
  * @param url_ctx Context
  * @param format 探测格式
  * @param cb 事件回调函数
+ * @param quebuf_mem Demux数据队列缓存
+ * @param quebuf_size Demux数据队列缓存大小
+ * @param task_mem Demux任务栈缓存
  * @param arg 用户参数
  * @return Lias Demux句柄
  */
-lisa_demux_t *lisa_demux_create(int id,
-								struct URLContext *url_ctx,
-								int format,
-								flow_evt_callback cb,
-								void *quebuf_mem,
-								void *task_mem,
-								void *arg);
+lisa_demux_t *lisa_demux_create(
+			struct URLContext *url_ctx, int format, flow_evt_callback cb, void *quebuf_mem,
+			uint32_t quebuf_size, void *task_mem, void *arg);
 
 /**
  * @brief Lisa Demux销毁

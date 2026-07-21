@@ -1,6 +1,10 @@
 #ifndef _AUDIO_PLAYER_STREAM_NETWORK_H_
 #define _AUDIO_PLAYER_STREAM_NETWORK_H_
 
+#ifndef READ_RETRY_CNT
+#define READ_RETRY_CNT 6
+#endif
+
 #if (ONLY_OFFLINE == 0)
 #include "url.h"
 #include <stdbool.h>
@@ -25,6 +29,7 @@ typedef struct NetContext {
 	bool use_ssl;
 	char *headers;
 	int header_len;
+	uint32_t read_retry_count;
 } NetContext;
 
 NetContext *buildNetContext();

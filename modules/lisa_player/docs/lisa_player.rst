@@ -17,10 +17,9 @@ lisa_player
 - MP3
 - HLS
 - TS
-- OGG（可选，默认关闭）
+- OGG 源码保留，但当前 SDK 构建不启用
 
-其中 HLS/TS 当前仅覆盖 MP3 音频子流，不包含 AAC/M4A 解码能力。OGG 需要在
-构建时显式启用，并提供匹配的 libogg/libvorbis 依赖。
+其中 HLS/TS 当前仅覆盖 MP3 音频子流。OGG 不参与当前 SDK 构建。
 
 职责与边界
 ----------
@@ -131,7 +130,6 @@ lisa_player
 
 当前 ARCS SDK 构建相关配置包括：
 
-- ``LISA_PLAYER_ENABLE_AUTH``：是否启用内部播放鉴权逻辑。
 - ``CONFIG_SDK_MODULE_LISA_PLAYER``：是否启用 ``lisa_player`` SDK 模块。
 - ``CONFIG_SDK_MODULE_LISA_PLAYER_DECODE_LOG_AUDIO_CACHE``：是否打开解码缓存日志。
 - 预编译 avformat 静态库固定放在

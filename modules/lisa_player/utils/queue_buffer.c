@@ -1,29 +1,51 @@
 #include <stdio.h>
+#include <string.h>
 #include <player_log.h>
 #include <lisa_mem.h>
 #include <lisa_typedef.h>
 #include "queue_buffer.h"
-#include "utils/ring_buffer.h"
+#include "ring_buffer.h"
 
 #define TAG "que-buf"
 
-#define QUEUE_ITEM_SIZE (1 << 9)
+// 单个Queue item对应的最小估算字节数，用于根据总buffer估算最大item数量。
+#ifndef QUEUE_ITEM_SIZE
+#define QUEUE_ITEM_SIZE (1 << 6)
+#endif
+
 // Queue Buffer容量步增大小
 #define QUEUE_BUF_CAPACITY_UP_STEP (5)
+
+static uint32_t queue_buf_calc_item_size(uint32_t buf_size)
+{
+	(void)buf_size;
+	return QUEUE_ITEM_SIZE;
+}
+
+uint32_t queue_buf_calc_capacity(uint32_t buf_size)
+{
+	uint32_t item_size = queue_buf_calc_item_size(buf_size);
+	if (item_size == 0) {
+		return 0;
+	}
+	return buf_size / item_size;
+}
 
 queue_buffer_t *queue_buf_create(
 		char *name, uint8_t *buf_addr, uint32_t buf_size, uint32_t base_capacity, que_buf_func func)
 {
-	LISA_PLY_LOGD(TAG, "create queue buffer, addr %p, buf size %d, base count %d", buf_addr, buf_size,
+	LISA_PLY_LOGD(TAG, "create queue buffer, addr %p, buf size %u, base count %u", buf_addr, buf_size,
 			base_capacity);
 	queue_buffer_t *handle;
 	char que_name[32] = {0};
 
 	if (!buf_addr) return NULL;
 
+	uint32_t item_size = queue_buf_calc_item_size(buf_size);
+
 	// 校验大小
-	if (buf_size % QUEUE_ITEM_SIZE != 0) {
-		LISA_PLY_LOGE(TAG, "buf_addr size must be %d multiples.", QUEUE_ITEM_SIZE);
+	if (buf_size % item_size != 0) {
+		LISA_PLY_LOGE(TAG, "buf_addr size must be %d multiples.", item_size);
 		return NULL;
 	}
 	if (!ring_is_power_of_2(buf_size)) {
@@ -58,7 +80,7 @@ queue_buffer_t *queue_buf_create(
 	}
 
 	handle->m_buf_size = buf_size;
-	handle->m_max_capacity = buf_size / QUEUE_ITEM_SIZE;
+	handle->m_max_capacity = queue_buf_calc_capacity(buf_size);
 
 	handle->m_capacity = base_capacity;
 	if (handle->m_capacity > handle->m_max_capacity) {
@@ -109,7 +131,9 @@ queue_buffer_t *queue_buf_create(
 	handle->m_put_buf_sem_wait = 0;
 	handle->m_get_sem_wait = false;
 
-	LISA_PLY_LOGD(TAG, "create queue buffer, max queue count %d", handle->m_max_capacity);
+	LISA_PLY_LOGI(TAG, "%s create queue buffer, buf size %u, queue count %u/%u, item size %u",
+			name, (unsigned int)buf_size, (unsigned int)handle->m_capacity,
+			(unsigned int)handle->m_max_capacity, (unsigned int)item_size);
 	return handle;
 QUE_CREATE_ERR_GET_SEM:
 	lisa_semaphore_delete(handle->m_put_buf_sem);
@@ -152,7 +176,7 @@ void queue_buf_destory(queue_buffer_t *handle)
 			if(handle->m_get_sem_wait) lisa_semaphore_give(handle->m_get_sem);
 			lisa_semaphore_delete(handle->m_get_sem);
 		}
-
+		
 		if (handle->m_lock) lisa_mutex_delete(handle->m_lock);
 		if (handle->m_put_lock) lisa_mutex_delete(handle->m_put_lock);
 		if (handle->m_len_que) {
@@ -178,8 +202,30 @@ int queue_buf_put(queue_buffer_t *handle, uint8_t *data, int16_t len)
 	// 长度数组满了
 	if (is_full) {
 		uint32_t diff = handle->m_max_capacity - handle->m_capacity;
+		bool need_wait = false;
 		if (diff == 0) {
 			// 队列满了, 无法扩展
+			need_wait = true;
+		} else if (diff < QUEUE_BUF_CAPACITY_UP_STEP) {
+			LISA_PLY_LOGD(TAG, "%s que buf: try up queue count %d -> %d", handle->name,
+					handle->m_capacity, handle->m_max_capacity);
+			if (lisa_queue_expand(handle->m_len_que, diff, sizeof(int16_t)) == LISA_OK) {
+				handle->m_capacity = handle->m_max_capacity;
+			} else {
+				LISA_PLY_LOGW(TAG, "%s que buf: expand queue count fail", handle->name);
+				need_wait = true;
+			}
+		} else {
+			LISA_PLY_LOGD(TAG, "%s que buf: try up queue count %d -> %d", handle->name,
+					handle->m_capacity, handle->m_capacity + QUEUE_BUF_CAPACITY_UP_STEP);
+			if (lisa_queue_expand(handle->m_len_que, QUEUE_BUF_CAPACITY_UP_STEP, sizeof(int16_t)) == LISA_OK) {
+				handle->m_capacity += QUEUE_BUF_CAPACITY_UP_STEP;
+			} else {
+				LISA_PLY_LOGW(TAG, "%s que buf: expand queue count fail", handle->name);
+				need_wait = true;
+			}
+		}
+		if (need_wait) {
 			handle->m_put_sem_wait++; // 等待
 			lisa_mutex_unlock(handle->m_lock);
 
@@ -190,16 +236,6 @@ int queue_buf_put(queue_buffer_t *handle, uint8_t *data, int16_t len)
 			// 重新获取锁
 			lisa_mutex_lock(handle->m_lock, LISA_OS_WAIT_FOREVER);
 			// handle->m_put_sem_wait--;
-		} else if (diff < QUEUE_BUF_CAPACITY_UP_STEP) {
-			LISA_PLY_LOGD(TAG, "%s que buf: try up queue count %d -> %d", handle->name,
-					handle->m_capacity, handle->m_max_capacity);
-			lisa_queue_expand(handle->m_len_que, diff, sizeof(int16_t));
-			handle->m_capacity = handle->m_max_capacity;
-		} else {
-			LISA_PLY_LOGD(TAG, "%s que buf: try up queue count %d -> %d", handle->name,
-					handle->m_capacity, handle->m_capacity + QUEUE_BUF_CAPACITY_UP_STEP);
-			lisa_queue_expand(handle->m_len_que, QUEUE_BUF_CAPACITY_UP_STEP, sizeof(int16_t));
-			handle->m_capacity += QUEUE_BUF_CAPACITY_UP_STEP;
 		}
 	}
 
@@ -212,8 +248,7 @@ int queue_buf_put(queue_buffer_t *handle, uint8_t *data, int16_t len)
 			// Buffer满了, 无法扩展
 			lisa_mutex_unlock(handle->m_lock);
 			// 等待
-			LISA_PLY_LOGV(TAG, "%s:%p wait buf sem s, remain: %d, len: %d, buf: %d",
-								handle->name, handle, cur_buf_len, len, handle->m_buf_size);
+			LISA_PLY_LOGV(TAG, "%s:%p wait buf sem s", handle->name, handle);
 			lisa_semaphore_take(handle->m_put_buf_sem, LISA_OS_WAIT_FOREVER);
 			LISA_PLY_LOGV(TAG, "%s:%p wait buf sem e", handle->name, handle);
 
@@ -238,7 +273,7 @@ int queue_buf_put(queue_buffer_t *handle, uint8_t *data, int16_t len)
 	if (ret == LISA_OK) {
 		handle->m_count++;
 
-		// 唤醒等待数据的消费者(与 queue_buf_get 持锁置位的 m_get_sem_wait 串行, 不丢唤醒)
+		// 如果之前是空的, 现在可以通知Get方法继续获取数据了
 		if (handle->m_get_sem_wait) {
 			handle->m_get_sem_wait = false;
 			lisa_semaphore_give(handle->m_get_sem);
@@ -260,14 +295,9 @@ int queue_buf_get(queue_buffer_t *handle, int16_t *len, que_buf_get_param_t *par
 	bool is_empty = (handle->m_count == 0);
 	// 现在数据队列是空的
 	if (is_empty) {
-		// 必须在持锁时置位 m_get_sem_wait, 再释放锁, 否则丢唤醒导致消费者死锁:
-		//   消费者释放锁后、置位前, 生产者抢先 put 完最后一块数据并检查
-		//   m_get_sem_wait(仍为false)不 give, 消费者随后 take 永久阻塞.
-		//   现象: demux complete 后无 decode complete, 流水线卡死刷 underrun.
-		//   连续短提示音频繁重建队列, 高发.
-		handle->m_get_sem_wait = true;
 		lisa_mutex_unlock(handle->m_lock);
-		// 一直等待, 直到生产者投入数据后 give 唤醒
+		// 一直等待, 直到队列不为空
+		handle->m_get_sem_wait = true;
 		lisa_semaphore_take(handle->m_get_sem, LISA_OS_WAIT_FOREVER);
 		handle->m_get_sem_wait = false;
 		// 重新获取锁
@@ -326,6 +356,21 @@ int queue_buf_size(queue_buffer_t *handle)
 	return handle->m_count;
 }
 
+int queue_buf_data_size(queue_buffer_t *handle)
+{
+	int len = 0;
+
+	if (!handle) return 0;
+	if (!handle->m_buf) return 0;
+	if (!handle->m_lock) return 0;
+
+	lisa_mutex_lock(handle->m_lock, LISA_OS_WAIT_FOREVER);
+	len = ring_buffer_len(handle->m_buf);
+	lisa_mutex_unlock(handle->m_lock);
+
+	return len;
+}
+
 int queue_buf_clear(queue_buffer_t *handle)
 {
 	if (!handle) return -1;
@@ -365,10 +410,4 @@ int queue_buf_is_full(queue_buffer_t *handle)
 	}
 
 	return 0;
-}
-
-int queue_buf_remain_buffer_size(queue_buffer_t *handle)
-{
-	if (!handle) return 0;
-	return handle->m_buf_size - ring_buffer_len(handle->m_buf);
 }

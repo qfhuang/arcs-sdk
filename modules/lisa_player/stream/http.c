@@ -9,11 +9,15 @@
 #include <string.h>
 #include "http_parser.h"
 #include <lisa_thread.h>
+#ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
+#include <lisa_time.h>
+#endif
 
-#if defined(CSK6_PLATFORM) || defined(VENUSA_PLATFORM)
+#if defined(CSK6_PLATFORM)
 #include "sockets.h"
 #elif defined(ARCS_PLATFORM)
 #include "lwip/sockets.h"
+
 #else
 #include "netdb.h"
 #include <sys/socket.h>
@@ -27,11 +31,11 @@
 #include <player_log.h>
 #include <lisa_mem.h>
 #include "dns.h"
-#if defined(ARCS_PLATFORM) && defined(CONFIG_SAL_USING_POSIX)
-#include "sal_socket.h"
+#ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
+#include "lisa_log.h"
 #endif
 
-#define TAG "http"
+#define TAG "player_http"
 
 #define HTTPS_PORT (443)
 #define HTTP_PORT (80)
@@ -39,7 +43,6 @@
 #define HTTPS_RECV_TIMEOUT (3000)
 #define HTTP_CONNECT_TIMEOUT_MS (3000)
 #define HEADER_MAX_LEN (4 * 1024)
-#define READ_RETRY_CNT 20
 #define HEADER_TRANSFER_ENCODING "Transfer-Encoding"
 #define HEADER_TRANSFER_LOCATION "Location"
 #define HEADER_TRANSFER_RANGE "Accept-Ranges"
@@ -56,14 +59,7 @@
 #define NET_CALLOC lisa_mem_calloc
 #define NET_FREE lisa_mem_free
 
-static int _socket_close(int socket_fd)
-{
-#if defined(ARCS_PLATFORM) && defined(CONFIG_SAL_USING_POSIX)
-	return sal_closesocket(socket_fd);
-#else
-	return close(socket_fd);
-#endif
-}
+extern bool netdev_is_wifi(void);
 
 struct NetworkContext {
 	int mocked;
@@ -71,6 +67,10 @@ struct NetworkContext {
 	ze_transport_ssl_t ssl;
 #endif
 	int end_retry;
+	uint32_t read_retry_count;
+#ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
+	uint64_t last_recv_exit_ms;
+#endif
 };
 
 __attribute__((weak)) void lisaplayer_http_connected_hook()
@@ -86,6 +86,11 @@ __attribute__((weak)) void lisaplayer_http_received_hook(int size)
 __attribute__((weak)) void lisaplayer_http_recv1frame_hook(int body_len)
 {
 	LISA_PLY_LOGV(TAG, "lisaplayer http receive first frame %d hook", body_len);
+}
+
+static uint32_t _http_get_read_retry_count(uint32_t read_retry_count)
+{
+	return read_retry_count > 0 ? read_retry_count : READ_RETRY_CNT;
 }
 
 static HTTPStatus_t _get_url_address(const char *pUrl, size_t urlLen, const char **pAddress,
@@ -138,12 +143,7 @@ static HTTPStatus_t _get_url_address(const char *pUrl, size_t urlLen, const char
 	return httpStatus;
 }
 
-#if defined(ARCS_PLATFORM)
-static int skt_set_nonblocking(int socket, int on_off)
-{
-	return lwip_ioctl(socket, FIONBIO, &on_off);
-}
-#elif defined(R328_PLATFORM) || defined(R528_PLATFORM) || defined(RK3506_PLATFORM) || defined(LINUX_PLATFORM)
+#if defined(R328_PLATFORM) || defined(R528_PLATFORM) || defined(RK3506_PLATFORM) || defined(LINUX_PLATFORM)
 static int skt_set_nonblocking(int socket, int on_off)
 {
 	int flags_orig, flags_new;
@@ -184,25 +184,63 @@ int32_t _ssl_recv(NetworkContext_t *pNetworkContext, void *pBuffer, size_t bytes
 {
 	int read_len = 0;
 	int retry_cnt = 0;
+	const uint32_t read_retry_count = _http_get_read_retry_count(pNetworkContext->read_retry_count);
+#ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
+	uint64_t recv_start_ms = lisa_os_get_ticks();
+	uint32_t outside_cost_ms = pNetworkContext->last_recv_exit_ms ?
+			(uint32_t)(recv_start_ms - pNetworkContext->last_recv_exit_ms) : 0;
+	#endif
+
 	do {
-		read_len = ze_transport_ssl_recv(&(pNetworkContext->ssl), pNetworkContext->mocked, pBuffer, bytesToRecv, 0);
-		if (read_len == MBEDTLS_ERR_SSL_TIMEOUT) {
-			LISA_PLY_LOGE(TAG, "[%d]ssl recv timeout and retry", __LINE__);
-			lisa_thread_mdelay(10);
-			retry_cnt++;
+		#if CONFIG_SAL_USING_POSIX
+			if (!netdev_is_wifi()) {
+		#else
+			if (0) {
+		#endif
+			/* Use 4G module TCP recv for SSL transport */
+			read_len = recv(pNetworkContext->mocked, pBuffer, bytesToRecv, 0);
+			if (read_len < 0 && errno == EAGAIN) {
+				LISA_PLY_LOGE(TAG, "[%d]ssl recv timeout and retry", __LINE__);
+				lisa_thread_mdelay(10);
+				retry_cnt++;
+			} else {
+				break;
+			}
 		} else {
-			break;
+			read_len = ze_transport_ssl_recv(&(pNetworkContext->ssl), pNetworkContext->mocked, pBuffer, bytesToRecv, 0);
+			if (read_len == MBEDTLS_ERR_SSL_TIMEOUT) {
+				LISA_PLY_LOGE(TAG, "[%d]ssl recv timeout and retry", __LINE__);
+				lisa_thread_mdelay(10);
+				retry_cnt++;
+			} else {
+				break;
+			}
 		}
-	} while ((retry_cnt < READ_RETRY_CNT) && (pNetworkContext->end_retry == 0));
+	} while (((uint32_t)retry_cnt < read_retry_count) && (pNetworkContext->end_retry == 0));
 
 	lisaplayer_http_received_hook(read_len);
+#ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
+	uint64_t recv_end_ms = lisa_os_get_ticks();
+	pNetworkContext->last_recv_exit_ms = recv_end_ms;
+	LISA_LOGI(TAG, "read_len:%d,cost:%u ms,outside:%u ms", read_len,
+			(unsigned int)(recv_end_ms - recv_start_ms), outside_cost_ms);
+#endif
 	return read_len;
 }
 
 int32_t _ssl_send(NetworkContext_t *pNetworkContext, const void *pBuffer, size_t bytesToSend)
 {
-	return ze_transport_ssl_send(
-			&(pNetworkContext->ssl), pNetworkContext->mocked, (char *)pBuffer, bytesToSend, 0);
+	#if CONFIG_SAL_USING_POSIX
+		if (!netdev_is_wifi()) {
+	#else
+		if (0) {
+	#endif
+		/* Use 4G module TCP send for SSL transport */
+		return send(pNetworkContext->mocked, pBuffer, bytesToSend, 0);
+	} else {
+		return ze_transport_ssl_send(
+				&(pNetworkContext->ssl), pNetworkContext->mocked, (char *)pBuffer, bytesToSend, 0);
+	}
 }
 #endif
 
@@ -210,7 +248,15 @@ int32_t _recv(NetworkContext_t *pNetworkContext, void *pBuffer, size_t bytesToRe
 {
 	int read_len = 0;
 	int retry_cnt = 0;
+	const uint32_t read_retry_count = _http_get_read_retry_count(pNetworkContext->read_retry_count);
+#ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
+	uint64_t recv_start_ms = lisa_os_get_ticks();
+	uint32_t outside_cost_ms = pNetworkContext->last_recv_exit_ms ?
+			(uint32_t)(recv_start_ms - pNetworkContext->last_recv_exit_ms) : 0;
+#endif
+
 	do {
+
 		read_len = recv(pNetworkContext->mocked, pBuffer, bytesToRecv, 0);
 		if (read_len < 0 && (errno == EWOULDBLOCK || errno == EINTR)) {
 			LISA_PLY_LOGE(TAG, "[%d]recv timeout and retry", __LINE__);
@@ -219,9 +265,16 @@ int32_t _recv(NetworkContext_t *pNetworkContext, void *pBuffer, size_t bytesToRe
 		} else {
 			break;
 		}
-	} while ((retry_cnt < READ_RETRY_CNT) && (pNetworkContext->end_retry == 0));
+	} while (((uint32_t)retry_cnt < read_retry_count) && (pNetworkContext->end_retry == 0));
 
 	lisaplayer_http_received_hook(read_len);
+#ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
+	uint64_t recv_end_ms = lisa_os_get_ticks();
+	pNetworkContext->last_recv_exit_ms = recv_end_ms;
+	LISA_LOGI(TAG, "bytesToRecv:%d,read_len:%d,cost:%u ms,outside:%u ms",
+			bytesToRecv, read_len,
+			(unsigned int)(recv_end_ms - recv_start_ms), outside_cost_ms);
+#endif
 
 	return read_len;
 }
@@ -265,7 +318,9 @@ CONN_FAIL_DNS_CACHE_RETRY:
 	}
 #endif
 
-	int tcp_socket = socket(AF_INET, SOCK_STREAM, 0);
+	int tcp_socket;
+
+	tcp_socket = socket(AF_INET, SOCK_STREAM, 0);
 	if (tcp_socket < 0) {
 		LISA_PLY_LOGE(TAG, "socket create failed\n");
 		goto ERR_SOCKET;
@@ -276,72 +331,88 @@ CONN_FAIL_DNS_CACHE_RETRY:
 	// connect socket
 #ifdef PLAYER_SSL
 	if (use_ssl) {
-		LISA_PLY_LOGD(TAG, "ssl %d connect...", tcp_socket);
-		ret = ze_transport_ssl_connect(ssl, tcp_socket, &remote_ip, sizeof(struct sockaddr), "desktop");
-		if (ret != 0) goto ERR_BLOCK;
-		// set timeout for negotiate and recv
-		ze_transport_ssl_set_recvtimeout(ssl, HTTPS_RECV_TIMEOUT);
-		// negotiate
-		LISA_PLY_LOGD(TAG, "ssl %d negotiate start", tcp_socket);
-		ret = ze_transport_ssl_negotiate(ssl, tcp_socket, "desktop");
-		if (ret != 0) {
-			ze_transport_ssl_close(ssl, tcp_socket);
-			delete_ip(host);
-			if (dns_from == DNS_RESOLVE_F_CACHE) {
-				// 重置参数
-				dns_from = DNS_RESOLVE_F_NONE;
-				memset(&remote_ip, 0, sizeof(struct sockaddr));
-				// 释放socket
-				_socket_close(tcp_socket);
-
-				LISA_PLY_LOGW(TAG, "use dns cache connect fail, delete cache and retry");
-				goto CONN_FAIL_DNS_CACHE_RETRY;
+		#if CONFIG_SAL_USING_POSIX
+			if (!netdev_is_wifi()) {
+		#else
+			if (0) {
+		#endif
+			/* 4G module: SSL handled by ML307 hardware, just connect */
+			LISA_PLY_LOGD(TAG, "ssl %d connect (4G module SSL)...", tcp_socket);
+			setsockopt(tcp_socket, SOL_SOCKET, SO_SSL_CONFIG, &use_ssl, sizeof(use_ssl));
+			ret = connect(tcp_socket, (struct sockaddr *)(&remote_ip), sizeof(struct sockaddr));
+			if (!ret) {
+				LISA_PLY_LOGE(TAG, "4G SSL connect failed");
+				delete_ip(host);
+				if (dns_from == DNS_RESOLVE_F_CACHE) {
+					dns_from = DNS_RESOLVE_F_NONE;
+					memset(&remote_ip, 0, sizeof(struct sockaddr));
+					closesocket(tcp_socket);
+					LISA_PLY_LOGW(TAG, "use dns cache connect fail, delete cache and retry");
+					goto CONN_FAIL_DNS_CACHE_RETRY;
+				}
+				goto ERR_BLOCK;
 			}
-			LISA_PLY_LOGE(TAG, "connect %d socket failed", tcp_socket);
-			goto ERR_BLOCK;
+			LISA_PLY_LOGD(TAG, "ssl %d connected (hardware SSL)", tcp_socket);
+		} else {
+			/* Standard platform: Use mbedtls for SSL */
+			LISA_PLY_LOGD(TAG, "ssl %d connect...", tcp_socket);
+			ret = ze_transport_ssl_connect(ssl, tcp_socket, &remote_ip, sizeof(struct sockaddr), "desktop");
+			if (ret != 0) goto ERR_BLOCK;
+			// set timeout for negotiate and recv
+			ze_transport_ssl_set_recvtimeout(ssl, HTTPS_RECV_TIMEOUT);
+			// negotiate
+			LISA_PLY_LOGD(TAG, "ssl %d negotiate start", tcp_socket);
+			ret = ze_transport_ssl_negotiate(ssl, tcp_socket, "desktop");
+			if (ret != 0) {
+				ze_transport_ssl_close(ssl, tcp_socket);
+				delete_ip(host);
+				if (dns_from == DNS_RESOLVE_F_CACHE) {
+					// 重置参数
+					dns_from = DNS_RESOLVE_F_NONE;
+					memset(&remote_ip, 0, sizeof(struct sockaddr));
+					// 释放socket
+					closesocket(tcp_socket);
+					LISA_PLY_LOGW(TAG, "use dns cache connect fail, delete cache and retry");
+					goto CONN_FAIL_DNS_CACHE_RETRY;
+				}
+				LISA_PLY_LOGE(TAG, "connect %d socket failed", tcp_socket);
+				goto ERR_BLOCK;
+			}
+			LISA_PLY_LOGD(TAG, "ssl %d negotiate end", tcp_socket);
 		}
-		LISA_PLY_LOGD(TAG, "ssl %d negotiate end", tcp_socket);
 	} else {
 #endif
+		struct timeval tv = {0};
+		_ms_to_timeval(HTTP_RECV_TIMEOUT, &tv);
+
+		/* Standard platform: Set non-blocking mode for connection timeout */
 	#ifdef PLAYER_SUPPORT_SET_CONNECT_TIMEOUT
 		// 先设置为非阻塞模式
-		int non_blocked = 1;
-#if defined(ARCS_PLATFORM) || defined(R328_PLATFORM) || defined(R528_PLATFORM) || defined(RK3506_PLATFORM) || defined(LINUX_PLATFORM)
+		int non_blocked = 0;
+	#if defined(R328_PLATFORM) || defined(R528_PLATFORM) || defined(RK3506_PLATFORM) || defined(LINUX_PLATFORM)
 		ret = skt_set_nonblocking(tcp_socket, non_blocked);
-#else
-		ret = ioctl(tcp_socket, FIONBIO, &non_blocked);
+	#else
+		ret = ioctlsocket(tcp_socket, FIONBIO, &non_blocked);
 	#endif
 		if (ret < 0) {
 			LISA_PLY_LOGE(TAG, "set %d socket non block mode fail %d", tcp_socket, ret);
 			goto ERR_BLOCK;
 		}
 	#endif
-		struct timeval tv = {0};
-		_ms_to_timeval(HTTP_RECV_TIMEOUT, &tv);
 		setsockopt(tcp_socket, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 		setsockopt(tcp_socket, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 		ret = connect(tcp_socket, (struct sockaddr *)(&remote_ip), sizeof(struct sockaddr));
-	#ifdef PLAYER_SUPPORT_SET_CONNECT_TIMEOUT
 		if (ret < 0) {
-			struct timeval con_timeout;
-			fd_set fdset;
-			con_timeout.tv_sec = 0;
-			con_timeout.tv_usec = HTTP_CONNECT_TIMEOUT_MS * 1000;
-			FD_ZERO(&fdset);
-			FD_SET(tcp_socket, &fdset);
-
-			ret = select(tcp_socket + 1, NULL, &fdset, NULL, &con_timeout);
-			if (ret <= 0) {
-				LISA_PLY_LOGE(TAG, "connect %d socket timeout %d", tcp_socket, ret);
-				delete_ip(host);
-				goto ERR_BLOCK;
-			}
+			LISA_PLY_LOGE(TAG, "connect %d socket timeout %d", tcp_socket, ret);
+			delete_ip(host);
+			goto ERR_BLOCK;
 		}
+	#ifdef PLAYER_SUPPORT_SET_CONNECT_TIMEOUT
 		non_blocked = 0;
-#if defined(ARCS_PLATFORM) || defined(R328_PLATFORM) || defined(R528_PLATFORM) || defined(RK3506_PLATFORM) || defined(LINUX_PLATFORM)
+	#if defined(R328_PLATFORM) || defined(R528_PLATFORM) || defined(RK3506_PLATFORM) || defined(LINUX_PLATFORM)
 		ret = skt_set_nonblocking(tcp_socket, non_blocked);
-#else
-		ret = ioctl(tcp_socket, FIONBIO, &non_blocked);
+	#else
+		ret = ioctlsocket(tcp_socket, FIONBIO, &non_blocked);
 	#endif
 		if (ret < 0) {
 			LISA_PLY_LOGE(TAG, "set %d socket block mode fail %d", tcp_socket, ret);
@@ -361,7 +432,8 @@ CONN_FAIL_DNS_CACHE_RETRY:
 
 	return tcp_socket;
 ERR_BLOCK:
-	_socket_close(tcp_socket);
+
+	closesocket(tcp_socket);
 ERR_SOCKET:
 	return -1;
 }
@@ -371,11 +443,13 @@ static void _close_socket(int tcp_socket, ze_transport_ssl_t *ssl, bool use_ssl)
 {
 	LISA_PLY_LOGD(TAG, "close in");
 	if (tcp_socket < 0) return;
+	/* Standard platform: Close SSL context first, then socket */
 	if (use_ssl) {
 		ze_transport_ssl_close(ssl, tcp_socket);
 	}
 	// shutdown(tcp_socket, 0x01);
-	_socket_close(tcp_socket);
+	closesocket(tcp_socket);
+
 	LISA_PLY_LOGD(TAG, "close out");
 }
 #else
@@ -384,7 +458,8 @@ static void _close_socket(int tcp_socket, bool use_ssl)
 	LISA_PLY_LOGD(TAG, "close in");
 	if (tcp_socket < 0) return;
 	// shutdown(tcp_socket, 0x01);
-	_socket_close(tcp_socket);
+
+	closesocket(tcp_socket);
 	LISA_PLY_LOGD(TAG, "close out");
 }
 #endif
@@ -526,6 +601,7 @@ static int _http_client_connect(NetContext *c, const char *url, const char *head
 	}
 	net_context->mocked = tcp_socket;
 	net_context->end_retry = 0;
+	net_context->read_retry_count = _http_get_read_retry_count(c->read_retry_count);
 
 	// add headers and reqestinfo
 	HTTPRequestHeaders_t req_header = {0};
@@ -859,6 +935,7 @@ static int _http_open_retry(NetContext *c, int64_t pos) {
 #endif
 	if (tcp_socket < 0) return -1;
 	c->trans_info->pNetworkContext->mocked = tcp_socket;
+	c->trans_info->pNetworkContext->read_retry_count = _http_get_read_retry_count(c->read_retry_count);
 
 	// add header
 	HTTPRequestHeaders_t req_header = {0};
@@ -924,6 +1001,11 @@ static int _http_client_seek(NetContext *c, int64_t pos, int whence)
 static int http_open(URLContext *h, const char *url, int flags)
 {
 	NetContext *c = h->priv_data;
+	if (h->http_read_retry_count > 0) {
+		c->read_retry_count = h->http_read_retry_count;
+	} else if (c->read_retry_count == 0) {
+		c->read_retry_count = READ_RETRY_CNT;
+	}
 	if (!c->header_buffer) {
 		c->header_buffer = NET_MALLOC(HEADER_MAX_LEN);
 		if (!c->header_buffer) {
@@ -1136,7 +1218,8 @@ static int http_pre_close(URLContext *h)
 #else
 	// 直接关闭 Socket
 	if (c->socket < 0) return -1;
-	_socket_close(c->socket);
+
+	closesocket(c->socket);
 	c->socket = -1;
 #endif
 	return 0;
@@ -1161,6 +1244,9 @@ const URLProtocol ff_http_protocol = {
 NetContext *buildNetContext()
 {
 	NetContext *net_cxt = (NetContext *)NET_CALLOC(1, sizeof(NetContext));
+	if (net_cxt) {
+		net_cxt->read_retry_count = READ_RETRY_CNT;
+	}
 	return net_cxt;
 }
 

@@ -38,6 +38,8 @@ typedef struct URLContext {
 	int min_packet_size; /**< if non zero, the stream is packetized with this min packet size */
 	char *param;
 	int param_len;
+	uint32_t readstream_buf_size; /**< 0 disables readstream cache */
+	uint32_t http_read_retry_count;
 } URLContext;
 
 typedef struct AVIOHook {

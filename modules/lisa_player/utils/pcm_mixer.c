@@ -3,9 +3,6 @@
 #ifdef PLATFORM_AP
 #include "venus_ap.h"
 #endif
-#ifdef VENUSA_PLATFORM
-#include "venusa_ap.h"
-#endif
 
 #define ABS(a) ((a) > 0 ? (a) : -(a))
 #define DYNAMIC_SCALE (1)
@@ -47,31 +44,25 @@ typedef struct pcm_stereo_32_s
 	int16_t ch2;
 } pcm_stereo_32_t;
 
-#if defined(CSK6_PLATFORM) || defined(VENUSA_PLATFORM)
+#ifdef CSK6_PLATFORM
 _FAST_FUNC_RO
 #endif
 int8_t pcm_mixer_stereo(
 		const int16_t *const ch, int16_t *const ch_mixed, const uint32_t sample_count)
 {
 #if 1
+	int32_t sample;
 	uint32_t i, j;
 
-	#if defined(VENUSA_PLATFORM)
-		for (i = 0, j = 0; i < sample_count; i += 2) {
-			ch_mixed[j++] = ch[i];
+	for (i = 0, j = 0; i < sample_count; i += 2) {
+		sample = ((ch[i] - ch[i + 1]) >> 1) + ch[i + 1];
+		if (sample > INT16_MAX) {
+			sample = INT16_MAX;
+		} else if (sample < INT16_MIN) {
+			sample = INT16_MIN;
 		}
-	#else
-		int32_t sample;
-		for (i = 0, j = 0; i < sample_count; i += 2) {
-			sample = ((ch[i] - ch[i + 1]) >> 1) + ch[i + 1];
-			if (sample > INT16_MAX) {
-				sample = INT16_MAX;
-			} else if (sample < INT16_MIN) {
-				sample = INT16_MIN;
-			}
-			ch_mixed[j++] = sample;
-		}
-	#endif
+		ch_mixed[j++] = sample;
+	}
 #else
 	uint32_t i;
 	uint32_t half_sample_count = sample_count >> 1;

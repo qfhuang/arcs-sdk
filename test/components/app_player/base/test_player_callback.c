@@ -32,15 +32,6 @@ static void test_event_callback(app_player_t *player, app_player_event_t event, 
     printf("  [Callback] Event: %s, Count: %d\n", test_event_to_string(event), callback_invoked);
 }
 
-static void test_progress_callback(app_player_t *player,
-                                   const app_player_progress_t *progress,
-                                   void *user_data)
-{
-    (void)player;
-    (void)progress;
-    (void)user_data;
-}
-
 static void reset_callback_state(void)
 {
     callback_invoked = 0;
@@ -141,28 +132,6 @@ void test_register_callback_twice(void)
     app_player_destroy(player);
 }
 
-void test_progress_callback_validation(void)
-{
-    TEST_ASSERT_EQUAL(APP_PLAYER_ERR_INVALID_PARAM,
-                      app_player_set_progress_callback(NULL, 1000,
-                                                       test_progress_callback, NULL));
-
-    app_player_t *player = app_player_create(TEST_PLAYER_NAME);
-    TEST_ASSERT_NOT_NULL(player);
-
-    TEST_ASSERT_EQUAL(APP_PLAYER_ERR_INVALID_PARAM,
-                      app_player_set_progress_callback(player,
-                                                       APP_PLAYER_PROGRESS_MIN_INTERVAL_MS - 1,
-                                                       test_progress_callback, NULL));
-    TEST_ASSERT_EQUAL(APP_PLAYER_OK,
-                      app_player_set_progress_callback(player, 0,
-                                                       test_progress_callback, player));
-    TEST_ASSERT_EQUAL(APP_PLAYER_OK,
-                      app_player_set_progress_callback(player, 0, NULL, NULL));
-
-    app_player_destroy(player);
-}
-
 /**
  * @brief 测试回调是否能接收到事件(需要真实播放)
  * @note 此测试需要网络连接,会播放真实URL
@@ -211,6 +180,5 @@ void run_player_callback_tests(void)
     RUN_TEST(test_register_with_null_player);
     RUN_TEST(test_register_with_user_data);
     RUN_TEST(test_register_callback_twice);
-    RUN_TEST(test_progress_callback_validation);
     RUN_TEST(test_callback_receives_events);
 }

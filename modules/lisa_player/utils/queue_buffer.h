@@ -77,6 +77,13 @@ queue_buffer_t *queue_buf_create(
 		char *name, uint8_t *buf_addr, uint32_t buf_size, uint32_t base_count, que_buf_func func);
 
 /**
+ * @brief 根据Buffer大小计算Queue容量
+ * @param buf_size Queue Buffer大小
+ * @return uint32_t Queue容量
+ */
+uint32_t queue_buf_calc_capacity(uint32_t buf_size);
+
+/**
  * @brief   销毁Queue Buffer
  * @param   que_buf 句柄
  */
@@ -105,7 +112,14 @@ int queue_buf_get(queue_buffer_t *handle, int16_t *len, que_buf_get_param_t *par
  * @param handle Queue Buffer句柄
  * @return int Queue大小
  */
-int queue_buf_size(queue_buffer_t *handle);
+int queue_buf_size(queue_buffer_t *handle); 
+
+/**
+ * @brief 获取Queue Buffer中剩余数据字节数
+ * @param handle Queue Buffer句柄
+ * @return int 剩余数据字节数
+ */
+int queue_buf_data_size(queue_buffer_t *handle);
 
 /**
  * @brief 	清空队列
@@ -121,12 +135,5 @@ int queue_buf_clear(queue_buffer_t *handle);
  * @return 	1	Queue Buffer 满了
  */
 int queue_buf_is_full(queue_buffer_t *handle);
-
-/**
- * @brief 	获取Buffer剩余大小
- * @param  	handle	Queue Buffer句柄
- * @return 	Buffer剩余大小
- */
-int queue_buf_remain_buffer_size(queue_buffer_t *handle);
 
 #endif

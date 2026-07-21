@@ -41,11 +41,6 @@ static int __lisa_player_core_callback_handler(PlayerEvt evt, int arg1, int arg2
         return -1;
     }
 
-    if (evt == PLAYER_EVT_PROGRESS) {
-        __enqueue_progress_callback(player, (uint32_t)arg1, (uint32_t)arg2);
-        return 0;
-    }
-
     LISA_LOGI(TAG, "Core callback: Player[%d] %s evt=%d", id, player->name, evt);
 
     // 标志：是否忽略自动播放

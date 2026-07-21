@@ -21,7 +21,7 @@
 #define LISA_PLAYER_VER_MAJOR 		1
 #define LISA_PLAYER_VER_MINOR		2
 #define LISA_PLAYER_VER_RESVE		1
-#define LISA_PLAYER_VER_BUILD		1078
+#define LISA_PLAYER_VER_BUILD		1058
 #define LISA_PLAYER_GIT_REVISION	GIT_REVISION
 
 // 播放器消息队列大小
@@ -29,23 +29,19 @@
 // 播放器消息队列名称
 #define LISA_PLAYER_MSG_QUE_NAME ("player_msg")
 // 播放器消息线程名称
-#define LISA_PLAYER_TD_NAME ("player")
+#define LISA_PLAYER_TD_NAME ("player_td")
 // 播放器消息线程栈大小
 #ifndef LISA_PLAYER_TD_STACK_SIZE
 #define LISA_PLAYER_TD_STACK_SIZE (5 * 1024)
 #endif
 // 播放器消息线程优先级
-#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM) || defined(VENUSA_PLATFORM)
+#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM)
 #define LISA_PLAYER_TD_PRIORITY (LISA_OS_PRIORITY_NORMAL)
 #else
 #define LISA_PLAYER_TD_PRIORITY (LISA_OS_PRIORITY_HIGH)
 #endif
 // 播放器探测格式读取数据大小
 #define LISA_PLAYER_PROBE_BUF_SIZE (2 * 1024)
-
-#ifndef LISA_PLAYER_PROGRESS_INTERVAL_MS
-#define LISA_PLAYER_PROGRESS_INTERVAL_MS (0U)
-#endif
 
 /**
  * @brief 播放器消息
@@ -60,7 +56,6 @@ typedef enum player_msg_type {
 	PLAYER_MSG_SEEK,  // Seek
 	PLAYER_MSG_RESET,  // 重置消息
 	PLAYER_MSG_FLOW_EVT,  // 各模块消息
-	PLAYER_MSG_PROGRESS,  // 可合并的播放进度消息
 	// ......
 	PLAYER_MSG_EXIT,  // 退出消息
 } player_msg_type;
@@ -114,12 +109,15 @@ typedef struct lisa_player_s {
 	bool m_init;  // 播放器模块初始化标志
 	int m_id;	// 播放器id
 	int m_throw_time;	//需要丢掉的数据时间，毫秒
+	uint32_t m_decode_prepared_count; // 多少帧解码数据算Prepared
+	uint32_t m_readstream_buf_size; // Readstream缓存大小，0表示关闭缓存
+	uint32_t m_http_read_retry_count; // HTTP底层read超时重试次数
 	void *m_demux_task_mem;	// Demux线程栈内存
 	void *m_decode_task_mem; // Decode线程栈内存
 	void *m_play_task_mem; // Play线程栈内存
 	void *m_demux_quebuf_mem; // Demux QueueBuffer内存
+	uint32_t m_demux_quebuf_size; // Demux QueueBuffer大小
 	void *m_decode_quebuf_mem; // Decode QueueBuffer内存
-	que_buf_get_param_t m_decode_buf_get_param; // Decode 解码数据接收参数
 	ls_track_t *m_track;  // Track实例
 	struct lisa_thread_t *m_td;  // 消息线程
 	struct lisa_queue_t *m_que;  // 消息队列
@@ -146,10 +144,6 @@ typedef struct lisa_player_s {
 
 	flow_data_hook m_app_data_hook; // APP Hook Func
 	player_data_hook_type m_app_hook_type; // Hook Type
-	uint32_t m_progress_interval_ms; // 播放进度回调间隔
-	uint32_t m_progress_position_ms; // 待分发的最新播放位置
-	bool m_progress_msg_pending; // 播放器消息队列中是否已有进度消息
-	bool m_progress_allow_paused; // 待分发进度是否允许在暂停状态回调
 } lisa_player_t;
 
 /**
@@ -187,34 +181,31 @@ PlayerErr lisa_player_hook_data(PLAYER_HANDLE h, flow_data_hook hook, int type);
 #define PLAYER_PUSH_MSG_WITH_T(h, t) PLAYER_PUSH_MSG_WITH_T_A2(h, t, 0, NULL)
 
 // 校验句柄
-#define PLAYER_CODE_HANDLE_CHECK(hld, op)                		\
-	if (!(hld)) {                                        		\
-		LISA_PLY_LOGE(TAG, "%s fail, handle is null", (op)); 	\
-		return PLAYER_INVALID_HANDLE;                    		\
+#define PLAYER_CODE_HANDLE_CHECK(hld, op)                \
+	if (!(hld)) {                                        \
+		LISA_PLY_LOGE(TAG, "%s fail, handle is null", (op)); \
+		return PLAYER_INVALID_HANDLE;                    \
 	}
 
 // 校验参数
-#define PLAYER_CODE_ARG_CHECK(p, p_name, ret)   				\
-	if (!(p)) {                                 				\
-		LISA_PLY_LOGE(TAG, "%s is null", (p_name)); 			\
-		return (ret);                           				\
+#define PLAYER_CODE_ARG_CHECK(p, p_name, ret)   \
+	if (!(p)) {                                 \
+		LISA_PLY_LOGE(TAG, "%s is null", (p_name)); \
+		return (ret);                           \
 	}
 
 // 校验参数并释放锁
-#define PLAYER_CODE_ARG_CHECK_UNLOCK(p, p_name, ret, lock) 		\
-	if (!(p)) {                                            		\
-		LISA_PLY_LOGE(TAG, "%s is null", (p_name));            	\
-		lisa_mutex_unlock(((lisa_mutex_t *)(lock)));       		\
-		return (ret);                                      		\
+#define PLAYER_CODE_ARG_CHECK_UNLOCK(p, p_name, ret, lock) \
+	if (!(p)) {                                            \
+		LISA_PLY_LOGE(TAG, "%s is null", (p_name));            \
+		lisa_mutex_unlock(((lisa_mutex_t *)(lock)));       \
+		return (ret);                                      \
 	}
 
 // 通知播放器事件
-#define PLAYER_NOTIFY_EVT(h, evt, arg1, arg2)                                      \
-	do {                                                                              \
-		if (h) {                                                                       \
-			player_callback cb = __atomic_load_n(&((h)->m_cb), __ATOMIC_ACQUIRE);       \
-			if (cb) cb((evt), (arg1), (arg2), ((h)->m_id));                             \
-		}                                                                               \
-	} while (0)
+#define PLAYER_NOTIFY_EVT(h, evt, arg1, arg2) \
+	if ((h) && ((h)->m_cb)) {                 \
+		((h)->m_cb)((evt), (arg1), (arg2), ((h)->m_id));   \
+	}
 
 #endif

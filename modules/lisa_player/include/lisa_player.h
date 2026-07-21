@@ -32,7 +32,6 @@ typedef enum PlayerEvt {
 	PLAYER_EVT_PLAYBACK_COMPLETE,  // 播放完成
 	PLAYER_EVT_SEEKING,  // Seek中
 	PLAYER_EVT_SEEK_COMPLETE,  // Seek完成
-	PLAYER_EVT_PROGRESS,  // 播放进度
 
 	PLAYER_EVT_INIT = 100, //  初始化状态
 } PlayerEvt;
@@ -94,21 +93,38 @@ void lisa_player_set_loglev(int level);
 const char * lisa_player_get_version();
 
 /**
- * @brief 设置播放器Prepared所需的解码帧数
- * @param h 句柄
- * @param count 解码帧数，0为非法参数
- * @note 当前开源基线保持编译期 DECODE_PREPARED_COUNT 行为。
+ * @brief 写入播放器缓存大小配置
+ * @param size 播放器缓存大小，单位 byte
+ * @return PlayerErr
  */
-PlayerErr lisa_player_set_decode_prepared_count(PLAYER_HANDLE h, uint32_t count);
+PlayerErr lisa_player_cache_set(uint32_t size);
+
+/**
+ * @brief 配置播放器缓存大小
+ * @return PlayerErr
+ * @note 库内默认实现为 weak 函数，默认配置为编译期 DEMUX_DATA_QUE_SIZE；
+ *       应用可提供同名强符号覆盖默认实现，并在函数实现中调用
+ *       lisa_player_cache_set 写入期望大小。
+ */
+PlayerErr lisa_player_cache_config(void);
 
 /**
  * @brief 设置当前播放器实例的 readstream 缓存大小
  * @param h 句柄
  * @param size 缓存大小，单位 byte；0 表示关闭缓存
  * @return PlayerErr
- * @note 当前开源基线提供 ABI 兼容入口；动态缓冲实现需合入 player-buffering 分支。
+ * @note 需要在 lisa_player_seturl/lisa_player_seturl_with_header 前调用。
  */
 PlayerErr lisa_player_set_readstream_buf_size(PLAYER_HANDLE h, uint32_t size);
+
+/**
+ * @brief 设置当前播放器实例的 HTTP 底层 read 超时重试次数
+ * @param h 句柄
+ * @param count 重试次数，0 为非法参数；默认值为 READ_RETRY_CNT
+ * @return PlayerErr
+ * @note 需要在 lisa_player_seturl/lisa_player_seturl_with_header 前调用。
+ */
+PlayerErr lisa_player_set_http_read_retry_count(PLAYER_HANDLE h, uint32_t count);
 
 /**
  * @brief 创建播放器
@@ -139,18 +155,13 @@ void lisa_player_destory(PLAYER_HANDLE h);
  */
 PlayerErr lisa_player_set_callback(PLAYER_HANDLE h, player_callback cb);
 
-/** 播放进度回调最小间隔，单位 ms */
-#define LISA_PLAYER_PROGRESS_MIN_INTERVAL_MS (200U)
-
 /**
- * @brief 设置播放进度回调间隔
+ * @brief 设置播放器Prepared所需的解码帧数
  * @param h 句柄
- * @param interval_ms 回调间隔，0 表示关闭；非 0 值不得小于 200 ms
- * @return PlayerErr
- * @note 默认关闭。PLAYER_EVT_PROGRESS 的 arg1 为播放位置，arg2 为总时长，单位均为 ms。
- *       arg2 为 0 时表示总时长未知。进度事件与其他播放器事件在同一消息线程串行分发。
+ * @param count 解码帧数，0为非法参数
+ * @note 需要在prepare前设置，已创建的decode实例不会立即生效
  */
-PlayerErr lisa_player_set_progress_interval(PLAYER_HANDLE h, uint32_t interval_ms);
+PlayerErr lisa_player_set_decode_prepared_count(PLAYER_HANDLE h, uint32_t count);
 
 /**
  * @brief 设置资源路径
@@ -171,7 +182,7 @@ PlayerErr lisa_player_seturl(PLAYER_HANDLE h, const char *url);
  *       4: RESERVED
  *       5: HLS
  *       6: TS
- *       7: OGG (optional)
+ *       7: OGG
  *       8: UNKNOW
  *      -1: 错误
  */

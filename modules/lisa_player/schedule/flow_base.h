@@ -39,9 +39,6 @@ typedef enum flow_evt {
 	FLOW_EVT_AUDIO_ERR,
 	FLOW_EVT_AUDIO_SEEK_COMPLETE,
 	FLOW_EVT_PLAY_ERROR,
-	FLOW_EVT_AUDIO_PROGRESS,
-	FLOW_EVT_AUDIO_PROGRESS_SEEK,
-	FLOW_EVT_AUDIO_PROGRESS_COMPLETE,
 } flow_evt;
 
 typedef int (*flow_evt_callback)(flow_type t, flow_evt evt, int arg1, void *arg);
@@ -150,13 +147,6 @@ typedef struct flow_data_func_s {
 	 * @return 1 数据 Buffer 满了
 	 */
 	int (*data_full)(void *base);
-
-	/**
-	 * @brief 获取数据 Buffer 剩余大小
-	 * @param base flow句柄
-	 * @return Buffer剩余大小
-	 */
-	int (*remain_buffer_size)(void *base);
 
 	/**
 	 * @brief 设置外部Hook数据函数

@@ -9,7 +9,7 @@
 
 int file_track_init(struct audio_track_s *h, dev_config_t *out_cfg)
 {
-#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM) || defined(VENUSA_PLATFORM)
+#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM)
 	return 0;
 #else
 	file_track_t *handle = (file_track_t *)h;
@@ -27,7 +27,7 @@ int file_track_init(struct audio_track_s *h, dev_config_t *out_cfg)
 
 int file_track_uninit(struct audio_track_s *h)
 {
-#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM) || defined(VENUSA_PLATFORM)
+#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM)
 	return 0;
 #else
 	file_track_t *handle = (file_track_t *)h;
@@ -44,7 +44,7 @@ int file_track_uninit(struct audio_track_s *h)
 
 int file_track_write(struct audio_track_s *h, const uint8_t *pcm, int len)
 {
-#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM) || defined(VENUSA_PLATFORM)
+#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM)
 	return 0;
 #else
 	file_track_t *handle = (file_track_t *)h;

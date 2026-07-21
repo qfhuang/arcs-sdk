@@ -20,7 +20,6 @@ int flow_seek(void *base, uint32_t ms);
 int flow_continuee(void *base);
 int flow_reset_flag(void *base);
 int flow_data_full(void *base);
-int flow_remain_buffer_size(void *base);
 int flow_set_app_data_hook(void *base, flow_data_hook app_data_hook);
 
 void _flow_thread_func(void *arg);
@@ -43,7 +42,6 @@ int flow_base_init(flow_base_t *h, flow_func_t *vt, flow_attr_t *attr)
 	handle->vt.data_func.data_length = flow_data_length;
 	handle->vt.data_func.reset_flag = flow_reset_flag;
 	handle->vt.data_func.data_full = flow_data_full;
-	handle->vt.data_func.remain_buffer_size = flow_remain_buffer_size;
 	handle->vt.data_func.set_app_data_hook = flow_set_app_data_hook;
 	handle->vt.proc_func.pre_proc_data =
 			(vt && vt->proc_func.pre_proc_data) ? vt->proc_func.pre_proc_data : NULL;
@@ -98,13 +96,8 @@ int flow_base_init(flow_base_t *h, flow_func_t *vt, flow_attr_t *attr)
 	if (attr->que_addr != NULL) {
 		sprintf(usr_name, "%s_que", attr->name);
 		que_buf_func func = {
-		#if defined(VENUSA_PLATFORM)
-			.m_malloc = lisa_mem_sram_alloc,
-			.m_free = lisa_mem_sram_free,
-		#else
 			.m_malloc = mempool_malloc,
 			.m_free = mempool_free,
-		#endif
 		};
 		ctx->fifo = queue_buf_create(usr_name, attr->que_addr, attr->que_buf_size, attr->que_cap, func);
 		if (!ctx->fifo) {
@@ -193,7 +186,7 @@ void flow_base_uninit(flow_base_t *h)
 			LISA_PLY_LOGD(TAG, "%s flow thread exit success", h->name);
 		}
 
-#if !defined(CSK6_PLATFORM) && !defined(ARCS_PLATFORM) && !defined(VENUSA_PLATFORM)
+#if !defined(CSK6_PLATFORM) && !defined(ARCS_PLATFORM)
 		lisa_thread_delete(ctx->td);
 #endif
 
@@ -553,13 +546,6 @@ int flow_data_full(void *base)
 	}
 
 	return 0;
-}
-
-int flow_remain_buffer_size(void *base)
-{
-	flow_base_t *handle = (flow_base_t *)base;
-	if (!handle || !handle->ctx) return -1;
-	return queue_buf_remain_buffer_size(handle->ctx->fifo);
 }
 
 int flow_set_app_data_hook(void *base, flow_data_hook app_data_hook)

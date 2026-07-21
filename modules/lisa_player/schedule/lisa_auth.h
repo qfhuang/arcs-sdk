@@ -2,7 +2,7 @@
  * @brief       鉴权
  * @version     0.1
  * @date        2023-02-14
- *
+ * 
  * Copyright (C) 2022 ANHUI LISTENAI Co., LTD All Rights Reserved
  */
 
@@ -23,7 +23,7 @@ bool lisa_player_auth_can_play();
 /**
  * @brief   生成随机字符串
  * @param   random_str      随机字符串, 长度 LISA_PLAYER_RANDOM_STRING_LEN
- * @return  0: 成功; -1: 失败
+ * @return  0: 成功; -1: 失败 
  */
 int lisa_player_auth_gen(char *random_str);
 

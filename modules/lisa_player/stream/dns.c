@@ -18,7 +18,7 @@
 #else
 #include "netdb.h"
 #endif
-#if defined(CSK6_PLATFORM) || defined(VENUSA_PLATFORM)
+#if defined(CSK6_PLATFORM)
 #include "inet.h"
 #include "sockets.h"
 #elif defined(ARCS_PLATFORM)

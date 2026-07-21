@@ -108,9 +108,8 @@ modules/lisa_player/avformat/libavformat.a
 - 对外只依赖 SDK 提供的 OS、日志、内存、HTTP、mempool 等符号。
 
 当前交付的 `libavformat.a` 不包含 AAC/M4A 解码能力；HLS/TS 场景仅覆盖 MP3
-音频子流。OGG 实现作为可选能力保留且默认关闭。启用
-`LISA_PLAYER_ENABLE_OGG` 时，必须同时提供使用 `LIBAVFORMAT_ENABLE_OGG` 构建的
-`libavformat.a` 以及匹配目标平台的 libogg/libvorbis 依赖。
+音频子流。OGG 源码仍保留在私有 avformat 仓库中，但当前 SDK 构建不编译或启用
+OGG 能力。
 
 内部开发者也可以启用源码构建配置，使用提交锁定的 `avformat/source` 重新生成
 `libavformat.a`。
@@ -134,20 +133,10 @@ NUCLEI_TOOLCHAIN_PATH=<nuclei-toolchain-path> \
 - `modules/lisa_player/avformat/libavformat.a`
 - `modules/lisa_player/track`
 
-## 授权开关
+## 鉴权行为
 
-开源默认关闭历史私有鉴权流程：
-
-```text
-LISA_PLAYER_ENABLE_AUTH=OFF
-```
-
-原因是该鉴权依赖内部 challenge/response 流程，公开 SDK 默认启用会导致播放初始化超时或
-不可用。内部版本如果仍需要旧行为，可以在 CMake 配置中打开：
-
-```sh
--DLISA_PLAYER_ENABLE_AUTH=ON
-```
+鉴权逻辑保持与原始版本一致：`CSK6_PLATFORM` 和 `ARCS_PLATFORM` 默认认为已完成鉴权，
+不启动鉴权定时器；其他平台启动原有的鉴权检查流程。
 
 ## 兼容性说明
 

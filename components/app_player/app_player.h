@@ -156,31 +156,6 @@ typedef enum {
  */
 typedef void (*app_player_event_cb_t)(app_player_t *player, app_player_event_t event, void *user_data);
 
-/** 播放进度回调允许的最小间隔，单位 ms */
-#define APP_PLAYER_PROGRESS_MIN_INTERVAL_MS (200U)
-
-/** interval_ms 为 0 时采用的默认进度回调间隔，单位 ms */
-#define APP_PLAYER_PROGRESS_DEFAULT_INTERVAL_MS (1000U)
-
-/**
- * @brief 播放进度快照
- */
-typedef struct {
-    uint32_t position_ms;    /**< 当前播放位置，单位 ms */
-    uint32_t duration_ms;    /**< 总时长，未知时为 0 */
-    bool duration_known;     /**< 总时长是否有效 */
-} app_player_progress_t;
-
-/**
- * @brief 播放进度回调函数
- * @param player 播放器实例
- * @param progress 进度快照，仅在回调执行期间有效
- * @param user_data 用户自定义数据
- */
-typedef void (*app_player_progress_cb_t)(app_player_t *player,
-                                         const app_player_progress_t *progress,
-                                         void *user_data);
-
 /**
  * @brief 高级播放选项
  */
@@ -209,7 +184,6 @@ app_player_t *app_player_create(const char *name);
  * @brief   销毁播放器实例
  * @param   player 播放器实例
  * @return  APP_PLAYER_OK 成功，其他表示错误
- * @warning 不要在该播放器自身的事件或进度回调中调用
  */
 int app_player_destroy(app_player_t *player);
 
@@ -222,23 +196,6 @@ int app_player_destroy(app_player_t *player);
  * @note    建议在首次播放前调用
  */
 int app_player_register_callback(app_player_t *player, app_player_event_cb_t event_cb, void *user_data);
-
-/**
- * @brief 设置播放进度回调
- * @param player 播放器实例
- * @param interval_ms 回调间隔；0 使用默认值 1000 ms，非 0 值不得小于 200 ms
- * @param callback 进度回调；NULL 表示关闭进度回调
- * @param user_data 用户数据
- * @return APP_PLAYER_OK 成功，其他表示错误
- * @note 默认关闭。回调在 app_player 的实例回调线程中执行。
- *       PCM 流的 duration_known 为 false。
- *       替换或关闭回调时，已经开始执行的回调可能在本函数返回后才结束；
- *       调用方必须保证对应 user_data 在该回调结束前仍然有效。
- */
-int app_player_set_progress_callback(app_player_t *player,
-                                     uint32_t interval_ms,
-                                     app_player_progress_cb_t callback,
-                                     void *user_data);
 
 /**
  * @brief   播放指定 URL

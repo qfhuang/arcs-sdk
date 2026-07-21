@@ -2,8 +2,7 @@ cmake_minimum_required(VERSION 3.5.0)
 project(lisa_player)
 
 set(LISA_PLAYER_AVFORMAT_LIB
-    "${CMAKE_CURRENT_SOURCE_DIR}/avformat/libavformat.a"
-    CACHE FILEPATH "Prebuilt lisa_player avformat library." FORCE)
+    "${CMAKE_CURRENT_SOURCE_DIR}/avformat/libavformat.a")
 
 set(LISA_PLAYER_AVFORMAT_SOURCE_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/avformat/source")
@@ -13,20 +12,15 @@ if(COMMAND listenai_library_named)
         return()
     endif()
 
-    option(LISA_PLAYER_ENABLE_AUTH
-        "Enable internal playback authorization checks."
-        OFF)
     option(LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
         "Enable lisa_player decode audio cache logging"
-        OFF)
-    option(LISA_PLAYER_ENABLE_OGG
-        "Enable optional OGG/Vorbis playback support"
         OFF)
     option(LISA_PLAYER_BUILD_AVFORMAT_FROM_SOURCE
         "Build avformat from its private source submodule"
         OFF)
 
     listenai_library_named(lisa_player)
+    target_compile_options(lisa_player PRIVATE -w)
 
     get_filename_component(LISA_PLAYER_SDK_MODULES_DIR
         "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
@@ -55,6 +49,7 @@ if(COMMAND listenai_library_named)
     add_definitions(-D_LISA_PLAYER_HLS_ENABLE_)
     add_definitions(-D_LISA_PLAYER_TS_ENABLE_)
     add_definitions(-D_LISA_PLAYER_PCM_ENABLE_)
+    add_definitions(-DLISA_PLAYER_FILE_POSIX)
     add_definitions(-DHTTP_DO_NOT_USE_CUSTOM_CONFIG)
     add_definitions(-Dhttp_message_needs_eof=ls_http_message_needs_eof)
     add_definitions(-Dhttp_should_keep_alive=ls_http_should_keep_alive)
@@ -77,15 +72,6 @@ if(COMMAND listenai_library_named)
     add_definitions("-Wall -g")
     add_definitions(-DHAVE_STDINT_H=1)
 
-    if(LISA_PLAYER_ENABLE_OGG)
-        add_definitions(-D_LISA_PLAYER_OGG_ENABLE_)
-    endif()
-
-    if(LISA_PLAYER_ENABLE_AUTH)
-        add_definitions(-DLISA_PLAYER_ENABLE_AUTH=1)
-    else()
-        add_definitions(-DLISA_PLAYER_ENABLE_AUTH=0)
-    endif()
     if(CONFIG_SDK_MODULE_LISA_PLAYER_DECODE_LOG_AUDIO_CACHE OR LISA_PLAYER_DECODE_LOG_AUDIO_CACHE)
         target_compile_definitions(lisa_player PRIVATE LISA_PLAYER_DECODE_LOG_AUDIO_CACHE)
     endif()
@@ -110,7 +96,6 @@ if(COMMAND listenai_library_named)
         ${LISA_PLAYER_SDK_MODULES_DIR}/http_ssl/include
         ${LISA_PLAYER_SDK_ROOT}/system/os/inc
         ${LISA_PLAYER_SDK_ROOT}/system/log
-        ./lisa_porting/linux/include/queue
     )
 
     add_subdirectory(track)
@@ -141,14 +126,6 @@ if(COMMAND listenai_library_named)
            NOT EXISTS "${LISA_PLAYER_AVFORMAT_SOURCE_DIR}/CMakeLists.txt")
             message(FATAL_ERROR
                 "Failed to initialize avformat/source. Check private repository access.")
-        endif()
-
-        if(LISA_PLAYER_ENABLE_OGG)
-            set(LIBAVFORMAT_ENABLE_OGG ON CACHE BOOL
-                "Enable optional OGG/Vorbis support in avformat" FORCE)
-        else()
-            set(LIBAVFORMAT_ENABLE_OGG OFF CACHE BOOL
-                "Enable optional OGG/Vorbis support in avformat" FORCE)
         endif()
 
         set(LISA_PLAYER_ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}")

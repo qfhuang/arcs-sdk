@@ -22,6 +22,11 @@
 #define DECODE_DATA_QUE_SIZE (64 * 1024)
 #endif
 
+#ifndef DECODE_PREPARED_COUNT
+/** 定义Decode开始后多少帧数据算Prepared */
+#define DECODE_PREPARED_COUNT (8)
+#endif
+
 #ifndef DECODE_DATA_TD_PRIORITY
 #define DECODE_DATA_TD_PRIORITY (LISA_OS_PRIORITY_HIGH)
 #endif
@@ -64,9 +69,11 @@ typedef struct lisa_decode_t {
 	// 实际解码句柄
 	void *m_decode_h;
 	// 从QueueBuffer中取数据的参数
-	que_buf_get_param_t *m_get_param;
+	que_buf_get_param_t m_get_param;
 	// 缓存块数量
 	uint32_t m_dec_count;
+	// 多少帧数据算Prepared
+	uint32_t m_prepared_count;
 	// 解码长度
 	uint32_t m_dec_len;
 	// 重采样句柄
@@ -83,42 +90,19 @@ typedef struct lisa_decode_t {
 	bool m_complete;
 	// Will exit decode
 	bool m_will_exit;
-	// 设备配置
-	struct dev_config_s *m_dev_cfg;
-	// 混音或者复制后的数据缓冲区
-	int8_t *m_mixer_buf;
-	uint32_t m_mixer_buf_size;
-	// 重采样后的数据缓冲区
-	int8_t *m_resample_buf;
-	uint32_t m_resample_buf_size;
 } lisa_decode_t;
 
 /**
  * @brief Lisa Decode实例创建
- * @param id 实例ID
- * @param url_ctx URL上下文
  * @param demux	Lisa Demux句柄(需要从Demux获取数据然后Decode)
  * @param format 探测格式
- * @param throw_time_ms 丢掉数据时间
- * @param track Track句柄
  * @param cb 事件回调函数
- * @param quebuf_mem 队列缓存内存
- * @param task_mem 线程内存
- * @param quebuf_param 解码使用的预申请内存参数
  * @param arg 用户参数
  * @return Lias Decode句柄
  */
-lisa_decode_t *lisa_decode_create(int id,
-								struct URLContext *url_ctx,
-								struct lisa_demux_t *demux,
-								int format,
-								int throw_time_ms,
-								ls_track_t *track,
-								flow_evt_callback cb,
-								void *quebuf_mem,
-								void *task_mem,
-								que_buf_get_param_t *quebuf_param,
-								void *arg);
+lisa_decode_t *lisa_decode_create(struct URLContext *url_ctx, struct lisa_demux_t *demux,
+		int format, int throw_time_ms, uint32_t prepared_count, ls_track_t *track,
+		flow_evt_callback cb, void *quebuf_mem, void *task_mem, void *arg);
 
 /**
  * @brief Lisa Decode销毁

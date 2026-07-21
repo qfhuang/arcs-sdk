@@ -215,31 +215,7 @@ Kconfig 配置
        }
    }
 
-6. 播放进度
------------
-
-.. code-block:: c
-
-   static void progress_callback(app_player_t *player,
-                                 const app_player_progress_t *progress,
-                                 void *user_data) {
-       printf("position=%u ms", progress->position_ms);
-       if (progress->duration_known) {
-           printf(", duration=%u ms", progress->duration_ms);
-       }
-   }
-
-   /* interval_ms 为 0 时使用默认的 1000 ms；传入 NULL 关闭进度回调。 */
-   app_player_set_progress_callback(player, 0, progress_callback, NULL);
-
-进度按播放器已经处理的 PCM 数据计算，包含播放器主动跳过的低能量数据，表示媒体
-时间轴位置，适合 UI 展示；它可能比实际 DAC 播放位置提前一个硬件缓冲周期。
-PCM 流没有固定总时长，此时 ``duration_known`` 为 ``false``。周期进度会自动合并，
-队列繁忙时允许丢弃中间进度，慢回调不会累积待处理消息。
-替换或关闭进度回调时，已经开始执行的回调可能稍后结束；在该回调返回前，调用方
-仍需保证对应的 ``user_data`` 有效。
-
-7. 清理资源
+6. 清理资源
 -----------
 
 .. code-block:: c
@@ -283,8 +259,6 @@ PCM 流没有固定总时长，此时 ``duration_known`` 为 ``false``。周期�
      - 销毁播放器实例
    * - ``app_player_register_callback()``
      - 注册事件回调
-   * - ``app_player_set_progress_callback()``
-     - 设置或关闭播放进度回调
    * - ``app_player_play()``
      - 播放指定 URL
    * - ``app_player_play_ex()``

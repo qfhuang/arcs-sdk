@@ -4,9 +4,6 @@
 #ifdef PLATFORM_AP
 #include "venus_ap.h"
 #endif
-#ifdef VENUSA_PLATFORM
-#include "venusa_ap.h"
-#endif
 
 #ifndef INT16_MAX
 #define INT16_MAX (32767)
@@ -35,7 +32,7 @@ __attribute__((weak)) float lisa_volume_calc_multiplier(int8_t db)
 
 }
 
-#if defined(CSK6_PLATFORM) || defined(VENUSA_PLATFORM)
+#ifdef CSK6_PLATFORM
 _FAST_FUNC_RO
 #endif
 void amplifier_16bits(const int16_t *const pcm_in,

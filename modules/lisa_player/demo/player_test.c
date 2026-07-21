@@ -35,6 +35,7 @@ static lisa_semaphore_t *g_mem_thread_sem = NULL;
 // #define DEMO_URL_1                                                            \
 // 	"http://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/haier-ac/" \
 // 	"%E9%9D%92%E8%97%8F%E9%AB%98%E5%8E%9F.mp3"
+// #define DEMO_URL_1 \
 // #define DEMO_URL_1 "chinese.mp3"
 // #define DEMO_URL_1 "chinese.wav"
 // #define DEMO_URL_1 "https://audio.leting.io/ca326c78fc34de27134a7436c5f69338.mp3"
@@ -44,11 +45,13 @@ static lisa_semaphore_t *g_mem_thread_sem = NULL;
 // #define DEMO_URL_1                                                            \
 // 	"http://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/haier-ac/" \
 // 	"%E9%9D%92%E8%97%8F%E9%AB%98%E5%8E%9F.mp3"
-#define DEMO_URL_1                                                            \
+#define DEMO_URL_1 \
 	"http://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/haier-ac/" \
 	"%E9%9D%92%E8%97%8F%E9%AB%98%E5%8E%9F.mp3"
 // #define DEMO_URL_1 \
 // 	"http://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/haier-ac/test_audio_1.wav"
+// #define DEMO_URL_1                                                            \
+// 	"http://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/haier-ac/" \
 // #define DEMO_URL_1 "test_audio.wav"
 #define DEMO_URL_2                                                            \
 	"http://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/haier-ac/" \
@@ -323,7 +326,7 @@ int main(int argc, char *argv[])
 			printf("pcm_is_stop !!!!!\n");
 			break;
 		}
-
+		
 		if (is_eos) {
 			printf("lisa_player_write_pcm_data_eos : %d \n", nPlaySize);
 			rc = lisa_player_write_pcm_data(g_player, fileBuf + i, nPlaySize);

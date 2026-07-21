@@ -13,13 +13,19 @@ flow_ret demux_pre_proc_data(void *h);
 flow_ret demux_proc_data_seek(void *h, uint32_t ms);
 flow_ret demux_proc_hook(void *h, flow_ctl_state state);
 
-lisa_demux_t *lisa_demux_create(int id,
-								struct URLContext *url_ctx,
-								int format,
-								flow_evt_callback cb,
-								void *quebuf_mem,
-								void *task_mem,
-								void *arg)
+static uint32_t lisa_demux_calc_que_count(uint32_t quebuf_size)
+{
+	uint32_t que_count = queue_buf_calc_capacity(quebuf_size);
+	if (que_count == 0) {
+		return DEMUX_DATA_QUE_COUNT;
+	}
+
+	return que_count;
+}
+
+lisa_demux_t *lisa_demux_create(
+			struct URLContext *url_ctx, int format, flow_evt_callback cb, void *quebuf_mem,
+			uint32_t quebuf_size, void *task_mem, void *arg)
 {
 	LISA_PLY_LOGI(TAG, "lisa demux create [in]");
 
@@ -37,6 +43,10 @@ lisa_demux_t *lisa_demux_create(int id,
 		LISA_PLY_LOGE(TAG, "create parse format semaphore fail");
 		goto LISA_DEMUX_ERR;
 	}
+	if (quebuf_size == 0) {
+		LISA_PLY_LOGE(TAG, "invalid demux quebuf size");
+		goto LISA_DEMUX_ERR_SEM;
+	}
 
 	handle->m_url_ctx = url_ctx;
 	handle->m_cb = cb;
@@ -46,26 +56,26 @@ lisa_demux_t *lisa_demux_create(int id,
 	handle->m_complete = false;
 	handle->m_will_exit = false;
 
-	LISA_PLY_LOGI(TAG, "Demux Param [ %d %d %d %d %u ]",
-						DEMUX_DATA_QUE_COUNT,
-						DEMUX_DATA_QUE_SIZE,
-						DEMUX_DATA_TD_PRIORITY,
-						DEMUX_DATA_TD_STACK_SIZE,
-						DEMUX_DATA_YIELD_MAX);
+	uint32_t que_count = lisa_demux_calc_que_count(quebuf_size);
+	LISA_PLY_LOGI(TAG, "Demux Param [ %u %u max %u %d %d %u ]",
+							(unsigned int)que_count,
+							(unsigned int)quebuf_size,
+							(unsigned int)queue_buf_calc_capacity(quebuf_size),
+							DEMUX_DATA_TD_PRIORITY,
+							DEMUX_DATA_TD_STACK_SIZE,
+							(unsigned int)DEMUX_DATA_YIELD_MAX);
 
 	flow_func_t func = {0};
 	func.proc_func.pre_proc_data = demux_pre_proc_data;
 	func.proc_func.proc_data = demux_proc_data;
 	func.proc_func.proc_data_seek = demux_proc_data_seek;
 	func.proc_func.proc_hook = demux_proc_hook;
-	char demux_thread_name[32] = {0};
-	snprintf(demux_thread_name, sizeof(demux_thread_name), "%s_%d", "demux", id);
 	flow_attr_t attr = {
-			.name = demux_thread_name,
+			.name = "demux",
 			.yield_max = DEMUX_DATA_YIELD_MAX,
 			.que_addr = quebuf_mem,
-			.que_buf_size = DEMUX_DATA_QUE_SIZE,
-			.que_cap = DEMUX_DATA_QUE_COUNT,
+			.que_buf_size = quebuf_size,
+			.que_cap = que_count,
 			.td_priority = DEMUX_DATA_TD_PRIORITY,
 			.td_stack = task_mem,
 			.td_stack_size = DEMUX_DATA_TD_STACK_SIZE,
@@ -81,6 +91,7 @@ lisa_demux_t *lisa_demux_create(int id,
 	return handle;
 
 LISA_DEMUX_ERR_FLOW:
+LISA_DEMUX_ERR_SEM:
 	lisa_semaphore_delete((lisa_semaphore_t *)(handle->m_parse_fmt_sem));
 LISA_DEMUX_ERR:
 	lisa_mem_free(handle);

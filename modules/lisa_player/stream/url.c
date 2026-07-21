@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include "mem.h"
 
-#if !defined(CSK6_PLATFORM) && !defined(ARCS_PLATFORM) && !defined(VENUSA_PLATFORM)
+#if !defined(CSK6_PLATFORM) && !defined(ARCS_PLATFORM)
 #include "file.h"
 #endif
 
@@ -35,7 +35,9 @@ static const URLProtocol *getURLProtocol(const char *url)
 		return &ff_stream_protocol;
 #endif
 	} else {
-	#if (defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM) || defined(VENUSA_PLATFORM)) && !defined (LISA_PLAYER_FILE_FATFS)
+	#if defined(ARCS_PLATFORM) && defined (LISA_PLAYER_FILE_POSIX)
+		return &ff_file_protocol;
+	#elif (defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM)) && !defined (LISA_PLAYER_FILE_FATFS)
 		return NULL;
 	#else
 		return &ff_file_protocol;
@@ -72,7 +74,7 @@ URLContext *buildURLContext(const char *url, const char *param, int len)
 			context->param_len = len;
 		}
 #endif
-#if (!defined(CSK6_PLATFORM) && !defined(ARCS_PLATFORM) && !defined(VENUSA_PLATFORM)) || defined(LISA_PLAYER_FILE_FATFS)
+#if (!defined(CSK6_PLATFORM) && !defined(ARCS_PLATFORM)) || defined(LISA_PLAYER_FILE_FATFS) || (defined(ARCS_PLATFORM) && defined(LISA_PLAYER_FILE_POSIX))
 	} else if (protocol == &ff_file_protocol) {
 		context->priv_data = buildFileContext();
 #endif

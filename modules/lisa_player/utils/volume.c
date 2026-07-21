@@ -5,9 +5,6 @@
 #ifdef PLATFORM_AP
 #include "venus_ap.h"
 #endif
-#ifdef VENUSA_PLATFORM
-#include "venusa_ap.h"
-#endif
 
 static int8_t normalize_amp(const struct VolumeContext *const ctx, int8_t amp)
 {
@@ -60,7 +57,7 @@ static int8_t mute(struct VolumeContext *const ctx, int8_t is_mute)
 	return 0;
 }
 
-#if defined(CSK6_PLATFORM) || defined(VENUSA_PLATFORM)
+#ifdef CSK6_PLATFORM
 _FAST_FUNC_RO
 #endif
 static void process_16bits(

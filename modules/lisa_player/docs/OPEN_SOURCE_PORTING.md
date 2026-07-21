@@ -26,21 +26,12 @@ the Apache License 2.0. See the repository-level `LICENSE` and `NOTICE` files.
 Third-party source and binary dependencies retain their original licenses and
 must not be represented as Apache-2.0 components.
 
-## Authorization Gate
+## Authorization Behavior
 
-Legacy builds enabled an authorization check for non-CSK6, non-ARCS, and non-venusa
-platforms. That behavior is not appropriate as a default for a public source release
-because it makes the library time out unless a private challenge/response path is
-integrated.
-
-The gate is now controlled by:
-
-```sh
--DLISA_PLAYER_ENABLE_AUTH=ON|OFF
-```
-
-Open-source builds should use `OFF`. Internal legacy builds can use `ON` if the
-private authorization flow is still required.
+The authorization behavior remains compatible with the legacy implementation. On
+`CSK6_PLATFORM` and `ARCS_PLATFORM`, authorization is considered complete by default
+and no authorization timer is started. Other platforms retain the original
+authorization check and timer behavior.
 
 ## Third-Party Dependencies
 

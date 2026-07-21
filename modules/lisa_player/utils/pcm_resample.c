@@ -32,11 +32,7 @@ static int8_t resample_uninit(struct ResampleContext *const ctx)
 	speex_resampler_destroy(ctx->handle);
 	ctx->handle = NULL;
 	if (ctx->priv_data) {
-	#if defined(VENUSA_PLATFORM)
-		lisa_mem_sram_free(ctx->priv_data);
-	#else
 		lisa_mem_free(ctx->priv_data);
-	#endif
 		ctx->priv_data = NULL;
 	}
 	return 0;
@@ -57,11 +53,7 @@ static int resample_process2(struct ResampleContext *const ctx, const int16_t *i
 	if (ctx->priv_data_len > 0) {
 		if (ctx->priv_data_len + in_len > ctx->priv_data_capacity) {
 			ctx->priv_data_capacity = ctx->priv_data_len + in_len;
-		#if defined(VENUSA_PLATFORM)
-			ctx->priv_data = (uint8_t *)lisa_mem_sram_realloc(ctx->priv_data, ctx->priv_data_capacity);
-		#else
 			ctx->priv_data = (uint8_t *)lisa_mem_realloc(ctx->priv_data, ctx->priv_data_capacity);
-		#endif
 		}
 		memcpy(ctx->priv_data + ctx->priv_data_len, (uint8_t *)in, in_len);
 		ctx->priv_data_len += in_len;
@@ -71,7 +63,6 @@ static int resample_process2(struct ResampleContext *const ctx, const int16_t *i
 		in_ptr = in;
 		in_data_len = in_len;
 	}
-
 	const uint32_t in_len2 = in_data_len / ctx->sample_bytes; /* sample count per channel */
 	uint32_t in_len3 = in_len2;
 	uint32_t left_bytes = 0;
@@ -80,13 +71,9 @@ static int resample_process2(struct ResampleContext *const ctx, const int16_t *i
 		left_bytes = in_data_len - in_len3 * ctx->sample_bytes;
 		if (left_bytes > 0) {
 			if (!ctx->priv_data) {
-			#if defined(VENUSA_PLATFORM)
-				ctx->priv_data = (uint8_t *)lisa_mem_sram_alloc(left_bytes);
-			#else
 				ctx->priv_data = (uint8_t *)lisa_mem_alloc(left_bytes);
-			#endif
 			}
-			memmove(ctx->priv_data, ((uint8_t *)in_ptr) + in_data_len - left_bytes, left_bytes);
+			memmove(ctx->priv_data, in_ptr + in_data_len - left_bytes, left_bytes);
 		}
 		*out_len *= ctx->sample_bytes;
 	} else {

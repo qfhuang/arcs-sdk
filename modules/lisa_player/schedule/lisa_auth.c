@@ -17,16 +17,6 @@
 #define LISA_PLAYER_AUTH_HASH_LEN (32)
 #define LISA_PLAYER_RANDOM_BUFFER_LEN (16)
 
-#ifndef LISA_PLAYER_ENABLE_AUTH
-#define LISA_PLAYER_ENABLE_AUTH 0
-#endif
-
-#if LISA_PLAYER_ENABLE_AUTH && !defined(CSK6_PLATFORM) && !defined(ARCS_PLATFORM) && !defined(VENUSA_PLATFORM)
-#define LISA_PLAYER_AUTH_REQUIRED 1
-#else
-#define LISA_PLAYER_AUTH_REQUIRED 0
-#endif
-
 typedef struct lisa_auth_s
 {
     // 鉴权是否OK
@@ -43,7 +33,7 @@ typedef struct lisa_auth_s
 
 static lisa_auth_t *s_auth = NULL;
 
-#if LISA_PLAYER_AUTH_REQUIRED
+#if !defined(CSK6_PLATFORM) && !defined(ARCS_PLATFORM)
 static void __auth_timer_check_cb(void *arg)
 {
     if (s_auth) {
@@ -67,11 +57,16 @@ void lisa_player_auth_init()
         LISA_PLY_LOGE(TAG, "create auth inst fail");
         goto PLY_AUTH_FAIL;
     }
-    s_auth->m_auth_ok = !LISA_PLAYER_AUTH_REQUIRED;
+    // CSK6 默认已鉴权
+#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM)
+    s_auth->m_auth_ok = true;
+#else
+    s_auth->m_auth_ok = false;
+#endif
     s_auth->m_can_play = true;
 
     // CSK6 默认无鉴权, 不需要启动定时器
-#if LISA_PLAYER_AUTH_REQUIRED
+#if !defined(CSK6_PLATFORM) && !defined(ARCS_PLATFORM)
     s_auth->m_timer = lisa_timer_create(LISA_OS_TIMER_ONCE,
                                         __auth_timer_check_cb,
                                         (void *)s_auth,
@@ -111,7 +106,7 @@ void lisa_player_auth_uninit()
         }
 
         LISA_PLY_LOGD(TAG, "auth uninit s");
-    #if LISA_PLAYER_AUTH_REQUIRED
+    #if !defined(CSK6_PLATFORM) && !defined(ARCS_PLATFORM)
         if (s_auth->m_timer) {
             lisa_timer_delete(s_auth->m_timer);
         }
@@ -215,7 +210,7 @@ static char *__player_auth_hash(const char *const input)
 
 int lisa_player_auth_check(const char *const ciphertext, uint32_t ciphertext_size)
 {
-#if !LISA_PLAYER_AUTH_REQUIRED
+#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM)
     return 0;
 #endif
 	if (ciphertext == NULL || ciphertext_size == 0) return -1;

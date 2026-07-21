@@ -7,7 +7,7 @@ if(COMMAND listenai_library_named)
     file(GLOB_RECURSE PLATFORM_TRACK_SRC "./arcs_track.c")
 
     get_filename_component(LISA_PLAYER_SDK_MODULES_DIR
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+        "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
     get_filename_component(LISA_PLAYER_SDK_ROOT
         "${LISA_PLAYER_SDK_MODULES_DIR}/.." ABSOLUTE)
 

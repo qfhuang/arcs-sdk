@@ -117,7 +117,6 @@ Track 层需要完成：
 - ``coreHTTP``
 - ``http_ssl``
 - ``mbedtls``
-- ``libogg`` / ``libvorbis``（仅启用 OGG 时需要）
 - ALSA 或平台私有音频库
 
 ARCS SDK 构建中，相关 third-party 依赖由父级 SDK 模块提供，``lisa_player`` 不再

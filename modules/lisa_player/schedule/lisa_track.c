@@ -30,7 +30,7 @@ extern const ResampleContext resample_context_templet;
 int _track_open(ls_track_t *handle);
 int _track_close(ls_track_t *handle);
 
-#define LS_TRACK_INST_MAX_LEN (4)
+#define LS_TRACK_INST_MAX_LEN (3)
 
 static ls_track_t* s_tracks[LS_TRACK_INST_MAX_LEN] = { NULL, NULL, NULL };
 static volatile uint8_t s_track_ids = 0x00;
@@ -142,13 +142,6 @@ ls_track_t *lisa_track_create(const char *const card_name)
 		goto TRACK_MGR_ERR_BUILD_TRACK;
 	}
 	ARCS_platform_track_build((platform_track_t *)handle->m_track);
-#elif VENUSA_PLATFORM
-	handle->m_track = (audio_track_t *)lisa_mem_alloc(sizeof(platform_track_t));
-	if (!(handle->m_track)) {
-		LISA_PLY_LOGE(TRACK_TAG, "malloc platform track fail");
-		goto TRACK_MGR_ERR_BUILD_TRACK;
-	}
-	venusa_platform_track_build((platform_track_t *)handle->m_track);
 #else
 	handle->m_track = (audio_track_t *)lisa_mem_alloc(sizeof(file_track_t));
 	if (!(handle->m_track)) {

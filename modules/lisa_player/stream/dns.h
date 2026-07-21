@@ -2,7 +2,7 @@
 #define __DNS_H__
 
 #include <stdlib.h>
-#if defined(CSK6_PLATFORM) || defined(VENUSA_PLATFORM)
+#if defined(CSK6_PLATFORM)
 #include "sockets.h"
 #elif defined(ARCS_PLATFORM)
 #include "lwip/sockets.h"

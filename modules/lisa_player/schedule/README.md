@@ -20,8 +20,7 @@ playback, and platform track output into one controlled player lifecycle.
 - `lisa_play.c/.h`: creates and controls the play flow.
 - `lisa_track.c/.h`: owns the platform audio track instance and output ownership.
 - `micro_player.c/.h`: lightweight player path.
-- `lisa_auth.c/.h`: internal authorization gate, controlled by
-  `LISA_PLAYER_ENABLE_AUTH`.
+- `lisa_auth.c/.h`: internal authorization gate with the legacy platform behavior.
 
 ## Runtime Model
 

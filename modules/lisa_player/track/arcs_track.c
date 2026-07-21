@@ -1,4 +1,5 @@
 #include "lisa_mem.h"
+#include <string.h>
 #include "lisa_time.h"
 #include "lisa_mutex.h"
 #include "player_log.h"
@@ -7,8 +8,6 @@
 #include "lisa_typedef.h"
 #include "lisa_semaphore.h"
 #include "schedule/track/platform_track.h"
-
-#include <string.h>
 
 #define TAG "arcs-track"
 
@@ -64,7 +63,7 @@ typedef struct arcs_track_ctx {
 
 #define ARCS_DAC_USE_LITE_DAC 	(0)
 #define ARCS_DACE_USE_AP_DAC	(1)
-#define ARCS_DAC_SYNC_AUDIO_PLAY (1)
+#define ARCS_DAC_SYNC_AUDIO_PLAY (0)
 
 #if ARCS_DAC_USE_LITE_DAC
 #include "lite_dac.h"
@@ -218,7 +217,7 @@ static void __arcs_pcm_play_td(void *arg)
 				#if ARCS_DAC_SYNC_AUDIO_PLAY
 				w_ret = play_cfg->one_frame_size;
 				#endif
-
+			
 			#else
 				w_ret = listen_spk_write(ctx->buffer, play_cfg->one_frame_size);
 				// w_ret = lite_dac_write(ctx->buffer, play_cfg->one_frame_size, poxMAX_DELAY);
@@ -265,7 +264,7 @@ int arcs_track_init(struct audio_track_s *h, dev_config_t *out_cfg)
 
 	LISA_PLY_LOGD(TAG, "arcs track param, track buf: %d, play buf: %d, track td stack: %d",
 						ctx->play_cfg.ringbuffer_size, ctx->play_cfg.play_size, ARCS_TRACK_THREAD_STACK_SIZE);
-
+	
 	ctx->buffer = lisa_mem_sram_alloc(ctx->play_cfg.one_frame_size);
 	if (!(ctx->buffer)) {
 		goto ERR_INIT;

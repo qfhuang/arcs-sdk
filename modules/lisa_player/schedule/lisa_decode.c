@@ -13,12 +13,14 @@
 #include "utils/pcm_mixer.h"
 #include "utils/pcm_resample.h"
 #include "avformat/avformat.h"
+#ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
+#include "lisa_time.h"
+#endif
 
 #define TAG "decode"
 
-#ifndef DECODE_PREPARED_COUNT
-/** 定义Decode开始后多少帧数据算Prepared */
-#define DECODE_PREPARED_COUNT (8)
+#ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
+#define AUDIO_CACHE_LOG_INTERVAL_SEC (1U)
 #endif
 
 extern const ResampleContext resample_context_templet;
@@ -26,17 +28,54 @@ extern const ResampleContext resample_context_templet;
 flow_ret decode_proc_data(void *h);
 flow_ret decode_proc_hook(void *h, flow_ctl_state state);
 
-lisa_decode_t *lisa_decode_create(int id,
-								struct URLContext *url_ctx,
-								struct lisa_demux_t *demux,
-								int format,
-								int throw_time_ms,
-								ls_track_t *track,
-								flow_evt_callback cb,
-								void *quebuf_mem,
-								void *task_mem,
-								que_buf_get_param_t *quebuf_param,
-								void *arg)
+#ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
+static void decode_log_audio_cache(lisa_decode_t *handle, queue_buffer_t *demux_fifo)
+{
+	static uint32_t s_next_log_sec = 0U;
+	uint32_t now_sec = lisa_os_get_time();
+
+	if (now_sec < s_next_log_sec) {
+		return;
+	}
+	s_next_log_sec = now_sec + AUDIO_CACHE_LOG_INTERVAL_SEC;
+
+	queue_buffer_t *decode_fifo = NULL;
+	if (handle && handle->base.ctx) {
+		decode_fifo = handle->base.ctx->fifo;
+	}
+
+	int demux_bytes = demux_fifo ? queue_buf_data_size(demux_fifo) : 0;
+	int decode_bytes = decode_fifo ? queue_buf_data_size(decode_fifo) : 0;
+	uint32_t demux_size = demux_fifo ? demux_fifo->m_buf_size : 0U;
+	uint32_t decode_size = decode_fifo ? decode_fifo->m_buf_size : 0U;
+	uint32_t demux_percent = demux_size ? ((uint32_t)demux_bytes * 100U) / demux_size : 0U;
+	uint32_t decode_percent = decode_size ? ((uint32_t)decode_bytes * 100U) / decode_size : 0U;
+
+	LISA_PLY_LOGW(TAG,
+			"audio cache: demux=%d/%u bytes(%u%%) count=%u/%u/%u wait=%u/%u, "
+			"decode=%d/%u bytes(%u%%) count=%u/%u/%u wait=%u/%u",
+			demux_bytes,
+			(unsigned int)demux_size,
+			(unsigned int)demux_percent,
+			demux_fifo ? (unsigned int)demux_fifo->m_count : 0U,
+			demux_fifo ? (unsigned int)demux_fifo->m_capacity : 0U,
+			demux_fifo ? (unsigned int)demux_fifo->m_max_capacity : 0U,
+			demux_fifo ? (unsigned int)demux_fifo->m_put_sem_wait : 0U,
+			demux_fifo ? (unsigned int)demux_fifo->m_put_buf_sem_wait : 0U,
+			decode_bytes,
+			(unsigned int)decode_size,
+			(unsigned int)decode_percent,
+			decode_fifo ? (unsigned int)decode_fifo->m_count : 0U,
+			decode_fifo ? (unsigned int)decode_fifo->m_capacity : 0U,
+			decode_fifo ? (unsigned int)decode_fifo->m_max_capacity : 0U,
+			decode_fifo ? (unsigned int)decode_fifo->m_put_sem_wait : 0U,
+			decode_fifo ? (unsigned int)decode_fifo->m_put_buf_sem_wait : 0U);
+}
+#endif
+
+lisa_decode_t *lisa_decode_create(struct URLContext *url_ctx, struct lisa_demux_t *demux,
+		int format, int throw_time_ms, uint32_t prepared_count, ls_track_t *track,
+		flow_evt_callback cb, void *quebuf_mem, void *task_mem, void *arg)
 {
 	LISA_PLY_LOGI(TAG, "lisa decode create [in]");
 
@@ -64,11 +103,8 @@ lisa_decode_t *lisa_decode_create(int id,
 	handle->bits = 0;
 	handle->m_complete = false;
 
-#if defined(VENUSA_PLATFORM)
-	handle->m_resample_ctx = (struct ResampleContext *)lisa_mem_sram_alloc(sizeof(struct ResampleContext));
-#else
-	handle->m_resample_ctx = (struct ResampleContext *)lisa_mem_alloc(sizeof(struct ResampleContext));
-#endif
+	handle->m_resample_ctx =
+			(struct ResampleContext *)lisa_mem_alloc(sizeof(struct ResampleContext));
 	if (!(handle->m_resample_ctx)) {
 		LISA_PLY_LOGE(TAG, "create resample ctx fail");
 		goto LISA_DECODE_ERR_RESAMPLE_CREATE;
@@ -80,10 +116,14 @@ lisa_decode_t *lisa_decode_create(int id,
 	handle->m_cb = cb;
 	handle->m_arg = arg;
 	handle->m_dec_count = 0;
+	handle->m_prepared_count = prepared_count ? prepared_count : DECODE_PREPARED_COUNT;
 
-	handle->m_get_param = quebuf_param;
-	if ((handle->m_get_param->user_buf != NULL) && (handle->m_get_param->user_buf_size > 0)) {
-		memset(handle->m_get_param->user_buf, 0, handle->m_get_param->user_buf_size);
+	handle->m_get_param.user_buf_size = 4096;
+	handle->m_get_param.user_buf = lisa_mem_alloc(handle->m_get_param.user_buf_size);
+	handle->m_get_param.user_realloc = lisa_mem_realloc;
+	if (!(handle->m_get_param.user_buf)) {
+		LISA_PLY_LOGE(TAG, "malloc get param buf %d fail", handle->m_get_param.user_buf_size);
+		goto LISA_DECODE_ERR_GET_PARAM;
 	}
 
 	handle->m_decode_h = NULL;
@@ -91,14 +131,9 @@ lisa_decode_t *lisa_decode_create(int id,
 	handle->m_resample_init = false;
 	handle->m_resample_multi = 0;
 	handle->m_will_exit = false;
-	handle->m_dev_cfg = NULL;
-	handle->m_mixer_buf = NULL;
-	handle->m_mixer_buf_size = 0;
-	handle->m_resample_buf = NULL;
-	handle->m_resample_buf_size = 0;
 
-	LISA_PLY_LOGI(TAG, "Decode Param [ %d %d %d %d %d %u ]",
-						DECODE_PREPARED_COUNT,
+	LISA_PLY_LOGI(TAG, "Decode Param [ %u %d %d %d %d %u ]",
+						handle->m_prepared_count,
 						DECODE_DATA_QUE_COUNT,
 						DECODE_DATA_QUE_SIZE,
 						DECODE_DATA_TD_PRIORITY,
@@ -108,11 +143,8 @@ lisa_decode_t *lisa_decode_create(int id,
 	flow_func_t func = {0};
 	func.proc_func.proc_data = decode_proc_data;
 	func.proc_func.proc_hook = decode_proc_hook;
-
-	char decode_thread_name[32] = {0};
-	snprintf(decode_thread_name, sizeof(decode_thread_name), "%s_%d", "decode", id);
 	flow_attr_t attr = {
-			.name = decode_thread_name,
+			.name = "decode",
 			.yield_max = DECODE_DATA_YIELD_MAX,
 			.que_addr = quebuf_mem,
 			.que_buf_size = DECODE_DATA_QUE_SIZE,
@@ -132,11 +164,9 @@ lisa_decode_t *lisa_decode_create(int id,
 	return handle;
 
 LISA_DECODE_ERR_FLOW:
-#if defined(VENUSA_PLATFORM)
-	lisa_mem_sram_free(handle->m_resample_ctx);
-#else
+	lisa_mem_free(handle->m_get_param.user_buf);
+LISA_DECODE_ERR_GET_PARAM:
 	lisa_mem_free(handle->m_resample_ctx);
-#endif
 LISA_DECODE_ERR_RESAMPLE_CREATE:
 LISA_DECODE_ERR:
 	lisa_mem_free(handle);
@@ -159,27 +189,10 @@ void lisa_decode_destory(lisa_decode_t *h)
 		if (h->m_resample_init) {
 			h->m_resample_ctx->uninit(h->m_resample_ctx);
 		}
-#if defined(VENUSA_PLATFORM)
-		lisa_mem_sram_free(h->m_resample_ctx);
-#else
 		lisa_mem_free(h->m_resample_ctx);
-#endif
 	}
-
-	if (h->m_mixer_buf) {
-#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM) || defined(VENUSA_PLATFORM)
-		lisa_mem_sram_free(h->m_mixer_buf);
-#else
-		lisa_mem_free(h->m_mixer_buf);
-#endif
-	}
-
-	if (h->m_resample_buf) {
-#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM) || defined(VENUSA_PLATFORM)
-		lisa_mem_sram_free(h->m_resample_buf);
-#else
-		lisa_mem_free(h->m_resample_buf);
-#endif
+	if (h->m_get_param.user_buf) {
+		lisa_mem_free(h->m_get_param.user_buf);
 	}
 
 	lisa_mem_free(h);
@@ -271,7 +284,7 @@ int _parser_data_format(lisa_decode_t *h)
 			h->sample_rate = fmt->audioFormatContext.fmt_dest.samplerate;
 			h->channel = fmt->audioFormatContext.fmt_dest.channel;
 			h->bits = fmt->audioFormatContext.fmt_dest.bits;
-		} break;
+		} break;	
 	}
 
 	h->m_format_ready = true;
@@ -297,11 +310,8 @@ int _resample_ctx_init(lisa_decode_t *handle, uint32_t in_rate)
 	struct ResampleContext *resample_ctx = handle->m_resample_ctx;
 	struct dev_config_s *dev_cfg = lisa_track_get_dev_cfg(handle->m_track);
 
-	int ret = resample_ctx->init(resample_ctx,
-									dev_cfg->channel,
-									in_rate,
-									dev_cfg->sample_rate,
-									dev_cfg->quality);
+	int ret = resample_ctx->init(
+			resample_ctx, dev_cfg->channel, in_rate, dev_cfg->sample_rate, dev_cfg->quality);
 	if (ret != 0) {
 		LISA_PLY_LOGE(TAG, "resample ctx init fail");
 		if (handle->m_cb) {
@@ -376,12 +386,17 @@ flow_ret decode_proc_data(void *h)
 	}
 
 	int16_t len = 0;
-	// memset(handle->m_get_param->user_buf, 0, handle->m_get_param->user_buf_size);
+	memset(handle->m_get_param.user_buf, 0, handle->m_get_param.user_buf_size);
 
+#ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
+	if (handle->m_lisa_demux && handle->m_lisa_demux->base.ctx) {
+		decode_log_audio_cache(handle, handle->m_lisa_demux->base.ctx->fifo);
+	}
+#endif
 	// 从Demux获取数据
 	if (handle && handle->m_lisa_demux) {
 		int pick_ret = handle->m_lisa_demux->base.vt.data_func.pick_data(
-				&(handle->m_lisa_demux->base), &len, handle->m_get_param);
+				&(handle->m_lisa_demux->base), &len, &handle->m_get_param);
 		if (pick_ret != 0) {
 			// LISA_PLY_LOGE(TAG, "pop data fail from demux");
 			// Pop失败时, 返回0, 忽略此次操作
@@ -393,7 +408,7 @@ flow_ret decode_proc_data(void *h)
 		handle->m_complete = true;
 
 		// 没有达到Prepared数量就解码结束
-		if (handle->m_dec_count < DECODE_PREPARED_COUNT) {
+		if (handle->m_dec_count < handle->m_prepared_count) {
 			LISA_PLY_LOGW(TAG, "decode count %d not enough", handle->m_dec_count);
 			if (handle->m_cb) {
 				handle->m_cb(FLOW_DECODE, FLOW_EVT_AUDIO_START, 0, handle->m_arg);
@@ -439,20 +454,11 @@ flow_ret decode_proc_data(void *h)
 				return FLOW_RET_OK;
 			}
 
-			int decode_queue_remain_size = 0;
-			if (handle->m_dec_count <= DECODE_PREPARED_COUNT) {
-				// 获取Decode Queue剩余大小
-				decode_queue_remain_size = handle->base.vt.data_func.remain_buffer_size(&(handle->base));
-			}
-
 			// 调用解码接口
 			uint8_t *dec_out = NULL;
 			uint32_t dec_out_len = 0;
-			int dec_ret = handle->m_decode_ctx->decode(handle->m_decode_h,
-														handle->m_get_param->user_buf,
-														len,
-														&dec_out,
-														&dec_out_len);
+			int dec_ret = handle->m_decode_ctx->decode(
+					handle->m_decode_h, handle->m_get_param.user_buf, len, &dec_out, &dec_out_len);
 			// 释放解码前数据
 			// mempool_free(data);
 			// data = NULL;
@@ -476,7 +482,8 @@ flow_ret decode_proc_data(void *h)
 					if (parser_ret != 0) {
 						LISA_PLY_LOGE(TAG, "parser data format err");
 						if (handle->m_cb) {
-							handle->m_cb(FLOW_DECODE, FLOW_EVT_AUDIO_ERR, PLAYER_DECODE_FORMAT_ERR, handle->m_arg);
+							handle->m_cb(FLOW_DECODE, FLOW_EVT_AUDIO_ERR, PLAYER_DECODE_FORMAT_ERR,
+									handle->m_arg);
 						}
 						return FLOW_RET_ERR;
 					}
@@ -485,7 +492,7 @@ flow_ret decode_proc_data(void *h)
 				// throw data
 				if (handle->m_is_need_throw) {
 					if (handle->m_need_throw_len == 0) {
-						handle->m_need_throw_len =
+						handle->m_need_throw_len = 
 							(handle->sample_rate * handle->channel * handle->bits * handle->m_throw_time_ms) / (8 * 1000);
 						LISA_PLY_LOGD(TAG, "need throw data, len:%d time:%dms", handle->m_need_throw_len, handle->m_throw_time_ms);
 					}
@@ -499,10 +506,12 @@ flow_ret decode_proc_data(void *h)
 						return FLOW_RET_OK;
 					} else {
 						int data_offset = handle->m_need_throw_len - (handle->m_thrown_len - dec_out_len);
-						LISA_PLY_LOGD(TAG, "new dec out data, len:%d", dec_out_len);
 						// 新的数据长度
 						dec_out_len -= data_offset;
-						dec_out += data_offset;
+						LISA_PLY_LOGD(TAG, "new dec out data, len:%d", dec_out_len);
+						uint8_t *dec_out_new = (uint8_t *)mempool_malloc(dec_out_len);
+						memcpy(dec_out_new, dec_out + data_offset, dec_out_len);
+						dec_out = dec_out_new;
 						// 数据丢完以后重置标记位
 						handle->m_is_need_throw = false;
 					}
@@ -519,15 +528,13 @@ flow_ret decode_proc_data(void *h)
 				}
 
 				if (dec_out_len > 0) {
-					if (handle->m_dev_cfg == NULL) {
-						handle->m_dev_cfg = lisa_track_get_dev_cfg(handle->m_track);
-					}
-					struct dev_config_s *dev_cfg = handle->m_dev_cfg;
+					struct dev_config_s *dev_cfg = lisa_track_get_dev_cfg(handle->m_track);
 					uint32_t sample_count = (dec_out_len >> 1);
 
 					int8_t *mixer_in_data = (int8_t *)dec_out;  // 混音或者复制前数据
 					int8_t *mixer_out_data = mixer_in_data;  // 混音或者复制后数据
 					uint32_t mixer_len = dec_out_len;  // 混音或者复制后数据长度
+					bool has_mixer_or_copy = false;  // 标记是否混音
 
 					// Mixer/Copy
 					if (handle->channel == 2) {  // 双声道
@@ -535,20 +542,17 @@ flow_ret decode_proc_data(void *h)
 							// 数据为双声道, 设备支持双声道, 不作混音/复制处理
 						} else if (dev_cfg->channel == 1) {
 							// 数据为双声道, 设备支持单声道, 混音处理
+							has_mixer_or_copy = true;
 							// 混音后的数据长度
 							mixer_len = mixer_len >> 1;
-							// 申请混音缓冲区, 大小为混音后数据长度
-							if (handle->m_mixer_buf_size < mixer_len) {
-								#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM) || defined(VENUSA_PLATFORM)
-								handle->m_mixer_buf = (int8_t *)lisa_mem_sram_realloc(handle->m_mixer_buf, mixer_len);
-								#else
-								handle->m_mixer_buf = (int8_t *)lisa_mem_realloc(handle->m_mixer_buf, mixer_len);
-								#endif
-								handle->m_mixer_buf_size = mixer_len;
-							}
-							mixer_out_data = handle->m_mixer_buf;
+							#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM)
+							mixer_out_data = (int8_t *)lisa_mem_sram_alloc(mixer_len);
+							#else
+							mixer_out_data = (int8_t *)mempool_malloc(mixer_len);
+							#endif
 							// 转换数据是否正确
-							pcm_mixer_stereo((int16_t *)mixer_in_data, (int16_t *)mixer_out_data, sample_count);
+							pcm_mixer_stereo((int16_t *)mixer_in_data, (int16_t *)mixer_out_data,
+									sample_count);
 						} else {  // not support channel
 							LISA_PLY_LOGE(TAG, "invalid channel, data chl: %d, dev chl: %d",
 									handle->channel, dev_cfg->channel);
@@ -565,21 +569,15 @@ flow_ret decode_proc_data(void *h)
 							// 数据为单声道, 设备支持单声道, 不作混音/复制处理
 						} else if (dev_cfg->channel == 2) {
 							// 数据为单声道, 设备支持双声道, 复制处理
+							has_mixer_or_copy = true;
 							mixer_len = mixer_len << 1;
-							// 申请混音缓冲区, 大小为混音后数据长度
-							if (handle->m_mixer_buf_size < mixer_len) {
-								#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM) || defined(VENUSA_PLATFORM)
-								handle->m_mixer_buf = (int8_t *)lisa_mem_sram_realloc(handle->m_mixer_buf, mixer_len);
-								#else
-								handle->m_mixer_buf = (int8_t *)lisa_mem_realloc(handle->m_mixer_buf, mixer_len);
-								#endif
-								handle->m_mixer_buf_size = mixer_len;
-							}
-							mixer_out_data = handle->m_mixer_buf;
-
+							#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM)
+							mixer_out_data = (int8_t *)lisa_mem_sram_alloc(mixer_len);
+							#else
+							mixer_out_data = (int8_t *)mempool_malloc(mixer_len);
+							#endif
 							pcm_mixer_mono_to_stereo((int16_t *)mixer_in_data,
-														(int16_t *)mixer_out_data,
-														sample_count);
+									(int16_t *)mixer_out_data, sample_count);
 						} else {  // not support channel
 							LISA_PLY_LOGE(TAG, "invalid channel, data chl: %d, dev chl: %d",
 									handle->channel, dev_cfg->channel);
@@ -605,42 +603,24 @@ flow_ret decode_proc_data(void *h)
 					int8_t *resample_in_data = mixer_out_data;  // 重采样前数据
 					int8_t *resample_out_data = resample_in_data;  // 重采样后数据
 					uint32_t resample_len = mixer_len;  // 重采样后数据长度
+					bool has_resample = false;  // 标记是否采样
 
 					// Need resample
 					if (handle->sample_rate != dev_cfg->sample_rate) {
 						struct ResampleContext *resample_ctx = handle->m_resample_ctx;
 
+						// Malloc memory for resample
+						has_resample = true;
 						resample_len = mixer_len * handle->m_resample_multi;
-
-						if (handle->m_resample_buf_size < resample_len) {
-						#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM) || defined(VENUSA_PLATFORM)
-							handle->m_resample_buf = (int8_t *)lisa_mem_sram_realloc(handle->m_resample_buf, resample_len);
+						#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM)
+						resample_out_data = (int8_t *)lisa_mem_sram_alloc(resample_len);
 						#else
-							handle->m_resample_buf = (int8_t *)lisa_mem_realloc(handle->m_resample_buf, resample_len);
+						resample_out_data = (int8_t *)mempool_malloc(resample_len);
 						#endif
-							handle->m_resample_buf_size = resample_len;
-						}
-						resample_out_data = handle->m_resample_buf;
 
 						// Resample process
-						resample_ctx->process2(resample_ctx,
-												(int16_t *)resample_in_data,
-												mixer_len,
-												(int16_t *)resample_out_data,
-												&resample_len);
-					}
-
-					// 如果Decode次数小于等于DECODE_PREPARED_COUNT, 并且Decode Queue剩余大小小于重采样后数据长度, 则标记已Prepared
-					if (handle->m_dec_count <= DECODE_PREPARED_COUNT) {
-						if (decode_queue_remain_size < resample_len) {
-							LISA_PLY_LOGW(TAG, "remain: %d < decode: %d, mark ready", decode_queue_remain_size, resample_len);
-							// 通知外部已Prepared
-							if (handle->m_cb) {
-								handle->m_cb(FLOW_DECODE, FLOW_EVT_AUDIO_START, 0, handle->m_arg);
-							}
-						} else {
-							LISA_PLY_LOGV(TAG, "remain: %d >= decode: %d, not mark ready", decode_queue_remain_size, resample_len);
-						}
+						resample_ctx->process2(resample_ctx, (int16_t *)resample_in_data, mixer_len,
+								(int16_t *)resample_out_data, &resample_len);
 					}
 
 					// 后处理得到的数据存储Decode Queue
@@ -650,6 +630,20 @@ flow_ret decode_proc_data(void *h)
 					} else {
 						// LISA_PLY_LOGI(TAG, "push decode data to queue success");
 					}
+
+					// Release memory
+					#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM)
+					if (has_resample && resample_out_data) lisa_mem_sram_free(resample_out_data);
+					if (has_mixer_or_copy && mixer_out_data) lisa_mem_sram_free(mixer_out_data);
+					// int queue_len = handle->base.vt.data_func.data_length(&(handle->base));
+					// if (queue_len > DECODE_PREPARED_COUNT) {
+					// 	lisa_thread_set_priority(handle->base.ctx->td, DECODE_DATA_TD_PRIORITY - 1);
+					// }
+					#else
+					if (has_resample && resample_out_data) mempool_free(resample_out_data);
+					if (has_mixer_or_copy && mixer_out_data) mempool_free(mixer_out_data);
+					#endif
+
 				} else {
 					LISA_PLY_LOGI(TAG, "decode success, but data len %d is invalid", dec_out_len);
 				}
@@ -659,9 +653,9 @@ flow_ret decode_proc_data(void *h)
 		// }
 	}
 
-	if (handle->m_dec_count < DECODE_PREPARED_COUNT) {
+	if (handle->m_dec_count < handle->m_prepared_count) {
 		return FLOW_RET_OK;
-	} else if (handle->m_dec_count == DECODE_PREPARED_COUNT) {
+	} else if (handle->m_dec_count == handle->m_prepared_count) {
 		LISA_PLY_LOGI(TAG, "decode has ready");
 		// 通知外部已Prepared
 		if (handle->m_cb) {

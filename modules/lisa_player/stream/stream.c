@@ -6,7 +6,7 @@
 #define TAG "stream"
 
 // Ring buffer size
-#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM) || defined(VENUSA_PLATFORM)
+#if defined(CSK6_PLATFORM) || defined(ARCS_PLATFORM)
 #define LS_AV_STREAM_BUF_SIZE (16 * 1024)
 #else
 #ifndef LS_AV_STREAM_BUF_SIZE

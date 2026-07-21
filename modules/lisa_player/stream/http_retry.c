@@ -4,11 +4,34 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "lisa_thread.h"
 #include "player_log.h"
 
 #define TAG "http_retry"
 
+#ifndef HTTP_RETRY_REOPEN_MAX_COUNT
+#define HTTP_RETRY_REOPEN_MAX_COUNT 30
+#endif
+
+#ifndef HTTP_RETRY_REOPEN_INTERVAL_MS
+#define HTTP_RETRY_REOPEN_INTERVAL_MS 500
+#endif
+
 extern const URLProtocol ff_http_protocol;
+
+static int http_retry_need_reopen(URLContext *url_context, int result, int size, long file_size)
+{
+	if (result < 0) {
+		return 1;
+	}
+
+	if (result != size && file_size > 0) {
+		long pos = ff_http_protocol.url_get_file_pos(url_context);
+		return pos != file_size;
+	}
+
+	return 0;
+}
 
 static int http_read_retry(URLContext *h, unsigned char *buf, int size)
 {
@@ -21,34 +44,53 @@ static int http_read_retry(URLContext *h, unsigned char *buf, int size)
 	if (c->end_retry) return result;
 	int seekable = ff_http_protocol.url_seekable(&url_context);
 	long file_size = ff_http_protocol.url_get_file_size(&url_context);
-	if (result < 0) {
+	if (http_retry_need_reopen(&url_context, result, size, file_size)) {
 		if (seekable && file_size > 0) {
-			LISA_PLY_LOGW(TAG, "read_failed and retry");
-			goto READ_RETRY;
-		}
-	} else if (result != size) {
-		long pos = ff_http_protocol.url_get_file_pos(&url_context);
-		if (seekable && file_size > 0 && pos != file_size) {
-			LISA_PLY_LOGW(TAG, "read eof but not end");
+			LISA_PLY_LOGW(TAG, "read failed, reopen retry from pos %ld", current_pos);
 			goto READ_RETRY;
 		}
 	}
 	return result;
 
 READ_RETRY:
-	result = ff_http_protocol.url_open_retry(&url_context, current_pos);
-	if (0 == result) {
-		return ff_http_protocol.url_read(&url_context, buf, size);
-	} else {
-		return -1;
+	for (int retry_count = 1; retry_count <= HTTP_RETRY_REOPEN_MAX_COUNT; retry_count++) {
+		if (c->end_retry) {
+			return result;
+		}
+
+		result = ff_http_protocol.url_open_retry(&url_context, current_pos);
+		if (result == 0) {
+			result = ff_http_protocol.url_read(&url_context, buf, size);
+			if (!http_retry_need_reopen(&url_context, result, size, file_size)) {
+				if (retry_count > 1) {
+					LISA_PLY_LOGI(TAG, "reopen retry recovered at %d/%d",
+						      retry_count, HTTP_RETRY_REOPEN_MAX_COUNT);
+				}
+				return result;
+			}
+		}
+
+		LISA_PLY_LOGW(TAG, "reopen retry failed %d/%d, result=%d, pos=%ld",
+			      retry_count, HTTP_RETRY_REOPEN_MAX_COUNT, result, current_pos);
+
+		if (retry_count < HTTP_RETRY_REOPEN_MAX_COUNT && !c->end_retry) {
+			lisa_thread_mdelay(HTTP_RETRY_REOPEN_INTERVAL_MS);
+		}
 	}
-	return result;
+
+	LISA_PLY_LOGE(TAG, "reopen retry exceeded %d times, report read error",
+		      HTTP_RETRY_REOPEN_MAX_COUNT);
+	return -1;
 }
 
 static int http_retry_open(URLContext *h, const char *url, int flags)
 {
 	HttpContext *c = h->priv_data;
+	c->end_retry = 0;
 	c->context = buildNetContext();
+	if (c->context && h->http_read_retry_count > 0) {
+		c->context->read_retry_count = h->http_read_retry_count;
+	}
 	URLContext url_context;
 	url_context.priv_data = c->context;
 	url_context.param = h->param;
