@@ -134,7 +134,7 @@ static int arcs_sdmmc_probe(lisa_device_t *dev)
     /* 探测 SD/MMC 卡并配置 */
     int ret = sdmmc_hard_init();
     if (ret != 0) {
-        LISA_LOGE(LOG_TAG, "SD/MMC card detection failed: %d", ret);
+        // LISA_LOGE(LOG_TAG, "SD/MMC card detection failed: %d", ret);
         DEVICE_UNLOCK(priv);
         return LISA_DEVICE_ERR_IO;
     }

@@ -34,6 +34,9 @@ struct acmf_card {
     const acmf_ops_t *ops;
     void *ctx;
     int ref_count;
+    int io_ref_count;
+    bool close_pending;
+    bool pending_free;
     bool in_use;
 
     /* Linked list of handles attached to this card */
@@ -97,6 +100,7 @@ static struct {
 
     /* Thread safety */
     lisa_mutex_t *mutex;
+    lisa_mutex_t *io_mutex;
     bool initialized;
 } s_acmf;
 
@@ -106,6 +110,7 @@ static struct {
 
 static int open_card(acmf_card_t *card);
 static void close_card(acmf_card_t *card);
+static void complete_card_io_unlocked(acmf_card_t *card);
 static acmf_card_t *find_slot(void);
 static acmf_handle_t *find_handle_slot(void);
 static acmf_card_t *find_card_by_name_unlocked(const char *name);
@@ -249,6 +254,14 @@ int acmf_init(void)
         return -ENOMEM;
     }
 
+    s_acmf.io_mutex = lisa_mutex_create();
+    if (!s_acmf.io_mutex) {
+        lisa_mutex_delete(s_acmf.mutex);
+        s_acmf.mutex = NULL;
+        LISA_LOGE(TAG, "io mutex create failed");
+        return -ENOMEM;
+    }
+
     s_acmf.initialized = true;
     s_init_done = true;
 
@@ -320,7 +333,8 @@ int acmf_card_unregister(acmf_card_t *card)
 
     LISA_LOGI(TAG, "unregister '%s'", card->name);
 
-    /* Force close if still open (ignore ref_count on unregister) */
+    /* Force close if still open (ignore ref_count on unregister).  A write
+     * already in flight keeps the card storage alive until it exits. */
     if (card->ref_count > 0) {
         card->ref_count = 1;
         close_card(card);
@@ -337,7 +351,11 @@ int acmf_card_unregister(acmf_card_t *card)
     }
     card->handles = NULL;
 
-    memset(card, 0, sizeof(*card));
+    card->in_use = false;
+    card->pending_free = (card->io_ref_count > 0);
+    if (!card->pending_free) {
+        memset(card, 0, sizeof(*card));
+    }
 
     /* Re-evaluate default proxies that may have targeted this card */
     refresh_default_proxies_unlocked();
@@ -696,8 +714,8 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
         return -ENODEV;
     }
 
-    /* Keep the ACMF lock through conversion and the driver write.  Proxy
-     * migration can tear down these buffers and resamplers. */
+    /* Keep the ACMF lock through conversion.  The card I/O reference below
+     * keeps the driver context alive while the blocking write runs unlocked. */
     int (*write_fn)(void *, const int16_t *, int) = card->ops->write;
     void *ctx = card->ctx;
     audio_resampler_t *rs = handle->wr_resampler;
@@ -830,7 +848,18 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
         src_samples = n;
     }
 
+    /* Keep card lifetime protected, but do not hold the registry lock while
+     * the driver may block waiting for a playback DMA buffer. */
+    card->io_ref_count++;
+    ACMF_UNLOCK();
+
+    lisa_mutex_lock(s_acmf.io_mutex, -1);
     ret = write_fn(ctx, src, src_samples);
+    lisa_mutex_unlock(s_acmf.io_mutex);
+
+    ACMF_LOCK();
+    card->io_ref_count--;
+    complete_card_io_unlocked(card);
 
 write_done:
     if (temp_alloc1) lisa_mem_free(temp_alloc1);
@@ -1148,7 +1177,7 @@ int acmf_on_caps_changed(acmf_caps_changed_cb_t cb)
 static acmf_card_t *find_slot(void)
 {
     for (int i = 0; i < CONFIG_ACMF_MAX_CARDS; i++) {
-        if (!s_acmf.cards[i].in_use) {
+        if (!s_acmf.cards[i].in_use && !s_acmf.cards[i].pending_free) {
             return &s_acmf.cards[i];
         }
     }
@@ -1182,6 +1211,17 @@ static int open_card(acmf_card_t *card)
         LISA_LOGD(TAG, "'%s' ref_count++ -> %d", card->name, card->ref_count);
         return 0;
     }
+
+    /* A previous handle dropped the last reference while a write was still
+     * using the card.  The driver remains open until that write completes,
+     * so reuse the live card instead of reopening it concurrently. */
+    if (card->close_pending && card->io_ref_count > 0) {
+        card->close_pending = false;
+        card->ref_count = 1;
+        LISA_LOGD(TAG, "'%s' close cancelled by new handle", card->name);
+        return 0;
+    }
+
     if (!card->ops->open) {
         return -ENOTSUP;
     }
@@ -1209,10 +1249,37 @@ static void close_card(acmf_card_t *card)
         return;
     }
 
+    if (card->io_ref_count > 0) {
+        card->close_pending = true;
+        LISA_LOGD(TAG, "'%s' close deferred (%d I/O active)",
+                  card->name, card->io_ref_count);
+        return;
+    }
+
     if (card->ops->close) {
         card->ops->close(card->ctx);
     }
     LISA_LOGI(TAG, "'%s' closed", card->name);
+}
+
+/* Must be called with ACMF_LOCK held. */
+static void complete_card_io_unlocked(acmf_card_t *card)
+{
+    if (!card || card->io_ref_count != 0) {
+        return;
+    }
+
+    if (card->close_pending && card->ref_count == 0) {
+        if (card->ops && card->ops->close) {
+            card->ops->close(card->ctx);
+        }
+        card->close_pending = false;
+        LISA_LOGI(TAG, "'%s' closed", card->name);
+    }
+
+    if (card->pending_free) {
+        memset(card, 0, sizeof(*card));
+    }
 }
 
 /**
