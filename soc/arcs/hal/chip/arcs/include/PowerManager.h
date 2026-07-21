@@ -202,12 +202,12 @@ typedef enum _pmu_sleep_trigger {
 
 
 /**
- * @brief Snapshot REG_SYSRST_STATUS into RAM and clear the hardware bits.
+ * @brief Snapshot REG_SYSRST_STATUS into local RAM.
  *
  * Must be called once during SystemInit (after SystemInit_Copy so globals
- * are valid). Subsequent HAL_PMU_GetSysResetCause() calls read the cached
- * snapshot; the hardware register is cleared so the next reset cycle
- * starts from a clean state.
+ * are valid). When CONFIG_ARCS_CLEAR_SYS_RESET_REASON is enabled, the
+ * hardware bits are cleared after the snapshot. AP leaves them intact by
+ * default so CP can read the shared register; CP clears them by default.
  */
 void HAL_PMU_SnapshotResetCause(void);
 
@@ -216,8 +216,8 @@ void HAL_PMU_SnapshotResetCause(void);
  * @brief Get the system reset cause captured at SystemInit.
  *
  * Returns the reset source latched into the SDK snapshot by
- * HAL_PMU_SnapshotResetCause(). The underlying hardware register has
- * already been cleared by then.
+ * HAL_PMU_SnapshotResetCause(). The underlying hardware register is cleared
+ * only when CONFIG_ARCS_CLEAR_SYS_RESET_REASON is enabled.
  *
  * @return The reset source as defined in pmu_rstsrc_t.
  */

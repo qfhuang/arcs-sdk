@@ -12,6 +12,15 @@ config SOC_HAS_NPU
 		SoC 集成 NPU（神经网络处理单元）。
 		由具体型号的 defconfig 自动设置，无需手动开启。
 
+config ARCS_CLEAR_SYS_RESET_REASON
+	bool "Clear system reset reason after snapshot"
+	default n if ARCS_AP_CORE
+	default y if ARCS_CP_CORE
+	help
+		Clear the shared AON reset-reason register after taking the local
+		snapshot. In dual-core builds CP owns the clear by default so AP
+		cannot erase the reset reason before CP reads it.
+
 rsource "../common/Kconfig.mem.arcs"
 
 rsource "hal/Kconfig"

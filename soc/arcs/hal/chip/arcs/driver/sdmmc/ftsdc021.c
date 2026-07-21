@@ -1466,11 +1466,11 @@ ftsdc021_set_bus_speed_mode(u8 ip_idx, u8 speed)
     if (speed < 4) {
         if (speed < 1) {
             SDHost[ip_idx].Card->max_dtr = 25000000; // << speed; tiger debug
-        } else if (speed < 2){ /* current controller stable @ max 130 MHz */
-#if CONFIG_ARCS_HAL_SDMMC_SDNAND_COMPAT
-            SDHost[ip_idx].Card->max_dtr = 50000000;
-#else
-            SDHost[ip_idx].Card->max_dtr = 100000000;
+        } else if (speed < 2){
+            SDHost[ip_idx].Card->max_dtr = UHS_SDR25_MAX_DTR;
+#if !CONFIG_ARCS_HAL_SDMMC_SDNAND_COMPAT
+            if (SDHost[ip_idx].Card->CardType == MEMORY_CARD_TYPE_MMC)
+                SDHost[ip_idx].Card->max_dtr = 100000000;
 #endif
         } else if (speed < 3){
 #if CONFIG_ARCS_HAL_SDMMC_SDNAND_COMPAT

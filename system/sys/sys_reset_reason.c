@@ -17,9 +17,8 @@ sys_reset_reason_t sys_reset_reason_get(void)
 }
 
 /*
- * Idempotent guard：snapshot 是 destructive 操作（读寄存器并清硬件），
- * 必须只执行一次。重复调用会读到已被清零的硬件，把 boot 时的 cause
- * 覆盖成 0，让后续 sys_reset_reason_get() 永远丢失复位原因。
+ * Idempotent guard：配置清硬件时 snapshot 是 destructive 操作；即使不清，
+ * 也只保留启动早期的第一次快照，避免后续状态覆盖本次复位原因。
  */
 void sys_reset_reason_snapshot(void)
 {

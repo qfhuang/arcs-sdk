@@ -24,26 +24,26 @@
 
 /*
  * REG_SYSRST_STATUS is W1C and AON-latched: bits stay set until software
- * writes 1 to clear. Boot reads it for reboot-cnt / cold-boot decisions
- * but does not clear, so the SDK takes ownership: SystemInit() calls
- * HAL_PMU_SnapshotResetCause() right after SystemInit_Copy() to latch
- * the value into RAM and clear the hardware register. Application code
- * then calls HAL_PMU_GetSysResetCause() to read the snapshot.
+ * writes 1 to clear. Each core snapshots it into local RAM. CP clears the
+ * shared register by default after its snapshot; AP leaves it intact so CP
+ * cannot lose the reset reason before taking its own snapshot.
  */
 static uint32_t s_sysrst_snapshot;
 
 void HAL_PMU_SnapshotResetCause(void)
 {
     s_sysrst_snapshot = IP_AON_CTRL->REG_SYSRST_STATUS.all;
+#if CONFIG_ARCS_CLEAR_SYS_RESET_REASON
     IP_AON_CTRL->REG_SYSRST_STATUS.all = s_sysrst_snapshot;
+#endif
 }
 
 /**
  * @brief Get the system reset cause captured at SystemInit.
  *
  * Returns the reset source latched at boot time. The hardware register
- * has been cleared by HAL_PMU_SnapshotResetCause(); this read returns
- * the cached snapshot.
+ * may have been cleared by HAL_PMU_SnapshotResetCause(), depending on
+ * CONFIG_ARCS_CLEAR_SYS_RESET_REASON; this read returns the cached snapshot.
  *
  * @return The reset source as defined in pmu_rstsrc_t.
  */

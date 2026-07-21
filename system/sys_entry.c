@@ -90,9 +90,8 @@ __attribute__((weak, noreturn)) void system_entry(void)
     /* 芯片底层必须要的初始化 */
     soc_init();
 
-    /* 在任何 SYS_INIT hook 之前快照复位原因并清硬件寄存器，
-     * 让应用层 sys_reset_reason_get() 能拿到本次复位原因。
-     * boot 阶段只读不清，清除责任在这里接管。 */
+    /* 在任何 SYS_INIT hook 之前快照复位原因。是否清共享硬件寄存器由
+     * CONFIG_ARCS_CLEAR_SYS_RESET_REASON 决定，AP 默认不清、CP 默认清。 */
     sys_reset_reason_snapshot();
 
 #if CONFIG_SYS_INIT
