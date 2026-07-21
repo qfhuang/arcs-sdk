@@ -138,6 +138,11 @@ void soc_init(void)
 #if CONFIG_SOC_EARLY_LOG
     soc_early_log_init();
 #endif
+#if CONFIG_ARCS_BUCK_CONFIG_ENABLE
+    /* Lower the internal VCORE LDO so the external CORE Buck takes over. */
+    IP_AON_CTRL->REG_AON_TUNE1.bit.TUNE_LDOCORE = CONFIG_ARCS_BUCK_VCORE_LDO_TUNE_CODE;
+    IP_AON_CTRL->REG_EFU_LOAD_REG.bit.LDEFU_TUNE_LDOCORE = 1U;
+#endif
 
     /* --- Cache (D-cache only; I-cache moved to soc_pre_init) --- */
 #if CONFIG_DCACHE_ENABLE
