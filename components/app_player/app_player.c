@@ -274,26 +274,39 @@ static uint32_t __alloc_player_id(void)
 /**
  * @brief 将lisa_player事件转换为app_player事件
  * @param evt lisa_player事件
- * @return app_player事件
+ * @param app_evt 转换后的 app_player 事件
+ * @return true 表示该事件需要通知用户
  */
-static app_player_event_t __convert_player_evt_to_app_event(PlayerEvt evt)
+static bool __convert_player_evt_to_app_event(PlayerEvt evt, app_player_event_t *app_evt)
 {
+    if (!app_evt) {
+        return false;
+    }
+
     switch (evt) {
         case PLAYER_EVT_PREPARED:
-            return APP_PLAYER_EVENT_PREPARED;
+            *app_evt = APP_PLAYER_EVENT_PREPARED;
+            return true;
         case PLAYER_EVT_PLAYING:
-            return APP_PLAYER_EVENT_PLAYING;
+            *app_evt = APP_PLAYER_EVENT_PLAYING;
+            return true;
         case PLAYER_EVT_PAUSED:
-            return APP_PLAYER_EVENT_PAUSED;
+            *app_evt = APP_PLAYER_EVENT_PAUSED;
+            return true;
         case PLAYER_EVT_STOPED:
-            return APP_PLAYER_EVENT_STOPPED;
+            *app_evt = APP_PLAYER_EVENT_STOPPED;
+            return true;
         case PLAYER_EVT_PLAYBACK_COMPLETE:
-            return APP_PLAYER_EVENT_COMPLETED;
+            *app_evt = APP_PLAYER_EVENT_COMPLETED;
+            return true;
         case PLAYER_EVT_SEEK_COMPLETE:
-            return APP_PLAYER_EVENT_SEEK_COMPLETE;
+            *app_evt = APP_PLAYER_EVENT_SEEK_COMPLETE;
+            return true;
         case PLAYER_EVT_ERROR:
+            *app_evt = APP_PLAYER_EVENT_ERROR;
+            return true;
         default:
-            return APP_PLAYER_EVENT_ERROR;
+            return false;
     }
 }
 
@@ -315,12 +328,19 @@ void __enqueue_callback_event(app_player_t *player, app_player_event_t event)
         return;
     }
 
+    evt->type = CALLBACK_ITEM_EVENT;
     evt->event = event;
     evt->next = NULL;
 
     // 加入队列
     callback_queue_t *queue = player->cb_queue;
     PLAYER_MUTEX_LOCK(queue->lock, LISA_OS_WAIT_FOREVER);
+
+    if (!queue->running) {
+        PLAYER_MUTEX_UNLOCK(queue->lock);
+        lisa_mem_free(evt);
+        return;
+    }
 
     if (queue->tail) {
         queue->tail->next = evt;
@@ -333,6 +353,73 @@ void __enqueue_callback_event(app_player_t *player, app_player_event_t event)
 
     // 通知回调线程
     lisa_semaphore_give(queue->sem);
+}
+
+void __enqueue_progress_callback(app_player_t *player, uint32_t position_ms, uint32_t duration_ms)
+{
+    if (!player || !player->cb_queue) {
+        return;
+    }
+
+    callback_queue_t *queue = player->cb_queue;
+    PLAYER_MUTEX_LOCK(queue->lock, LISA_OS_WAIT_FOREVER);
+
+    bool notify = false;
+    if (queue->running) {
+        callback_event_t *item = &queue->progress_item;
+        item->type = CALLBACK_ITEM_PROGRESS;
+        item->progress.position_ms = position_ms;
+        item->progress.duration_ms = duration_ms;
+        item->progress.duration_known = duration_ms > 0;
+
+        if (!queue->progress_queued) {
+            item->next = NULL;
+            if (queue->tail) {
+                queue->tail->next = item;
+            } else {
+                queue->head = item;
+            }
+            queue->tail = item;
+            queue->progress_queued = true;
+            notify = true;
+        }
+    }
+
+    PLAYER_MUTEX_UNLOCK(queue->lock);
+    if (notify) {
+        lisa_semaphore_give(queue->sem);
+    }
+}
+
+static void __discard_pending_progress(app_player_t *player)
+{
+    if (!player || !player->cb_queue) {
+        return;
+    }
+
+    callback_queue_t *queue = player->cb_queue;
+    PLAYER_MUTEX_LOCK(queue->lock, LISA_OS_WAIT_FOREVER);
+
+    callback_event_t **current = &queue->head;
+    while (*current) {
+        if (*current == &queue->progress_item) {
+            *current = queue->progress_item.next;
+            if (queue->tail == &queue->progress_item) {
+                queue->tail = NULL;
+                callback_event_t *tail = queue->head;
+                while (tail && tail->next) {
+                    tail = tail->next;
+                }
+                queue->tail = tail;
+            }
+            queue->progress_item.next = NULL;
+            queue->progress_queued = false;
+            break;
+        }
+        current = &(*current)->next;
+    }
+
+    PLAYER_MUTEX_UNLOCK(queue->lock);
 }
 
 /**
@@ -348,22 +435,44 @@ static void __callback_thread_func(void *arg)
 
     callback_queue_t *queue = player->cb_queue;
 
+    PLAYER_MUTEX_LOCK(queue->lock, LISA_OS_WAIT_FOREVER);
+    queue->task_handle = xTaskGetCurrentTaskHandle();
+    PLAYER_MUTEX_UNLOCK(queue->lock);
+
     LISA_LOGI(TAG, "Callback thread started for player[%d] %s", player->id, player->name);
 
-    while (queue->running) {
+    while (1) {
         // 等待事件
         if (lisa_semaphore_take(queue->sem, LISA_OS_WAIT_FOREVER) != 0) {
             continue;
+        }
+
+        PLAYER_MUTEX_LOCK(queue->lock, LISA_OS_WAIT_FOREVER);
+        bool running = queue->running;
+        PLAYER_MUTEX_UNLOCK(queue->lock);
+        if (!running) {
+            break;
         }
 
         while (1) {
             // 从队列取出事件
             PLAYER_MUTEX_LOCK(queue->lock, LISA_OS_WAIT_FOREVER);
             callback_event_t *evt = queue->head;
+            callback_item_type_t type = CALLBACK_ITEM_EVENT;
+            app_player_event_t event = APP_PLAYER_EVENT_ERROR;
+            app_player_progress_t progress = {0};
             if (evt) {
                 queue->head = evt->next;
                 if (!queue->head) {
                     queue->tail = NULL;
+                }
+                type = evt->type;
+                if (type == CALLBACK_ITEM_PROGRESS) {
+                    progress = evt->progress;
+                    queue->progress_queued = false;
+                    queue->progress_item.next = NULL;
+                } else {
+                    event = evt->event;
                 }
             }
             PLAYER_MUTEX_UNLOCK(queue->lock);
@@ -374,21 +483,64 @@ static void __callback_thread_func(void *arg)
 
             // 读取回调信息
             PLAYER_MUTEX_LOCK(player->cb_map.lock, LISA_OS_WAIT_FOREVER);
-            app_player_event_cb_t cb = player->cb_map.callback;
-            void *user_data = player->cb_map.user_data;
+            app_player_event_cb_t event_cb = player->cb_map.callback;
+            app_player_progress_cb_t progress_cb = player->cb_map.progress_callback;
+            void *user_data = type == CALLBACK_ITEM_PROGRESS ?
+                    player->cb_map.progress_user_data : player->cb_map.user_data;
             PLAYER_MUTEX_UNLOCK(player->cb_map.lock);
 
             // 调用用户回调（不持锁）
-            if (cb) {
-                cb(player, evt->event, user_data);
+            if (type == CALLBACK_ITEM_PROGRESS) {
+                if (progress_cb) {
+                    progress_cb(player, &progress, user_data);
+                }
+            } else if (event_cb) {
+                event_cb(player, event, user_data);
             }
 
             // 释放事件内存
-            lisa_mem_free(evt);
+            if (type == CALLBACK_ITEM_EVENT) {
+                lisa_mem_free(evt);
+            }
         }
     }
 
     LISA_LOGI(TAG, "Callback thread stopped for player[%d] %s", player->id, player->name);
+    lisa_semaphore_give(queue->exit_sem);
+}
+
+static bool __is_callback_thread(app_player_t *player)
+{
+    if (!player || !player->cb_queue) {
+        return false;
+    }
+
+    callback_queue_t *queue = player->cb_queue;
+    PLAYER_MUTEX_LOCK(queue->lock, LISA_OS_WAIT_FOREVER);
+    bool is_callback_thread = queue->task_handle == xTaskGetCurrentTaskHandle();
+    PLAYER_MUTEX_UNLOCK(queue->lock);
+    return is_callback_thread;
+}
+
+static bool __stop_callback_thread(app_player_t *player)
+{
+    if (!player || !player->cb_queue || !player->cb_thread) {
+        return true;
+    }
+
+    if (__is_callback_thread(player)) {
+        return false;
+    }
+
+    callback_queue_t *queue = player->cb_queue;
+    PLAYER_MUTEX_LOCK(queue->lock, LISA_OS_WAIT_FOREVER);
+    queue->running = false;
+    PLAYER_MUTEX_UNLOCK(queue->lock);
+
+    lisa_semaphore_give(queue->sem);
+    lisa_semaphore_take(queue->exit_sem, LISA_OS_WAIT_FOREVER);
+    player->cb_thread = NULL;
+    return true;
 }
 
 // 注意：__inner_player_pause/resume/stop, __execute_focus_loss_policy,
@@ -490,9 +642,23 @@ static void __app_player_upper_callback_handler(app_player_t *player, PlayerEvt 
 #endif
 
     // === App 层职责 3: 事件转换和通知用户 ===
+    switch (evt) {
+        case PLAYER_EVT_PLAYING:
+        case PLAYER_EVT_PAUSED:
+        case PLAYER_EVT_STOPED:
+        case PLAYER_EVT_SEEKING:
+        case PLAYER_EVT_SEEK_COMPLETE:
+        case PLAYER_EVT_ERROR:
+            __discard_pending_progress(player);
+            break;
+        default:
+            break;
+    }
     if (should_notify_user) {
-        app_player_event_t app_evt = __convert_player_evt_to_app_event(evt);
-        __enqueue_callback_event(player, app_evt);
+        app_player_event_t app_evt;
+        if (__convert_player_evt_to_app_event(evt, &app_evt)) {
+            __enqueue_callback_event(player, app_evt);
+        }
     }
 }
 
@@ -562,6 +728,8 @@ app_player_t *app_player_create(const char *name)
     }
     player->cb_map.callback = NULL;
     player->cb_map.user_data = NULL;
+    player->cb_map.progress_callback = NULL;
+    player->cb_map.progress_user_data = NULL;
     player->core_upper_callback = NULL;
 
     // 创建准备信号量
@@ -628,9 +796,16 @@ app_player_t *app_player_create(const char *name)
         goto _err;
     }
 
+    player->cb_queue->exit_sem = lisa_semaphore_create(1);
+    if (!player->cb_queue->exit_sem) {
+        LISA_LOGE(TAG, "Create failed: callback exit semaphore create failed");
+        goto _err;
+    }
+
     player->cb_queue->head = NULL;
     player->cb_queue->tail = NULL;
     player->cb_queue->running = true;
+    player->cb_queue->progress_item.type = CALLBACK_ITEM_PROGRESS;
 
     // 创建回调处理线程
     char thread_name[32];
@@ -652,18 +827,12 @@ app_player_t *app_player_create(const char *name)
     // 初始化 core 层，设置回调链
     if (app_player_core_init(player, __app_player_upper_callback_handler) != 0) {
         LISA_LOGE(TAG, "Create failed: app_player_core_init failed");
-        player->cb_queue->running = false;
-        lisa_semaphore_give(player->cb_queue->sem); // 唤醒线程退出
-        player->cb_thread = NULL;
         goto _err;
     }
 
     // 注册实例到全局链表
     if (__register_player_instance(player) != 0) {
         LISA_LOGE(TAG, "Create failed: register instance failed");
-        player->cb_queue->running = false;
-        lisa_semaphore_give(player->cb_queue->sem); // 唤醒线程退出
-        player->cb_thread = NULL;
         goto _err;
     }
 
@@ -681,6 +850,7 @@ app_player_t *app_player_create(const char *name)
 
 _err:
     // 统一错误处理：按相反顺序清理资源
+    __stop_callback_thread(player);
 #ifdef CONFIG_APP_PLAYER_AUDIO_FOCUS
     if (player->focus_cb_lock) {
         PLAYER_MUTEX_DELETE(player->focus_cb_lock);
@@ -688,6 +858,17 @@ _err:
 #endif
 
     if (player->cb_queue) {
+        callback_event_t *evt = player->cb_queue->head;
+        while (evt) {
+            callback_event_t *next = evt->next;
+            if (evt != &player->cb_queue->progress_item) {
+                lisa_mem_free(evt);
+            }
+            evt = next;
+        }
+        if (player->cb_queue->exit_sem) {
+            lisa_semaphore_delete(player->cb_queue->exit_sem);
+        }
         if (player->cb_queue->sem) {
             lisa_semaphore_delete(player->cb_queue->sem);
         }
@@ -766,6 +947,54 @@ int app_player_register_callback(app_player_t *player, app_player_event_cb_t eve
     return APP_PLAYER_OK;
 }
 
+int app_player_set_progress_callback(app_player_t *player,
+                                     uint32_t interval_ms,
+                                     app_player_progress_cb_t callback,
+                                     void *user_data)
+{
+    if (!player) {
+        LISA_LOGE(TAG, "Set progress callback failed: player is NULL");
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    if (callback && interval_ms > 0 && interval_ms < APP_PLAYER_PROGRESS_MIN_INTERVAL_MS) {
+        LISA_LOGE(TAG, "Set progress callback failed: interval %u is less than %u ms",
+                  interval_ms, APP_PLAYER_PROGRESS_MIN_INTERVAL_MS);
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    uint32_t effective_interval = callback ? interval_ms : 0;
+    if (callback && effective_interval == 0) {
+        effective_interval = APP_PLAYER_PROGRESS_DEFAULT_INTERVAL_MS;
+    }
+
+    __discard_pending_progress(player);
+
+    PLAYER_MUTEX_LOCK(player->cb_map.lock, LISA_OS_WAIT_FOREVER);
+    app_player_progress_cb_t previous_callback = player->cb_map.progress_callback;
+    void *previous_user_data = player->cb_map.progress_user_data;
+    player->cb_map.progress_callback = callback;
+    player->cb_map.progress_user_data = callback ? user_data : NULL;
+    PLAYER_MUTEX_UNLOCK(player->cb_map.lock);
+
+    PlayerErr ret = lisa_player_set_progress_interval(player->hld, effective_interval);
+    if (ret != PLAYER_OK) {
+        PLAYER_MUTEX_LOCK(player->cb_map.lock, LISA_OS_WAIT_FOREVER);
+        player->cb_map.progress_callback = previous_callback;
+        player->cb_map.progress_user_data = previous_user_data;
+        PLAYER_MUTEX_UNLOCK(player->cb_map.lock);
+        LISA_LOGE(TAG, "Set progress callback failed: lisa_player error %d", ret);
+        return ret == PLAYER_INVALID_PARAM ?
+                APP_PLAYER_ERR_INVALID_PARAM : APP_PLAYER_ERR_INVALID_STATE;
+    }
+
+    if (!callback) {
+        __discard_pending_progress(player);
+    }
+
+    return APP_PLAYER_OK;
+}
+
 // 注意：__player_prepare_check 已移到 app_player_core.c 作为 app_player_core_prepare_check
 
 /**
@@ -798,6 +1027,8 @@ int app_player_play_ex(app_player_t *player, const app_player_play_opt_t *opt)
     }
 
     PLAYER_MUTEX_LOCK(player->operation_lock, LISA_OS_WAIT_FOREVER);
+
+    __discard_pending_progress(player);
 
 #ifdef CONFIG_APP_PLAYER_AUDIO_FOCUS
     // 检查当前播放状态，如果已经在播放/准备中，先停止
@@ -1079,6 +1310,8 @@ int app_player_reset(app_player_t *player)
     }
 
     PLAYER_MUTEX_LOCK(player->operation_lock, LISA_OS_WAIT_FOREVER);
+
+    __discard_pending_progress(player);
 
     LISA_LOGI(TAG, "Reset: %s", player->name);
 
@@ -1408,6 +1641,8 @@ int app_player_play_stream(app_player_t *player, uint32_t sample_rate, uint8_t c
 
     PLAYER_MUTEX_LOCK(player->operation_lock, LISA_OS_WAIT_FOREVER);
 
+    __discard_pending_progress(player);
+
     // 调用 core 层流式播放（PA控制由PLAYING事件回调处理）
     int ret = app_player_core_play_stream(player, sample_rate, channels, bits);
     if (ret != 0) {
@@ -1552,20 +1787,30 @@ int app_player_destroy(app_player_t *player)
 
     LISA_LOGI(TAG, "Destroying player: %s (id=%u)", player->name, player->id);
 
+    if (__is_callback_thread(player)) {
+        LISA_LOGE(TAG, "Destroy failed: cannot destroy player from its callback thread");
+        return APP_PLAYER_ERR_INVALID_STATE;
+    }
+
 #ifdef CONFIG_APP_PLAYER_AUDIO_FOCUS
-    // 注销焦点通道
+    // 释放焦点会同步调用焦点回调，必须在底层播放器销毁前完成。
     app_player_focus_unregister(player);
 #endif
 
-    // 从全局链表注销实例
-    __unregister_player_instance(player);
-
-    // 停止回调线程
-    if (player->cb_queue) {
-        player->cb_queue->running = false;
-        lisa_semaphore_give(player->cb_queue->sem); // 唤醒线程退出
-        player->cb_thread = NULL;
+    if (!__stop_callback_thread(player)) {
+        LISA_LOGE(TAG, "Destroy failed: callback thread stop failed");
+        return APP_PLAYER_ERR_INVALID_STATE;
     }
+
+    // 先等待底层所有回调生产者退出。此时 cb_queue 仍然有效，但已停止接收消息。
+    if (player->hld) {
+        lisa_player_set_callback(player->hld, NULL);
+        lisa_player_destory(player->hld);
+        player->hld = NULL;
+    }
+
+    // 底层不再产生回调后，才从全局链表注销实例并释放回调资源。
+    __unregister_player_instance(player);
 
     // 清空并销毁回调队列
     if (player->cb_queue) {
@@ -1574,7 +1819,9 @@ int app_player_destroy(app_player_t *player)
         callback_event_t *evt = player->cb_queue->head;
         while (evt) {
             callback_event_t *next = evt->next;
-            lisa_mem_free(evt);
+            if (evt != &player->cb_queue->progress_item) {
+                lisa_mem_free(evt);
+            }
             evt = next;
         }
         player->cb_queue->head = NULL;
@@ -1582,6 +1829,9 @@ int app_player_destroy(app_player_t *player)
         PLAYER_MUTEX_UNLOCK(player->cb_queue->lock);
 
         // 销毁队列资源
+        if (player->cb_queue->exit_sem) {
+            lisa_semaphore_delete(player->cb_queue->exit_sem);
+        }
         if (player->cb_queue->sem) {
             lisa_semaphore_delete(player->cb_queue->sem);
         }
@@ -1590,12 +1840,6 @@ int app_player_destroy(app_player_t *player)
         }
         lisa_mem_free(player->cb_queue);
         player->cb_queue = NULL;
-    }
-
-    // 销毁底层播放器
-    if (player->hld) {
-        lisa_player_destory(player->hld);
-        player->hld = NULL;
     }
 
     // 销毁准备信号量

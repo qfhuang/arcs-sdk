@@ -43,6 +43,10 @@
 // 播放器探测格式读取数据大小
 #define LISA_PLAYER_PROBE_BUF_SIZE (2 * 1024)
 
+#ifndef LISA_PLAYER_PROGRESS_INTERVAL_MS
+#define LISA_PLAYER_PROGRESS_INTERVAL_MS (0U)
+#endif
+
 /**
  * @brief 播放器消息
  */
@@ -56,6 +60,7 @@ typedef enum player_msg_type {
 	PLAYER_MSG_SEEK,  // Seek
 	PLAYER_MSG_RESET,  // 重置消息
 	PLAYER_MSG_FLOW_EVT,  // 各模块消息
+	PLAYER_MSG_PROGRESS,  // 可合并的播放进度消息
 	// ......
 	PLAYER_MSG_EXIT,  // 退出消息
 } player_msg_type;
@@ -144,6 +149,11 @@ typedef struct lisa_player_s {
 
 	flow_data_hook m_app_data_hook; // APP Hook Func
 	player_data_hook_type m_app_hook_type; // Hook Type
+	uint32_t m_progress_interval_ms; // 播放进度回调间隔
+	struct lisa_mutex_t *m_progress_msg_lock; // 保护待分发进度消息状态
+	uint32_t m_progress_position_ms; // 待分发的最新播放位置
+	bool m_progress_msg_pending; // 播放器消息队列中是否已有进度消息
+	bool m_progress_allow_paused; // 待分发进度是否允许在暂停状态回调
 } lisa_player_t;
 
 /**
@@ -203,9 +213,12 @@ PlayerErr lisa_player_hook_data(PLAYER_HANDLE h, flow_data_hook hook, int type);
 	}
 
 // 通知播放器事件
-#define PLAYER_NOTIFY_EVT(h, evt, arg1, arg2) \
-	if ((h) && ((h)->m_cb)) {                 \
-		((h)->m_cb)((evt), (arg1), (arg2), ((h)->m_id));   \
-	}
+#define PLAYER_NOTIFY_EVT(h, evt, arg1, arg2)                                      \
+	do {                                                                              \
+		if (h) {                                                                       \
+			player_callback cb = __atomic_load_n(&((h)->m_cb), __ATOMIC_ACQUIRE);       \
+			if (cb) cb((evt), (arg1), (arg2), ((h)->m_id));                             \
+		}                                                                               \
+	} while (0)
 
 #endif

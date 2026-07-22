@@ -54,8 +54,15 @@ extern "C" {
 /**
  * @brief 回调事件项
  */
+typedef enum {
+    CALLBACK_ITEM_EVENT,
+    CALLBACK_ITEM_PROGRESS,
+} callback_item_type_t;
+
 typedef struct callback_event {
+    callback_item_type_t type;       /**< 回调项类型 */
     app_player_event_t event;       /**< 事件类型 */
+    app_player_progress_t progress; /**< 进度快照 */
     struct callback_event *next;    /**< 链表指针 */
 } callback_event_t;
 
@@ -67,7 +74,11 @@ typedef struct {
     callback_event_t *tail;         /**< 队列尾 */
     SemaphoreHandle_t lock;         /**< 队列锁 */
     lisa_semaphore_t *sem;          /**< 队列信号量 */
+    lisa_semaphore_t *exit_sem;     /**< 线程退出同步信号量 */
     bool running;                   /**< 线程运行标志 */
+    TaskHandle_t task_handle;       /**< FreeRTOS 回调任务句柄 */
+    callback_event_t progress_item; /**< 可复用的进度项 */
+    bool progress_queued;           /**< 进度项是否已在队列中 */
 } callback_queue_t;
 
 /**
@@ -77,6 +88,8 @@ typedef struct {
     SemaphoreHandle_t lock;        /**< 回调锁 */
     app_player_event_cb_t callback; /**< 事件回调函数 */
     void *user_data;                /**< 用户数据 */
+    app_player_progress_cb_t progress_callback; /**< 进度回调函数 */
+    void *progress_user_data;       /**< 进度回调用户数据 */
 } callback_map_t;
 
 /**
@@ -132,6 +145,9 @@ struct app_player_s {
  * @param event 事件类型
  */
 void __enqueue_callback_event(app_player_t *player, app_player_event_t event);
+
+/** 合并并加入一条进度回调。 */
+void __enqueue_progress_callback(app_player_t *player, uint32_t position_ms, uint32_t duration_ms);
 
 /**
  * @brief 通过播放器ID查找播放器实例（内部函数，由 core 层调用）
