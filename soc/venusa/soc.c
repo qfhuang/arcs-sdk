@@ -347,6 +347,7 @@ void soc_init(void)
     __HAL_PMU_AON_LDO_VMEM_ON();
     __HAL_PMU_AON_LDO_NORMAL_ON();
     __HAL_PMU_AON_LDO_VA_ON();
+    HAL_PMU_SetLdoCoreVoltage(CONFIG_VENUSA_LDO_CORE_VOLTAGE);
 
     /* --- System clock baseline --- */
     SystemCoreClock = SYSTEM_CLOCK;

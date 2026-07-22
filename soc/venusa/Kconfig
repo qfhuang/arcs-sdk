@@ -55,6 +55,14 @@ config CLOCK_INIT
 	bool "CLOCK init"
 	default y if VENUSA_AP_CORE
 
+config VENUSA_LDO_CORE_VOLTAGE
+	int "VenusA LDO core voltage (mV)"
+	range 580 1210
+	default 800
+	help
+		LDO core output voltage configured during VenusA SoC startup.
+		The hardware supports 10 mV steps from 580 mV to 1210 mV.
+
 rsource "../common/Kconfig.mem.venusa"
 
 endif # SOC_VENUSA

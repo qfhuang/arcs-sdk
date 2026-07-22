@@ -231,3 +231,78 @@ void HAL_PMU_DisableWakeUpSrc(pmu_wakeupsrc_t WakeUpSrc)
 {
     IP_AON_CTRL->REG_WAKEUP_ENABLE.all &= (~(1 << WakeUpSrc));
 }
+
+/**
+ * @brief Get current LDO core output voltage.
+ *
+ * Reads the LDO core trim field and sign-extends the 6-bit tuning value before
+ * converting it to millivolts.
+ *
+ * @return LDO core voltage in millivolts.
+ */
+int HAL_PMU_GetLdoCoreVoltage(void)
+{
+    uint8_t tune = IP_AON_CTRL->REG_AON_TUNE1.bit.TUNE_LDOCORE;
+    if (tune & 32) tune |= 0xc0;
+    return 10 * (90 + (signed char)tune);
+}
+
+/**
+ * @brief Set LDO core output voltage.
+ *
+ * Programs the LDO core trim field using a 10 mV step size. The requested
+ * voltage is clipped to the hardware-supported range before it is applied.
+ *
+ * @param[in] mv Requested LDO core voltage in millivolts, mv == 0 indicates loading from eFUSE.
+ */
+void HAL_PMU_SetLdoCoreVoltage(int mv)
+{
+    IP_AON_CTRL->REG_EFU_LOAD_REG.bit.LDEFU_TUNE_LDOCORE = 0;
+    __RWMB();
+    if (mv) {
+        signed char val = 0;
+        if (mv < 580) val = 58;
+        else if (mv > 1210) val = 121;
+        else val = mv / 10;
+        IP_AON_CTRL->REG_AON_TUNE1.bit.TUNE_LDOCORE = (uint8_t)(val - 90);
+        IP_AON_CTRL->REG_EFU_LOAD_REG.bit.LDEFU_TUNE_LDOCORE = 1;
+        __RWMB();
+    }
+}
+
+/**
+ * @brief Get current LDO audio output voltage.
+ *
+ * Reads the LDO audio voltage selection field and converts the selected code to
+ * millivolts.
+ *
+ * @return LDO audio voltage in millivolts.
+ */
+int HAL_PMU_GetLdoAudioVoltage(void)
+{
+    return 1800 + 200 * IP_AON_CTRL->REG_AON_TUNE0.bit.SEL_VOUT_LDOVA;
+}
+
+/**
+ * @brief Set LDO audio output voltage.
+ *
+ * Selects the nearest supported LDO audio voltage bucket for requests in the
+ * accepted range. Values outside the accepted range leave the register
+ * unchanged.
+ *
+ * @param[in] mv Requested LDO audio voltage in millivolts.
+ */
+void HAL_PMU_SetLdoAudioVoltage(int mv)
+{
+    uint8_t sel = 0;
+    switch (mv) {
+    default: return;
+    case 1700 ... 1899: sel = 0; break;
+    case 1900 ... 2099: sel = 1; break;
+    case 2100 ... 2299: sel = 2; break;
+    case 2300 ... 2500: sel = 3; break;
+    }
+    IP_AON_CTRL->REG_AON_TUNE0.bit.SEL_VOUT_LDOVA = sel;
+    IP_AON_CTRL->REG_AON_TUNE0.bit.TUNE_LDOVA = 0;
+    IP_AON_CTRL->REG_EFU_LOAD_REG.bit.LDEFU_TUNE_LDOVA = 1;
+}

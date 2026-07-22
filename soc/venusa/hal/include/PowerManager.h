@@ -219,6 +219,29 @@ void HAL_PMU_EnableWakeUpSrc(pmu_wakeupsrc_t WakeUpSrc);
 void HAL_PMU_DisableWakeUpSrc(pmu_wakeupsrc_t WakeUpSrc);
 
 /**
+ * @brief Get the LDO core output voltage in millivolts.
+ */
+int HAL_PMU_GetLdoCoreVoltage(void);
+
+/**
+ * @brief Set the LDO core output voltage in millivolts.
+ *
+ * A value of zero restores the eFUSE-selected voltage. Non-zero values are
+ * clipped to the hardware-supported range and applied in 10 mV steps.
+ */
+void HAL_PMU_SetLdoCoreVoltage(int mv);
+
+/**
+ * @brief Get the LDO audio output voltage in millivolts.
+ */
+int HAL_PMU_GetLdoAudioVoltage(void);
+
+/**
+ * @brief Set the LDO audio output voltage in millivolts.
+ */
+void HAL_PMU_SetLdoAudioVoltage(int mv);
+
+/**
 * @brief Enable IRQ for a specific wake-up source.
 *
 * This function enables the interrupt for a specified wake-up source in the
