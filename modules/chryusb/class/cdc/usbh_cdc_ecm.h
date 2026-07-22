@@ -35,6 +35,9 @@ extern "C" {
 
 int usbh_cdc_ecm_get_connect_status(struct usbh_cdc_ecm *cdc_ecm_class);
 
+int usbh_cdc_ecm_rx_start(uint32_t stack_size, uint32_t priority);
+int usbh_cdc_ecm_rx_stop(struct usbh_cdc_ecm *cdc_ecm_class);
+
 void usbh_cdc_ecm_run(struct usbh_cdc_ecm *cdc_ecm_class);
 void usbh_cdc_ecm_stop(struct usbh_cdc_ecm *cdc_ecm_class);
 

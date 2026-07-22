@@ -119,11 +119,12 @@ static const uint16_t gsm_id_table[][2] = {
     { 0x2C7C, 0x6002 }, /* Quectel EC200/EC600/EC800/EG91x */
     { 0x1E0E, 0x9001 }, /* SIMCOM SIM7600 */
     { 0x2ECC, 0x3012 }, /* Chinamobile ML307R */
+    { 0x3505, 0x0003 }, /* Lierda NT26 */
     { 0, 0 },
 };
 
 CLASS_INFO_DEFINE const struct usbh_class_info gsm_class_info = {
-    .match_flags = USB_CLASS_MATCH_VID_PID | USB_CLASS_MATCH_INTF_CLASS | USB_CLASS_MATCH_INTF_SUBCLASS | USB_CLASS_MATCH_INTF_PROTOCOL,
+    .match_flags = USB_CLASS_MATCH_VID_PID | USB_CLASS_MATCH_INTF_CLASS | USB_CLASS_MATCH_INTF_SUBCLASS,
     .bInterfaceClass = 0xff,
     .bInterfaceSubClass = 0x00,
     .bInterfaceProtocol = 0x00,

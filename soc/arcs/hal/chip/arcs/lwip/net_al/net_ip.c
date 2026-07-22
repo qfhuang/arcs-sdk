@@ -142,7 +142,9 @@ void ls_netif_status_callback_handler(struct netif *netif)
         return;
     }
 
+#if CONFIG_LWIP_DHCP_AUTO_DEFAULT_NETIF
     netif_set_default(netif);
+#endif
 
     net_if_get_ip(netif, &(cfg.ipv4.addr), &(cfg.ipv4.mask), &(cfg.ipv4.gw));
     net_get_dns(&cfg.ipv4.dns);

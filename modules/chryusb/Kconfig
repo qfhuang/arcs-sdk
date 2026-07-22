@@ -448,6 +448,15 @@ if CHERRYUSB
         config USBHOST_PLATFORM_RTL8152
             bool
 
+        config CHERRYUSB_HOST_NETIF_AUTO_DEFAULT
+            bool "Set a USB network interface as the default route"
+            default y
+            depends on CHERRYUSB_HOST_CDC_ECM_NETIF || CHERRYUSB_HOST_CDC_RNDIS || CHERRYUSB_HOST_CDC_NCM || CHERRYUSB_HOST_ASIX || CHERRYUSB_HOST_RTL8152
+            help
+                Set a USB network interface as lwIP's default route as soon as
+                it is registered. Disable this when a multi-interface policy
+                manager owns default route selection.
+
         config CHERRYUSB_HOST_LWIP_RX_PSRAM
             bool "Copy USB Ethernet RX into a PSRAM-backed custom pbuf"
             default n

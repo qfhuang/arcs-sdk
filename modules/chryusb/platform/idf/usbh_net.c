@@ -139,12 +139,14 @@ void usbh_cdc_ecm_run(struct usbh_cdc_ecm *cdc_ecm_class)
     esp_netif_action_start(esp_netif, NULL, 0, NULL);
     esp_netif_action_connected(esp_netif, NULL, 0, NULL);
 
-    usb_osal_thread_create("usbh_cdc_ecm_rx", 2048, CONFIG_USBHOST_PSC_PRIO + 1, usbh_cdc_ecm_rx_thread, NULL);
+    if (usbh_cdc_ecm_rx_start(2048, CONFIG_USBHOST_PSC_PRIO + 1) < 0) {
+        USB_LOG_ERR("Create cdc ecm rx thread failed\r\n");
+    }
 }
 
 void usbh_cdc_ecm_stop(struct usbh_cdc_ecm *cdc_ecm_class)
 {
-    (void)cdc_ecm_class;
+    (void)usbh_cdc_ecm_rx_stop(cdc_ecm_class);
 
     usbh_net_netif_glue_deinit_common(&g_cdc_ecm_netif_glue);
     esp_netif_action_stop(g_cdc_ecm_netif_glue.base.netif, NULL, 0, NULL);

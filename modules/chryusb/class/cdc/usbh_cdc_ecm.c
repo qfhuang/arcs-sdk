@@ -23,12 +23,111 @@
 
 #define CONFIG_USBHOST_CDC_ECM_PKT_FILTER   0x000C
 #define CONFIG_USBHOST_CDC_ECM_ETH_MAX_SIZE 1514U
+#define USBH_CDC_ECM_RX_STOP_TIMEOUT_MS     500U
 
 static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t g_cdc_ecm_rx_buffer[USB_ALIGN_UP(CONFIG_USBHOST_CDC_ECM_ETH_MAX_SIZE, CONFIG_USB_ALIGN_SIZE)];
 static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t g_cdc_ecm_tx_buffer[USB_ALIGN_UP(CONFIG_USBHOST_CDC_ECM_ETH_MAX_SIZE, CONFIG_USB_ALIGN_SIZE)];
 static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t g_cdc_ecm_inttx_buffer[USB_ALIGN_UP(16, CONFIG_USB_ALIGN_SIZE)];
 
 static struct usbh_cdc_ecm g_cdc_ecm_class;
+static usb_osal_thread_t g_cdc_ecm_rx_task;
+static usb_osal_sem_t g_cdc_ecm_rx_exit_sem;
+static volatile bool g_cdc_ecm_rx_stop;
+
+static bool usbh_cdc_ecm_rx_is_stopping(void)
+{
+    size_t flags;
+    bool stopping;
+
+    flags = usb_osal_enter_critical_section();
+    stopping = g_cdc_ecm_rx_stop;
+    usb_osal_leave_critical_section(flags);
+    return stopping;
+}
+
+static void usbh_cdc_ecm_rx_request_stop(void)
+{
+    size_t flags;
+
+    flags = usb_osal_enter_critical_section();
+    g_cdc_ecm_rx_stop = true;
+    g_cdc_ecm_class.connect_status = false;
+    usb_osal_leave_critical_section(flags);
+}
+
+static void usbh_cdc_ecm_rx_thread_exit(void)
+{
+    if (g_cdc_ecm_rx_exit_sem != NULL) {
+        (void)usb_osal_sem_give(g_cdc_ecm_rx_exit_sem);
+    }
+    usb_osal_thread_delete(NULL);
+}
+
+int usbh_cdc_ecm_rx_start(uint32_t stack_size, uint32_t priority)
+{
+    size_t flags;
+
+    if (g_cdc_ecm_rx_task != NULL) {
+        return -USB_ERR_BUSY;
+    }
+
+    if (g_cdc_ecm_rx_exit_sem == NULL) {
+        g_cdc_ecm_rx_exit_sem = usb_osal_sem_create(0);
+    }
+    usb_osal_sem_reset(g_cdc_ecm_rx_exit_sem);
+
+    flags = usb_osal_enter_critical_section();
+    g_cdc_ecm_rx_stop = false;
+    usb_osal_leave_critical_section(flags);
+
+    g_cdc_ecm_rx_task = usb_osal_thread_create("usbh_cdc_ecm_rx",
+                                               stack_size,
+                                               priority,
+                                               usbh_cdc_ecm_rx_thread,
+                                               NULL);
+    if (g_cdc_ecm_rx_task == NULL) {
+        usbh_cdc_ecm_rx_request_stop();
+        return -USB_ERR_NOMEM;
+    }
+
+    return 0;
+}
+
+int usbh_cdc_ecm_rx_stop(struct usbh_cdc_ecm *cdc_ecm_class)
+{
+    usb_osal_thread_t rx_task;
+    int ret = 0;
+
+    usbh_cdc_ecm_rx_request_stop();
+
+    rx_task = g_cdc_ecm_rx_task;
+    if (rx_task == NULL) {
+        return 0;
+    }
+
+    if (cdc_ecm_class != NULL) {
+        if (cdc_ecm_class->bulkin != NULL) {
+            (void)usbh_kill_urb(&cdc_ecm_class->bulkin_urb);
+        }
+        if (cdc_ecm_class->bulkout != NULL) {
+            (void)usbh_kill_urb(&cdc_ecm_class->bulkout_urb);
+        }
+        if (cdc_ecm_class->intin != NULL) {
+            (void)usbh_kill_urb(&cdc_ecm_class->intin_urb);
+        }
+    }
+
+    if (g_cdc_ecm_rx_exit_sem == NULL ||
+        usb_osal_sem_take(g_cdc_ecm_rx_exit_sem,
+                          USBH_CDC_ECM_RX_STOP_TIMEOUT_MS) < 0) {
+        USB_LOG_ERR("CDC ECM RX thread did not stop, deleting it\r\n");
+        usb_osal_thread_delete(rx_task);
+        ret = -USB_ERR_TIMEOUT;
+    }
+
+    g_cdc_ecm_rx_task = NULL;
+    return ret;
+}
 
 static int usbh_cdc_ecm_set_eth_packet_filter(struct usbh_cdc_ecm *cdc_ecm_class, uint16_t filter_value)
 {
@@ -50,6 +149,11 @@ static int usbh_cdc_ecm_set_eth_packet_filter(struct usbh_cdc_ecm *cdc_ecm_class
 int usbh_cdc_ecm_get_connect_status(struct usbh_cdc_ecm *cdc_ecm_class)
 {
     int ret;
+
+    if (cdc_ecm_class == NULL || cdc_ecm_class->hport == NULL ||
+        !cdc_ecm_class->hport->connected || cdc_ecm_class->intin == NULL) {
+        return -USB_ERR_NOTCONN;
+    }
 
     usbh_int_urb_fill(&cdc_ecm_class->intin_urb, cdc_ecm_class->hport, cdc_ecm_class->intin, g_cdc_ecm_inttx_buffer, 16, USB_OSAL_WAITING_FOREVER, NULL, NULL);
     ret = usbh_submit_urb(&cdc_ecm_class->intin_urb);
@@ -211,26 +315,24 @@ static int usbh_cdc_ecm_disconnect(struct usbh_hubport *hport, uint8_t intf)
     struct usbh_cdc_ecm *cdc_ecm_class = (struct usbh_cdc_ecm *)hport->config.intf[intf].priv;
 
     if (cdc_ecm_class) {
-        if (cdc_ecm_class->bulkin) {
-            usbh_kill_urb(&cdc_ecm_class->bulkin_urb);
+        bool registered = hport->config.intf[intf].devname[0] != '\0';
+
+        /* Hide the class before stopping RX so it cannot be rediscovered
+         * while the USB disconnect is being drained. */
+        hport->config.intf[intf].devname[0] = '\0';
+        if (registered) {
+            USB_LOG_INFO("Unregister CDC ECM Class:/dev/cdc_ether\r\n");
         }
 
-        if (cdc_ecm_class->bulkout) {
-            usbh_kill_urb(&cdc_ecm_class->bulkout_urb);
-        }
+        ret = usbh_cdc_ecm_rx_stop(cdc_ecm_class);
 
-        if (cdc_ecm_class->intin) {
-            usbh_kill_urb(&cdc_ecm_class->intin_urb);
-        }
-
-        if (hport->config.intf[intf].devname[0] != '\0') {
-            usb_osal_thread_schedule_other();
-            USB_LOG_INFO("Unregister CDC ECM Class:%s\r\n", hport->config.intf[intf].devname);
 #ifdef CONFIG_USBHOST_PLATFORM_CDC_ECM
+        if (registered) {
             usbh_cdc_ecm_stop(cdc_ecm_class);
-#endif
         }
+#endif
 
+        /* The worker has acknowledged shutdown before this object is reused. */
         memset(cdc_ecm_class, 0, sizeof(struct usbh_cdc_ecm));
     }
 
@@ -247,14 +349,25 @@ void usbh_cdc_ecm_rx_thread(CONFIG_USB_OSAL_THREAD_SET_ARGV)
     // clang-format off
 find_class:
     // clang-format on
+    if (usbh_cdc_ecm_rx_is_stopping()) {
+        goto delete;
+    }
+
     g_cdc_ecm_class.connect_status = false;
     if (usbh_find_class_instance("/dev/cdc_ether") == NULL) {
         goto delete;
     }
 
     while (g_cdc_ecm_class.connect_status == false) {
+        if (usbh_cdc_ecm_rx_is_stopping()) {
+            goto delete;
+        }
+
         ret = usbh_cdc_ecm_get_connect_status(&g_cdc_ecm_class);
         if (ret < 0) {
+            if (usbh_cdc_ecm_rx_is_stopping()) {
+                goto delete;
+            }
             usb_osal_msleep(100);
             goto find_class;
         }
@@ -263,6 +376,13 @@ find_class:
 
     g_cdc_ecm_rx_length = 0;
     while (1) {
+        if (usbh_cdc_ecm_rx_is_stopping() ||
+            g_cdc_ecm_class.hport == NULL ||
+            !g_cdc_ecm_class.hport->connected ||
+            g_cdc_ecm_class.bulkin == NULL) {
+            goto find_class;
+        }
+
         usbh_bulk_urb_fill(&g_cdc_ecm_class.bulkin_urb, g_cdc_ecm_class.hport, g_cdc_ecm_class.bulkin, g_cdc_ecm_rx_buffer, CONFIG_USBHOST_CDC_ECM_ETH_MAX_SIZE, USB_OSAL_WAITING_FOREVER, NULL, NULL);
         ret = usbh_submit_urb(&g_cdc_ecm_class.bulkin_urb);
         if (ret < 0) {
@@ -270,6 +390,10 @@ find_class:
         }
 
         g_cdc_ecm_rx_length = g_cdc_ecm_class.bulkin_urb.actual_length;
+
+        if (usbh_cdc_ecm_rx_is_stopping()) {
+            goto delete;
+        }
 
         /* A transfer is complete because last packet is a short packet.
          * Short packet is not zero, match g_cdc_ecm_rx_length % USB_GET_MAXPACKETSIZE(g_cdc_ecm_class.bulkin->wMaxPacketSize).
@@ -280,6 +404,9 @@ find_class:
             (g_cdc_ecm_class.bulkin_urb.actual_length < CONFIG_USBHOST_CDC_ECM_ETH_MAX_SIZE)) {
             USB_LOG_DBG("rxlen:%d\r\n", g_cdc_ecm_rx_length);
 
+            if (usbh_cdc_ecm_rx_is_stopping()) {
+                goto delete;
+            }
             usbh_cdc_ecm_eth_input(g_cdc_ecm_rx_buffer, g_cdc_ecm_rx_length);
 
             g_cdc_ecm_rx_length = 0;
@@ -290,7 +417,7 @@ find_class:
     // clang-format off
 delete:
     USB_LOG_INFO("Delete cdc ecm rx thread\r\n");
-    usb_osal_thread_delete(NULL);
+    usbh_cdc_ecm_rx_thread_exit();
     // clang-format on
 }
 
@@ -301,7 +428,10 @@ uint8_t *usbh_cdc_ecm_get_eth_txbuf(void)
 
 int usbh_cdc_ecm_eth_output(uint32_t buflen)
 {
-    if (g_cdc_ecm_class.connect_status == false) {
+    if (g_cdc_ecm_class.connect_status == false ||
+        g_cdc_ecm_class.hport == NULL ||
+        !g_cdc_ecm_class.hport->connected ||
+        g_cdc_ecm_class.bulkout == NULL) {
         return -USB_ERR_NOTCONN;
     }
 

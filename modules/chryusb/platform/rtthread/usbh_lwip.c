@@ -158,12 +158,14 @@ void usbh_cdc_ecm_run(struct usbh_cdc_ecm *cdc_ecm_class)
     eth_device_init(&g_cdc_ecm_dev, "u0");
     eth_device_linkchange(&g_cdc_ecm_dev, RT_TRUE);
 
-    usb_osal_thread_create("usbh_cdc_ecm_rx", 2048, CONFIG_USBHOST_PSC_PRIO + 1, usbh_cdc_ecm_rx_thread, NULL);
+    if (usbh_cdc_ecm_rx_start(2048, CONFIG_USBHOST_PSC_PRIO + 1) < 0) {
+        USB_LOG_ERR("Create cdc ecm rx thread failed\r\n");
+    }
 }
 
 void usbh_cdc_ecm_stop(struct usbh_cdc_ecm *cdc_ecm_class)
 {
-    (void)cdc_ecm_class;
+    (void)usbh_cdc_ecm_rx_stop(cdc_ecm_class);
 
     eth_device_deinit(&g_cdc_ecm_dev);
 }

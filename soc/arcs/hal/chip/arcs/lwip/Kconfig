@@ -62,6 +62,14 @@ config LWIP_TCPIP_CORE_LOCKING_INPUT
         Value assigned to LWIP_TCPIP_CORE_LOCKING_INPUT in lwipopts.h.
         The default keeps the existing input processing model.
 
+config LWIP_DHCP_AUTO_DEFAULT_NETIF
+    bool "Set DHCP client interface as the default route"
+    default y
+    help
+        Set an interface as lwIP's default route when its DHCP lease becomes
+        ready. Disable this when a multi-interface policy manager owns default
+        route selection.
+
 config LWIP_PBUF_POOL_SIZE
     int "lwIP pbuf pool size"
     default 0

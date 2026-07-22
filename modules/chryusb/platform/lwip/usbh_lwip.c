@@ -33,7 +33,7 @@
 #error must set LWIP_TCPIP_CORE_LOCKING to 1
 #endif
 
-#if PBUF_POOL_BUFSIZE < 1600
+#if !CONFIG_CHERRYUSB_HOST_LWIP_RX_PSRAM && PBUF_POOL_BUFSIZE < 1600
 #error PBUF_POOL_BUFSIZE must be larger than 1600
 #endif
 
@@ -233,7 +233,9 @@ void usbh_cdc_ecm_run(struct usbh_cdc_ecm *cdc_ecm_class)
     IP4_ADDR(&g_gateway, 0, 0, 0, 0);
 
     netif = netif_add(netif, &g_ipaddr, &g_netmask, &g_gateway, NULL, usbh_cdc_ecm_if_init, tcpip_input);
+#if CONFIG_CHERRYUSB_HOST_NETIF_AUTO_DEFAULT
     netif_set_default(netif);
+#endif
     while (!netif_is_up(netif)) {
     }
 
@@ -244,7 +246,10 @@ void usbh_cdc_ecm_run(struct usbh_cdc_ecm *cdc_ecm_class)
         }
     }
 
-    usb_osal_thread_create("usbh_cdc_ecm_rx", CONFIG_USBHOST_NET_RX_STACKSIZE, CONFIG_USBHOST_PSC_PRIO + 1, usbh_cdc_ecm_rx_thread, NULL);
+    if (usbh_cdc_ecm_rx_start(CONFIG_USBHOST_NET_RX_STACKSIZE,
+                              CONFIG_USBHOST_PSC_PRIO + 1) < 0) {
+        USB_LOG_ERR("Create cdc ecm rx thread failed\r\n");
+    }
 #if LWIP_DHCP
     dhcp_start(netif);
     usb_osal_timer_start(dhcp_handle);
@@ -254,7 +259,8 @@ void usbh_cdc_ecm_run(struct usbh_cdc_ecm *cdc_ecm_class)
 void usbh_cdc_ecm_stop(struct usbh_cdc_ecm *cdc_ecm_class)
 {
     struct netif *netif = &g_cdc_ecm_netif;
-    (void)cdc_ecm_class;
+
+    (void)usbh_cdc_ecm_rx_stop(cdc_ecm_class);
 
 #if LWIP_DHCP
     dhcp_stop(netif);
@@ -337,7 +343,9 @@ void usbh_rndis_run(struct usbh_rndis *rndis_class)
     IP4_ADDR(&g_gateway, 0, 0, 0, 0);
 
     netif = netif_add(netif, &g_ipaddr, &g_netmask, &g_gateway, NULL, usbh_rndis_if_init, tcpip_input);
+#if CONFIG_CHERRYUSB_HOST_NETIF_AUTO_DEFAULT
     netif_set_default(netif);
+#endif
     while (!netif_is_up(netif)) {
     }
 
@@ -425,7 +433,9 @@ void usbh_cdc_ncm_run(struct usbh_cdc_ncm *cdc_ncm_class)
     IP4_ADDR(&g_gateway, 0, 0, 0, 0);
 
     netif = netif_add(netif, &g_ipaddr, &g_netmask, &g_gateway, NULL, usbh_cdc_ncm_if_init, tcpip_input);
+#if CONFIG_CHERRYUSB_HOST_NETIF_AUTO_DEFAULT
     netif_set_default(netif);
+#endif
     while (!netif_is_up(netif)) {
     }
 
@@ -508,7 +518,9 @@ void usbh_asix_run(struct usbh_asix *asix_class)
     IP4_ADDR(&g_gateway, 0, 0, 0, 0);
 
     netif = netif_add(netif, &g_ipaddr, &g_netmask, &g_gateway, NULL, usbh_asix_if_init, tcpip_input);
+#if CONFIG_CHERRYUSB_HOST_NETIF_AUTO_DEFAULT
     netif_set_default(netif);
+#endif
     while (!netif_is_up(netif)) {
     }
 
@@ -591,7 +603,9 @@ void usbh_rtl8152_run(struct usbh_rtl8152 *rtl8152_class)
     IP4_ADDR(&g_gateway, 0, 0, 0, 0);
 
     netif = netif_add(netif, &g_ipaddr, &g_netmask, &g_gateway, NULL, usbh_rtl8152_if_init, tcpip_input);
+#if CONFIG_CHERRYUSB_HOST_NETIF_AUTO_DEFAULT
     netif_set_default(netif);
+#endif
     while (!netif_is_up(netif)) {
     }
 
