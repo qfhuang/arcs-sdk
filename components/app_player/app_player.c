@@ -810,8 +810,10 @@ int app_player_play_ex(app_player_t *player, const app_player_play_opt_t *opt)
         // 同步停止播放器（PA控制由事件回调处理）
         int stop_ret = app_player_core_stop_sync(player);
         if (stop_ret != 0) {
-            LISA_LOGW(TAG, "Player %s stop before replay failed: %d, continuing anyway",
+            LISA_LOGE(TAG, "Player %s stop before replay failed: %d, aborting play",
                       player->name, stop_ret);
+            PLAYER_MUTEX_UNLOCK(player->operation_lock);
+            return APP_PLAYER_ERR_IO;
         }
     }
 

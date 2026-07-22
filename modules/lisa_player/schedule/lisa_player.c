@@ -27,6 +27,14 @@
 
 #define TAG "lisa-player"
 
+#ifndef LISA_PLAYER_STOP_MSG_TIMEOUT_MS
+#define LISA_PLAYER_STOP_MSG_TIMEOUT_MS (1000)
+#endif
+
+#ifndef LISA_PLAYER_STOP_WAIT_TIMEOUT_MS
+#define LISA_PLAYER_STOP_WAIT_TIMEOUT_MS (5000)
+#endif
+
 // 其它地方使用内存池地方
 #ifndef LISA_PLAYER_MEMPOOL_OTHER
 #define LISA_PLAYER_MEMPOOL_OTHER (60 * 1024)
@@ -765,17 +773,38 @@ PlayerErr lisa_player_stop_sync(PLAYER_HANDLE h)
 		ctx->prot->url_pre_close(ctx);
 	}
 
-	if (handle->m_player_state == PLAYER_ST_PLAYING || handle->m_player_state == PLAYER_ST_PAUSED || handle->m_player_state == PLAYER_ST_READY_TO_PLAY) {
+	if (handle->m_player_state == PLAYER_ST_PLAYING ||
+		handle->m_player_state == PLAYER_ST_PAUSED ||
+		handle->m_player_state == PLAYER_ST_PREPARED ||
+		handle->m_player_state == PLAYER_ST_READY_TO_PLAY) {
 		// Ready Stop
-		int ret = PLAYER_PUSH_MSG_WITH_T(handle, PLAYER_MSG_STOP);
-		if (ret != LISA_OK) {
-			LISA_PLY_LOGE(TAG, "push stop msg to queue fail");
+		if (lisa_semaphore_clear((lisa_semaphore_t *)(handle->m_stop_sem)) != LISA_OK) {
+			LISA_PLY_LOGE(TAG, "clear stop semaphore fail");
 			return PLAYER_ERR;
-		} else {
-			LISA_PLY_LOGD(TAG, "wait sync stop ...");
-			lisa_semaphore_take((lisa_semaphore_t *)(handle->m_stop_sem), LISA_OS_WAIT_FOREVER);
-			LISA_PLY_LOGD(TAG, "sync stop complete ...");
 		}
+
+		player_msg_t stop_msg = {
+				.type = PLAYER_MSG_STOP,
+		};
+		int ret = lisa_queue_push((lisa_queue_t *)handle->m_que, &stop_msg,
+				sizeof(stop_msg), LISA_PLAYER_STOP_MSG_TIMEOUT_MS);
+		if (ret != LISA_OK) {
+			LISA_PLY_LOGE(TAG, "push stop msg timeout after %d ms, state=%d",
+					LISA_PLAYER_STOP_MSG_TIMEOUT_MS, handle->m_player_state);
+			return PLAYER_ERR;
+		}
+
+		LISA_PLY_LOGD(TAG, "wait sync stop ...");
+		ret = lisa_semaphore_take((lisa_semaphore_t *)(handle->m_stop_sem),
+				LISA_PLAYER_STOP_WAIT_TIMEOUT_MS);
+		if (ret != LISA_OK) {
+			LISA_PLY_LOGE(TAG,
+					"sync stop timeout after %d ms, state=%d, run=%d, player_td=%p",
+					LISA_PLAYER_STOP_WAIT_TIMEOUT_MS, handle->m_player_state,
+					handle->m_run, (void *)handle->m_td);
+			return PLAYER_OP_FAIL;
+		}
+		LISA_PLY_LOGD(TAG, "sync stop complete ...");
 		LISA_PLY_LOGI(TAG, "lisa player sync stop [out]");
 		return PLAYER_OK;
 	} else {

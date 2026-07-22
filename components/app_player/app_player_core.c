@@ -153,8 +153,17 @@ bool app_player_core_prepare_check(app_player_t *player)
         }
 
         LISA_LOGI(TAG, "Pre %s prepare complete", player->name);
-        lisa_player_stop_sync(player->hld);
-        lisa_player_reset(player->hld);
+        PlayerErr stop_ret = lisa_player_stop_sync(player->hld);
+        if (stop_ret != PLAYER_OK) {
+            LISA_LOGE(TAG, "Pre %s stop failed: %d", player->name, stop_ret);
+            return false;
+        }
+
+        PlayerErr reset_ret = lisa_player_reset(player->hld);
+        if (reset_ret != PLAYER_OK) {
+            LISA_LOGE(TAG, "Pre %s reset failed: %d", player->name, reset_ret);
+            return false;
+        }
         LISA_LOGI(TAG, "Pre %s status check end", player->name);
         return false;
     }
@@ -452,11 +461,7 @@ int app_player_core_stop_sync(app_player_t *player)
 
     int ret = lisa_player_stop_sync(player->hld);
     if (ret != PLAYER_OK) {
-        LISA_LOGW(TAG, "Core stop sync failed: %d, resetting player", ret);
-
-        // 无效状态下执行该函数会卡住
-        // lisa_player_reset(player->hld);
-        __enqueue_callback_event(player, APP_PLAYER_EVENT_STOPPED);
+        LISA_LOGE(TAG, "Core stop sync failed: %d", ret);
 
         PLAYER_MUTEX_UNLOCK(player->core_lock);
         return -1;
