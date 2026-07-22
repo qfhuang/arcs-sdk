@@ -1,5 +1,9 @@
 #include <string.h>
 #include "spiflash.h"
+#ifdef CFG_FLASH_IF_AUTO_PROTECT
+#include "flash_if_protect.h"
+#endif
+#include "platform.h"
 #include "arcs_ap.h"
 #include "cache.h"
 #include "PSRAMManager.h"
@@ -10,6 +14,10 @@
 #include "spiflash.h"
 
 #ifdef CFG_FLASH_IF
+#ifdef CFG_FLASH_IF_AUTO_PROTECT
+#define FLASH_IF_SECURITY_SECTOR_SIZE (4U * 1024U)
+#endif
+
 extern int32_t psram_start, psram_end;
 
 static FLASH_DEV flash_dev;
@@ -24,8 +32,6 @@ static const uint32_t flash_id_map[][3] = {
 };
 
 static void flash_if_config_security_page_offset();
-
-
 int32_t flash_if_init(FLASH_DEV *dev, unsigned char ud0, unsigned char ud1)
 {
     int32_t ret;
@@ -35,6 +41,11 @@ int32_t flash_if_init(FLASH_DEV *dev, unsigned char ud0, unsigned char ud1)
     ipc_halt_peer_core();
 #endif
     ret = flash_init(&flash_dev, ud0, ud1);
+#ifdef CFG_FLASH_IF_AUTO_PROTECT
+    if (ret == 0) {
+        ret = flash_if_protect_init(&flash_dev);
+    }
+#endif
 #if defined(CFG_AMP_IPC_FLASH_AGENT) && (CFG_AMP_IPC_FLASH_AGENT == 1)
     ipc_resume_peer_core();
 #endif
@@ -146,7 +157,18 @@ int32_t flash_if_write(size_t offset, const void *data, size_t len)
 #endif
     ipc_halt_peer_core();
 #endif
+#ifdef CFG_FLASH_IF_AUTO_PROTECT
+    ret = flash_if_write_protection_set_no_halt(&flash_dev, false, offset, len);
+    if (ret == 0) {
+        ret = flash_write(&flash_dev, offset, data, len);
+        if (flash_if_write_protection_set_no_halt(
+                &flash_dev, true, offset, len) != 0 && ret == 0) {
+            ret = -1;
+        }
+    }
+#else
     ret = flash_write(&flash_dev, offset, data, len);
+#endif
 #if defined(CFG_AMP_IPC_FLASH_AGENT) && (CFG_AMP_IPC_FLASH_AGENT == 1)
     ipc_resume_peer_core();
 #endif
@@ -161,7 +183,18 @@ int32_t flash_if_erase(size_t offset, size_t size)
 #if defined(CFG_AMP_IPC_FLASH_AGENT) && (CFG_AMP_IPC_FLASH_AGENT == 1)
     ipc_halt_peer_core();
 #endif
+#ifdef CFG_FLASH_IF_AUTO_PROTECT
+    ret = flash_if_write_protection_set_no_halt(&flash_dev, false, offset, size);
+    if (ret == 0) {
+        ret = flash_erase(&flash_dev, offset, size);
+        if (flash_if_write_protection_set_no_halt(
+                &flash_dev, true, offset, size) != 0 && ret == 0) {
+            ret = -1;
+        }
+    }
+#else
     ret = flash_erase(&flash_dev, offset, size);
+#endif
 #if defined(CFG_AMP_IPC_FLASH_AGENT) && (CFG_AMP_IPC_FLASH_AGENT == 1)
     ipc_resume_peer_core();
 #endif
@@ -176,7 +209,18 @@ int32_t flash_if_erase_page(off_t offset, size_t size)
 #if defined(CFG_AMP_IPC_FLASH_AGENT) && (CFG_AMP_IPC_FLASH_AGENT == 1)
     ipc_halt_peer_core();
 #endif
+#ifdef CFG_FLASH_IF_AUTO_PROTECT
+    ret = flash_if_write_protection_set_no_halt(&flash_dev, false, offset, size);
+    if (ret == 0) {
+        ret = flash_erase_page(&flash_dev, offset, size);
+        if (flash_if_write_protection_set_no_halt(
+                &flash_dev, true, offset, size) != 0 && ret == 0) {
+            ret = -1;
+        }
+    }
+#else
     ret = flash_erase_page(&flash_dev, offset, size);
+#endif
 #if defined(CFG_AMP_IPC_FLASH_AGENT) && (CFG_AMP_IPC_FLASH_AGENT == 1)
     ipc_resume_peer_core();
 #endif
@@ -186,7 +230,22 @@ int32_t flash_if_erase_page(off_t offset, size_t size)
 
 int32_t flash_if_write_protection_set(bool enable)
 {
-    return flash_write_protection_set(&flash_dev, enable);
+    int32_t ret;
+
+#if defined(CFG_AMP_IPC_FLASH_AGENT) && (CFG_AMP_IPC_FLASH_AGENT == 1)
+    ipc_halt_peer_core();
+#endif
+#ifdef CFG_FLASH_IF_AUTO_PROTECT
+    ret = flash_if_write_protection_set_no_halt(
+        &flash_dev, enable, 0, FLASH_IF_PROTECT_FULL_SIZE);
+#else
+    ret = flash_write_protection_set(&flash_dev, enable);
+#endif
+#if defined(CFG_AMP_IPC_FLASH_AGENT) && (CFG_AMP_IPC_FLASH_AGENT == 1)
+    ipc_resume_peer_core();
+#endif
+
+    return ret;
 }
 
 int flash_if_security_read(off_t offset, void *data, size_t len)
@@ -233,7 +292,18 @@ int flash_if_security_write(off_t offset, const void *data, size_t len)
 #endif
     flash_if_config_security_page_offset();
     offset += flash_sec_page_offset; // Adjust offset based on security page offset
+#ifdef CFG_FLASH_IF_AUTO_PROTECT
+    ret = flash_if_write_protection_set_no_halt(&flash_dev, false, offset, len);
+    if (ret == 0) {
+        ret = flash_security_write(&flash_dev, offset, data, len);
+        if (flash_if_write_protection_set_no_halt(
+                &flash_dev, true, offset, len) != 0 && ret == 0) {
+            ret = -1;
+        }
+    }
+#else
     ret = flash_security_write(&flash_dev, offset, data, len);
+#endif
 #if defined(CFG_AMP_IPC_FLASH_AGENT) && (CFG_AMP_IPC_FLASH_AGENT == 1)
     ipc_resume_peer_core();
 #endif
@@ -250,7 +320,20 @@ int flash_if_security_erase(off_t offset)
 #endif
     flash_if_config_security_page_offset();
     offset += flash_sec_page_offset; // Adjust offset based on security page offset
+#ifdef CFG_FLASH_IF_AUTO_PROTECT
+    ret = flash_if_write_protection_set_no_halt(
+        &flash_dev, false, offset, FLASH_IF_SECURITY_SECTOR_SIZE);
+    if (ret == 0) {
+        ret = flash_security_erase(&flash_dev, offset);
+        if (flash_if_write_protection_set_no_halt(
+                &flash_dev, true, offset,
+                FLASH_IF_SECURITY_SECTOR_SIZE) != 0 && ret == 0) {
+            ret = -1;
+        }
+    }
+#else
     ret = flash_security_erase(&flash_dev, offset);
+#endif
 #if defined(CFG_AMP_IPC_FLASH_AGENT) && (CFG_AMP_IPC_FLASH_AGENT == 1)
     ipc_resume_peer_core();
 #endif

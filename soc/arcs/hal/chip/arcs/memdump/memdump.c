@@ -26,6 +26,9 @@
 #include "log_print.h"
 #include "dma.h"
 #include "uart.h"
+#ifdef CFG_FLASH_IF_AUTO_PROTECT
+#include "flash_if_protect.h"
+#endif
 
 /*
  * MACROS
@@ -230,14 +233,28 @@ static int32_t memory_dump_daemon(void *res)
 _EXT_RAM static int flash_write_mem_dump(MDUMP_ENTRY *entry)
 {
     int ret = -1;
+#ifdef CFG_FLASH_IF_AUTO_PROTECT
+    if (flash_if_write_protection_set_no_halt(
+            &mdump_flash, false, entry->dst, entry->len) != 0) {
+        CLOGD("Failed to unlock flash for mem dump\n");
+        return -1;
+    }
+#else
     flash_write_protection_set(&mdump_flash, false);
+#endif
     ret = flash_erase(&mdump_flash, entry->dst, entry->len);
     if(ret != 0)
         CLOGD("Failed to erase flash, ret = %d\n", ret);
     ret = flash_write(&mdump_flash, entry->dst, (const void *)entry->src, entry->len);
     if(ret != 0)
         CLOGD("Failed to write flash, ret = %d\n", ret);
+#ifdef CFG_FLASH_IF_AUTO_PROTECT
+    if (flash_if_write_protection_set_no_halt(
+            &mdump_flash, true, entry->dst, entry->len) != 0 && ret == 0)
+        ret = -1;
+#else
     flash_write_protection_set(&mdump_flash, true);
+#endif
     CLOGD("dump %d bytes from 0x%x to 0x%x done\n", entry->len, entry->src, entry->dst);
 
     return ret;

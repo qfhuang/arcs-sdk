@@ -110,7 +110,7 @@ typedef enum {
 #define SPIROM_OP_WRSR3        0x11     /*-- write status register3 --*/
 #define SPIROM_OP_SBLK         0x36      /*-- single block lock --*/
 #define SPIROM_OP_SBULK        0x39     /*-- single block unlock --*/
-#define SPIROM_OP_RDBLOCK      0x3C
+#define SPIROM_OP_RDBLOCK      0x3D
 #define SPIROM_OP_RDSCUR       0x2B
 #define SPIROM_OP_WPSEL        0x68
 #define SPIROM_OP_GBLK         0x7E

@@ -128,6 +128,9 @@ static inline int lisa_flash_read(lisa_device_t *dev, size_t offset, void *data,
  *
  * @note 写入前必须先擦除目标区域
  * @note offset 和 len 必须在有效范围内
+ * @note ARCS 平台开启 CONFIG_ARCS_HAL_FLASH_IF_AUTO_PROTECT 且底层 flash 被支持时，
+ *       会自动在写入前解锁、写入后重新加锁；支持区域锁的器件(如 ZB25VQ128D)仅
+ *       解锁目标区域，仅支持整片 BP 保护的器件(如 EN25QX128A)则在写入期间整片解锁
  */
 static inline int lisa_flash_write(lisa_device_t *dev, size_t offset, const void *data, size_t len)
 {
@@ -154,6 +157,9 @@ static inline int lisa_flash_write(lisa_device_t *dev, size_t offset, const void
  * @return <0 其他错误
  *
  * @note offset 和 size 必须按照硬件要求对齐(通常为扇区或块大小)
+ * @note ARCS 平台开启 CONFIG_ARCS_HAL_FLASH_IF_AUTO_PROTECT 且底层 flash 被支持时，
+ *       会自动在擦除前解锁、擦除后重新加锁；支持区域锁的器件(如 ZB25VQ128D)仅
+ *       解锁目标区域，仅支持整片 BP 保护的器件(如 EN25QX128A)则在擦除期间整片解锁
  */
 static inline int lisa_flash_erase(lisa_device_t *dev, size_t offset, size_t size)
 {
