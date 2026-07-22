@@ -1,16 +1,23 @@
+编译完成后，使用 SDK ``tools/burn`` 目录下的 ``cskburn`` 工具烧录固件。请先根据目标板型和当前示例确定芯片系列、串口设备、烧录地址和固件路径。
 
-编译完成后，使用 SDK tools 目录下的 cskburn 工具烧录固件。
-
-Linux:
+Linux：
 
 .. code-block:: bash
 
+   # 通用命令
+   ./tools/burn/cskburn -C <芯片系列> -s <串口设备> -b 3000000 <烧录地址> <固件路径>
+
+   # 示例：使用 arcs_evb 开发板
    ./tools/burn/cskburn -s /dev/ttyUSB0 -b 3000000 0x0 build/arcs.bin -C arcs
 
-Windows PowerShell:
+Windows PowerShell：
 
 .. code-block:: powershell
 
+   # 通用命令
+   .\tools\burn\cskburn.exe -C <芯片系列> -s <串口号> -b 3000000 <烧录地址> <固件路径>
+
+   # 示例：使用 arcs_evb 开发板
    .\tools\burn\cskburn.exe -C arcs -s COM7 -b 3000000 0x0 .\build\arcs.bin
 
 .. note::
