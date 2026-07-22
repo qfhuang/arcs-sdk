@@ -165,6 +165,8 @@ static inline int check_transfer_events(lisa_i2c_priv_t *priv, bool is_probe)
 static int wait_for_transfer(lisa_i2c_priv_t *priv, uint32_t timeout_ms, bool is_probe)
 {
     int ret;
+    TickType_t timeout_ticks;
+    TickType_t start_ticks;
 
     /* 快速路径：事件可能在 I2C_MasterTransmit 返回前已由 ISR 置位 */
     ret = check_transfer_events(priv, is_probe);
@@ -176,19 +178,32 @@ static int wait_for_transfer(lisa_i2c_priv_t *priv, uint32_t timeout_ms, bool is
      * 使用独立信号量而非 task notification，避免与调用方任务的其他
      * notification 来源（如 GPIO 中断）冲突导致假唤醒。
      */
-    TickType_t ticks = pdMS_TO_TICKS(timeout_ms);
-    if (ticks == 0) {
-        ticks = 1;
+    timeout_ticks = pdMS_TO_TICKS(timeout_ms);
+    if (timeout_ticks == 0) {
+        timeout_ticks = 1;
     }
-    xSemaphoreTake(priv->xfer_sem, ticks);
+    start_ticks = xTaskGetTickCount();
 
-    /* 检查最终事件 */
-    ret = check_transfer_events(priv, is_probe);
-    if (ret != -1) {
-        return ret;
+    /* FIFO_EMPTY interrupts also invoke the callback with
+     * TRANSFER_INCOMPLETE while a long transfer is still progressing.  Keep
+     * waiting until the completion/error event instead of treating that
+     * intermediate notification as a timeout. */
+    for (;;) {
+        TickType_t elapsed = xTaskGetTickCount() - start_ticks;
+        TickType_t remaining;
+
+        ret = check_transfer_events(priv, is_probe);
+        if (ret != -1) {
+            return ret;
+        }
+        if (elapsed >= timeout_ticks) {
+            break;
+        }
+        remaining = timeout_ticks - elapsed;
+        (void)xSemaphoreTake(priv->xfer_sem, remaining);
     }
 
-    /* 超时 */
+    /* No completion/error event arrived within the total timeout. */
     priv->event_flags = 0;
     return LISA_DEVICE_ERR_TIMEOUT;
 }
