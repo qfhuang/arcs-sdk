@@ -17,13 +17,13 @@ typedef struct SimpleQueue {
 } SimpleQueue;
 
 //初始化
-void QueueInit(SimpleQueue *pq);
+int QueueInit(SimpleQueue *pq);
 
 //销毁
 void QueueUnInit(SimpleQueue *pq);
 
 //入队
-void QueuePush(SimpleQueue *pq, QueueData *data);
+int QueuePush(SimpleQueue *pq, QueueData data);
 
 //出队
 QueueData QueuePop(SimpleQueue *pq);

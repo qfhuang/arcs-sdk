@@ -4,19 +4,24 @@
 #include <lisa_typedef.h>
 
 //初始化
-void QueueInit(SimpleQueue *pq)
+int QueueInit(SimpleQueue *pq)
 {
 	if (pq == NULL) {
-		return;
+		return -1;
 	}
 	pq->_head = pq->_tail = NULL;  //队头和队尾指向空指针
 	pq->lock = lisa_mutex_create();
+	return pq->lock == NULL ? -1 : 0;
 }
 
 //销毁
 void QueueUnInit(SimpleQueue *pq)
 {
 	if (pq == NULL) {
+		return;
+	}
+	if (pq->lock == NULL) {
+		pq->_head = pq->_tail = NULL;
 		return;
 	}
 	lisa_mutex_lock(pq->lock, LISA_OS_WAIT_FOREVER);
@@ -32,15 +37,15 @@ void QueueUnInit(SimpleQueue *pq)
 }
 
 //入队
-void QueuePush(SimpleQueue *pq, QueueData *data)
+int QueuePush(SimpleQueue *pq, QueueData data)
 {
-	if (pq == NULL || data == NULL) {
-		return;
+	if (pq == NULL || pq->lock == NULL || data == NULL) {
+		return -1;
 	}
 	QueueNode *newnode = (QueueNode *)lisa_mem_alloc(sizeof(QueueNode));  //为新节点申请内存空间
 	if (newnode == NULL)  //判断内存空间是否申请成功
 	{
-		return;
+		return -1;
 	}
 	lisa_mutex_lock(pq->lock, LISA_OS_WAIT_FOREVER);
 	newnode->_data = data;  //新节点储存数据
@@ -53,6 +58,7 @@ void QueuePush(SimpleQueue *pq, QueueData *data)
 		pq->_tail = newnode;
 	}
 	lisa_mutex_unlock(pq->lock);
+	return 0;
 }
 
 //出队
