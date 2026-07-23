@@ -536,7 +536,166 @@ static int io_read_some(avi_io_t *io, void *buf, size_t size, size_t *out_got)
     return 0;
 }
 
-int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames, avi_player_ctrl_t *ctrl)
+#define AVI_IDX1_ID MAKEFOURCC('i', 'd', 'x', '1')
+#define AVI_IDX1_ENTRY_SIZE 16U
+
+static uint32_t read_le32(const uint8_t *data)
+{
+    return (uint32_t)data[0] |
+           ((uint32_t)data[1] << 8U) |
+           ((uint32_t)data[2] << 16U) |
+           ((uint32_t)data[3] << 24U);
+}
+
+static bool is_video_chunk_id(uint32_t id)
+{
+    return ((id >> 16U) & 0xFFU) == (uint32_t)'d' &&
+           ((id >> 24U) & 0xFFU) == (uint32_t)'c';
+}
+
+static int seek_to_indexed_chunk(avi_io_t *io,
+                                 const avi_file_info_t *info,
+                                 uint64_t movi_end,
+                                 uint32_t chunk_id,
+                                 uint32_t chunk_size,
+                                 uint32_t chunk_offset)
+{
+    uint64_t bases[] = {
+        (uint64_t)info->movi_start - 4U,
+        (uint64_t)info->movi_start,
+        0U,
+    };
+
+    for (size_t i = 0; i < sizeof(bases) / sizeof(bases[0]); i++) {
+        uint64_t position = bases[i] + chunk_offset;
+        if (position < info->movi_start || position + 8U > movi_end ||
+            position > INT64_MAX) {
+            continue;
+        }
+
+        int ret = avi_io_seek(io, (int64_t)position, AVI_IO_SEEK_SET);
+        if (ret != 0) {
+            continue;
+        }
+
+        uint8_t header[8];
+        ret = io_read_exact(io, header, sizeof(header));
+        if (ret == 0 && read_le32(header) == chunk_id &&
+            read_le32(&header[4]) == chunk_size) {
+            return avi_io_seek(io, (int64_t)position, AVI_IO_SEEK_SET);
+        }
+    }
+
+    return -EBADMSG;
+}
+
+static int seek_to_start_position(avi_io_t *io,
+                                  const avi_file_info_t *info,
+                                  uint32_t frame_interval_ms,
+                                  uint32_t start_position_ms,
+                                  avi_player_ctrl_t *ctrl,
+                                  uint32_t *actual_position_ms)
+{
+    if (actual_position_ms == NULL) {
+        return -EINVAL;
+    }
+    *actual_position_ms = 0U;
+
+    if (start_position_ms == 0U) {
+        return avi_io_seek(io, (int64_t)info->movi_start,
+                           AVI_IO_SEEK_SET);
+    }
+    if (info->movi_start < 4U || info->movi_size < 4U ||
+        frame_interval_ms == 0U) {
+        return -EBADMSG;
+    }
+
+    uint64_t movi_end = (uint64_t)info->movi_start + info->movi_size - 4U;
+    if (movi_end > INT64_MAX) {
+        return -ERANGE;
+    }
+
+    int ret = avi_io_seek(io, (int64_t)movi_end, AVI_IO_SEEK_SET);
+    if (ret != 0) {
+        return ret;
+    }
+
+    uint8_t index_header[8];
+    ret = io_read_exact(io, index_header, sizeof(index_header));
+    if (ret != 0) {
+        return ret;
+    }
+    uint32_t index_size = read_le32(&index_header[4]);
+    if (read_le32(index_header) != AVI_IDX1_ID ||
+        index_size < AVI_IDX1_ENTRY_SIZE ||
+        (index_size % AVI_IDX1_ENTRY_SIZE) != 0U) {
+        return -ENOTSUP;
+    }
+
+    uint32_t target_frame = start_position_ms / frame_interval_ms;
+    if (info->total_frames > 0U && target_frame >= info->total_frames) {
+        target_frame = info->total_frames - 1U;
+    }
+
+    uint32_t selected_id = 0U;
+    uint32_t selected_size = 0U;
+    uint32_t selected_offset = 0U;
+    uint32_t selected_frame = 0U;
+    uint32_t video_frame = 0U;
+    bool selected = false;
+    uint32_t entry_count = index_size / AVI_IDX1_ENTRY_SIZE;
+
+    for (uint32_t i = 0; i < entry_count; i++) {
+        if ((i % 64U) == 0U) {
+            ret = ctrl_wait_if_paused_or_stopped(ctrl);
+            if (ret != 0) {
+                return ret;
+            }
+        }
+
+        uint8_t entry[AVI_IDX1_ENTRY_SIZE];
+        ret = io_read_exact(io, entry, sizeof(entry));
+        if (ret != 0) {
+            return ret;
+        }
+
+        uint32_t id = read_le32(entry);
+        if (!is_video_chunk_id(id)) {
+            continue;
+        }
+
+        selected_id = id;
+        selected_offset = read_le32(&entry[8]);
+        selected_size = read_le32(&entry[12]);
+        selected_frame = video_frame;
+        selected = true;
+        if (video_frame >= target_frame) {
+            break;
+        }
+        video_frame++;
+    }
+
+    if (!selected) {
+        return -ENOTSUP;
+    }
+
+    ret = seek_to_indexed_chunk(io, info, movi_end, selected_id,
+                                selected_size, selected_offset);
+    if (ret != 0) {
+        return ret;
+    }
+
+    uint64_t position = (uint64_t)selected_frame * frame_interval_ms;
+    *actual_position_ms = position > UINT32_MAX
+                              ? UINT32_MAX
+                              : (uint32_t)position;
+    return 0;
+}
+
+static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
+                                      uint32_t max_frames,
+                                      uint32_t start_position_ms,
+                                      avi_player_ctrl_t *ctrl)
 {
     if (!io || !render) {
         return -EINVAL;
@@ -798,15 +957,28 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
         LISA_LOGW(LOG_TAG, "AVI has no audio stream info; audio will be ignored");
     }
 
-    ret = avi_io_seek(io, (int64_t)info.movi_start, AVI_IO_SEEK_SET);
+    uint32_t actual_start_position_ms = 0U;
+    ret = seek_to_start_position(io, &info, video_frame_interval_ms,
+                                 start_position_ms, ctrl,
+                                 &actual_start_position_ms);
     if (ret != 0) {
-        LISA_LOGE(LOG_TAG, "seek movi failed: %d", ret);
+        LISA_LOGE(LOG_TAG, "seek start %ums failed: %d",
+                  (unsigned)start_position_ms, ret);
         return ret;
     }
 
+    if (ctrl) {
+        ctrl->position_ms = actual_start_position_ms;
+    }
+    if (start_position_ms != 0U) {
+        LISA_LOGI(LOG_TAG, "AVI start position: requested=%ums actual=%ums",
+                  (unsigned)start_position_ms,
+                  (unsigned)actual_start_position_ms);
+    }
+
     uint32_t frame_no = 0;
-    uint32_t video_pts = 0;
-    uint32_t audio_pts = 0;
+    uint32_t video_pts = actual_start_position_ms;
+    uint32_t audio_pts = actual_start_position_ms;
 
 #if defined(CONFIG_AVI_PLAYER_ADAPTIVE_DECODE_SLOW_FPS)
     uint32_t adaptive_target_fps = effective_fps;
@@ -1557,6 +1729,12 @@ int avi_player_play_io_ex(avi_io_t *io, av_render_t *render, uint32_t max_frames
     return ret;
 }
 
+int avi_player_play_io_ex(avi_io_t *io, av_render_t *render,
+                          uint32_t max_frames, avi_player_ctrl_t *ctrl)
+{
+    return avi_player_play_io_from_ex(io, render, max_frames, 0U, ctrl);
+}
+
 int avi_player_play_io(avi_io_t *io, av_render_t *render, uint32_t max_frames)
 {
     return avi_player_play_io_ex(io, render, max_frames, NULL);
@@ -1604,6 +1782,27 @@ int avi_player_play_url_ex(const char *url, av_render_t *render, uint32_t max_fr
     }
 
     ret = avi_player_play_io_ex(&io, render, max_frames, ctrl);
+    (void)avi_io_close(&io);
+    return ret;
+}
+
+int avi_player_play_url_from_ex(const char *url, av_render_t *render,
+                                uint32_t start_position_ms,
+                                avi_player_ctrl_t *ctrl)
+{
+    if (!url || !render) {
+        return -EINVAL;
+    }
+
+    avi_io_t io;
+    int ret = avi_io_open_http_range(&io, url);
+    if (ret != 0) {
+        LISA_LOGE(LOG_TAG, "Open AVI URL failed: %s (ret=%d)", url, ret);
+        return ret;
+    }
+
+    ret = avi_player_play_io_from_ex(&io, render, 0U,
+                                     start_position_ms, ctrl);
     (void)avi_io_close(&io);
     return ret;
 }

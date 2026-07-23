@@ -57,6 +57,17 @@ int avi_player_play_url(const char *url, av_render_t *render, uint32_t max_frame
  * @brief Play AVI from an HTTP URL via Range requests with external control.
  */
 int avi_player_play_url_ex(const char *url, av_render_t *render, uint32_t max_frames, avi_player_ctrl_t *ctrl);
+
+/**
+ * @brief Play AVI from an HTTP URL starting near a media timestamp.
+ *
+ * The player uses the AVI idx1 index to seek to the MJPEG frame at or before
+ * start_position_ms. The stream must expose a valid idx1 index and support
+ * HTTP Range requests.
+ */
+int avi_player_play_url_from_ex(const char *url, av_render_t *render,
+                                uint32_t start_position_ms,
+                                avi_player_ctrl_t *ctrl);
 #endif
 
 /**
