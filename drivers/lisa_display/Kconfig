@@ -39,8 +39,17 @@ choice LISA_DISPLAY_BACKLIGHT_TYPE
 			Enable wire dimming backlight control support.
 endchoice
 
+config LISA_DISPLAY_ROTATE
+	bool "Enable 90/270 degree display rotation"
+	default y
+	help
+		Enable software-managed 90 and 270 degree display rotation.
+		Disable this option when the application only uses the panel's
+		default 0 degree orientation to avoid reserving rotation buffers.
+
 config LISA_DISPLAY_CPDMA_ROTATE
 	bool "Enable CPDMA-based display rotation"
+	depends on LISA_DISPLAY_ROTATE
 	help
 		Enable this option to use CPDMA for hardware-accelerated display rotation.
 		This provides better performance than SRAM-based rotation.
@@ -78,7 +87,7 @@ config LISA_DUAL_DISPLAY
 
 config LISA_DISPLAY_DUAL_INDEPENDENT_ROTATE
 	bool "Enable Independent Rotation Resources Per Display"
-	depends on LISA_DUAL_DISPLAY
+	depends on LISA_DISPLAY_ROTATE && LISA_DUAL_DISPLAY
 	help
 		When enabled, each display instance has its own rotation buffers
 		and mutex, allowing both displays to perform rotation simultaneously

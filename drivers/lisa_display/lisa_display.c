@@ -356,8 +356,12 @@ static int display_set_orientation(lisa_device_t *dev, lisa_display_orientation_
         return LISA_DEVICE_ERR_NOT_READY;
     }
 
+#if defined(CONFIG_LISA_DISPLAY_ROTATE)
     if (orientation != LISA_DISPLAY_ORIENTATION_0 && orientation != LISA_DISPLAY_ORIENTATION_90
         && orientation != LISA_DISPLAY_ORIENTATION_270) {
+#else
+    if (orientation != LISA_DISPLAY_ORIENTATION_0) {
+#endif
         return LISA_DEVICE_ERR_NOT_SUPPORT;
     }
 
@@ -590,4 +594,3 @@ LISA_DEVICE_REGISTER_DEINIT(display, &display_api, &display_priv0, NULL, lisa_di
 #ifdef CONFIG_LISA_DUAL_DISPLAY
 LISA_DEVICE_REGISTER_DEINIT(display1, &display_api, &display_priv1, NULL, lisa_display_init_1, lisa_display_deinit_1, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
 #endif
-

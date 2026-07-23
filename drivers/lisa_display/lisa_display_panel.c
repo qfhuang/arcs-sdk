@@ -21,7 +21,9 @@
 #define LOG_TAG "lisa_display_panel"
 #include <lisa_log.h>
 
+#if defined(CONFIG_LISA_DISPLAY_ROTATE)
 static int panel_send_data_with_sram_rotate(lisa_display_panel_t *panel, uint16_t x, uint16_t y, uint16_t w, uint16_t h, const void *bitmap);
+#endif
 
 static inline void reverse_buffer_bytes(uint8_t *buf, int start, int end)
 {
@@ -102,9 +104,14 @@ int panel_draw_pixels(lisa_display_panel_t *panel, uint32_t cmd, uint16_t cmd_bi
         return ret;
     }
 
-    if (panel->caps.orientation == LISA_DISPLAY_ORIENTATION_90 ||
-        panel->caps.orientation == LISA_DISPLAY_ORIENTATION_270) {
+    bool rotate_required = panel->caps.orientation == LISA_DISPLAY_ORIENTATION_90 ||
+                           panel->caps.orientation == LISA_DISPLAY_ORIENTATION_270;
+    if (rotate_required) {
+#if defined(CONFIG_LISA_DISPLAY_ROTATE)
         ret = panel_send_data_with_sram_rotate(panel, x, y, w, h, pixels);
+#else
+        ret = LISA_DEVICE_ERR_NOT_SUPPORT;
+#endif
     }
     else {
         ret = bus_api->write_pixels(panel->bus_dev, pixels, (size_t)w * h * 2);
@@ -260,6 +267,7 @@ void panel_set_mem_area(lisa_display_panel_t *panel, lisa_display_panel_mem_area
     y[3] = ((new_y + new_h - 1) & 0xff);
 }
 
+#if defined(CONFIG_LISA_DISPLAY_ROTATE)
 #ifndef CONFIG_ROTATE_BUF_MAX_HEIGHT
 #define ROTATE_BUF_MAX_HEIGHT 16
 #else
@@ -565,3 +573,10 @@ static int panel_send_data_with_sram_rotate(lisa_display_panel_t *panel, uint16_
 
     return LISA_DEVICE_OK;
 }
+#else
+int panel_rotate_init(lisa_display_panel_t *panel)
+{
+    (void)panel;
+    return LISA_DEVICE_OK;
+}
+#endif
