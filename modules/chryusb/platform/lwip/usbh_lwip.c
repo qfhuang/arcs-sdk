@@ -162,9 +162,12 @@ struct usb_osal_timer *dhcp_handle;
 static void dhcp_timeout(void *arg)
 {
     struct netif *netif = (struct netif *)arg;
+    bool stop_timer = false;
 #if LWIP_DHCP
     struct dhcp *dhcp;
 #endif
+
+    LOCK_TCPIP_CORE();
     if (netif_is_up(netif)) {
 #if LWIP_DHCP
         dhcp = netif_dhcp_data(netif);
@@ -175,11 +178,20 @@ static void dhcp_timeout(void *arg)
             USB_LOG_INFO("IPv4 Subnet mask : %s\r\n", ipaddr_ntoa(&netif->netmask));
             USB_LOG_INFO("IPv4 Gateway     : %s\r\n\r\n", ipaddr_ntoa(&netif->gw));
 
-            usb_osal_timer_stop(dhcp_handle);
+            stop_timer = true;
 #if LWIP_DHCP
         }
 #endif
     } else {
+    }
+    UNLOCK_TCPIP_CORE();
+
+    if (stop_timer) {
+        size_t flags = usb_osal_enter_critical_section();
+        if (dhcp_handle != NULL) {
+            usb_osal_timer_stop(dhcp_handle);
+        }
+        usb_osal_leave_critical_section(flags);
     }
 }
 
@@ -224,6 +236,9 @@ static err_t usbh_cdc_ecm_if_init(struct netif *netif)
 void usbh_cdc_ecm_run(struct usbh_cdc_ecm *cdc_ecm_class)
 {
     struct netif *netif = &g_cdc_ecm_netif;
+#if LWIP_DHCP
+    err_t err;
+#endif
 
     netif->hwaddr_len = 6;
     memcpy(netif->hwaddr, cdc_ecm_class->mac, 6);
@@ -232,11 +247,18 @@ void usbh_cdc_ecm_run(struct usbh_cdc_ecm *cdc_ecm_class)
     IP4_ADDR(&g_netmask, 0, 0, 0, 0);
     IP4_ADDR(&g_gateway, 0, 0, 0, 0);
 
-    netif = netif_add(netif, &g_ipaddr, &g_netmask, &g_gateway, NULL, usbh_cdc_ecm_if_init, tcpip_input);
+    LOCK_TCPIP_CORE();
+    netif = netif_add(netif, &g_ipaddr, &g_netmask, &g_gateway,
+                      NULL, usbh_cdc_ecm_if_init, tcpip_input);
 #if CONFIG_CHERRYUSB_HOST_NETIF_AUTO_DEFAULT
-    netif_set_default(netif);
+    if (netif != NULL) {
+        netif_set_default(netif);
+    }
 #endif
-    while (!netif_is_up(netif)) {
+    UNLOCK_TCPIP_CORE();
+    if (netif == NULL) {
+        USB_LOG_ERR("Add cdc ecm netif failed\r\n");
+        return;
     }
 
     dhcp_handle = usb_osal_timer_create("dhcp", 200, dhcp_timeout, netif, true);
@@ -251,7 +273,12 @@ void usbh_cdc_ecm_run(struct usbh_cdc_ecm *cdc_ecm_class)
         USB_LOG_ERR("Create cdc ecm rx thread failed\r\n");
     }
 #if LWIP_DHCP
-    dhcp_start(netif);
+    LOCK_TCPIP_CORE();
+    err = dhcp_start(netif);
+    UNLOCK_TCPIP_CORE();
+    if (err != ERR_OK) {
+        USB_LOG_ERR("Start cdc ecm DHCP failed: %d\r\n", err);
+    }
     usb_osal_timer_start(dhcp_handle);
 #endif
 }
@@ -259,16 +286,34 @@ void usbh_cdc_ecm_run(struct usbh_cdc_ecm *cdc_ecm_class)
 void usbh_cdc_ecm_stop(struct usbh_cdc_ecm *cdc_ecm_class)
 {
     struct netif *netif = &g_cdc_ecm_netif;
+#if LWIP_DHCP
+    struct usb_osal_timer *timer;
+    size_t flags;
+#endif
 
     (void)usbh_cdc_ecm_rx_stop(cdc_ecm_class);
 
 #if LWIP_DHCP
+    flags = usb_osal_enter_critical_section();
+    timer = dhcp_handle;
+    dhcp_handle = NULL;
+    usb_osal_leave_critical_section(flags);
+#endif
+
+    LOCK_TCPIP_CORE();
+#if LWIP_DHCP
     dhcp_stop(netif);
     dhcp_cleanup(netif);
-    usb_osal_timer_delete(dhcp_handle);
 #endif
     netif_set_down(netif);
     netif_remove(netif);
+    UNLOCK_TCPIP_CORE();
+
+#if LWIP_DHCP
+    if (timer != NULL) {
+        usb_osal_timer_delete(timer);
+    }
+#endif
 }
 #endif
 
