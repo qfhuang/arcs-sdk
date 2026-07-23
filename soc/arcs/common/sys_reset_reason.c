@@ -19,8 +19,10 @@ void sys_arch_reset_reason_snapshot(void)
  * 硬件不可分辨的位采用 "两个都置" 策略，调用方按任一类别处理永远不会
  * 漏判：
  *   - PMU_RST_POR        硬件合并 POR + PAD reset      -> POR | PIN
- *   - PMU_RST_AON        AON 子系统软件复位 + AON WDT  -> WATCHDOG | SOFTWARE
- *   - PMU_RST_AP_SW_WDT  ap2soc：AP 软件复位 + AP WDT  -> WATCHDOG | SOFTWARE
+ *   - PMU_RST_AON        无 AON WDT cause 时为 AON 软件复位
+ *                        -> SOFTWARE | AON_SW_RESET
+ *   - PMU_RST_AP_SW_WDT  AP WDT 或 AP 子系统复位（不是 whole-chip reboot）
+ *                        -> WATCHDOG | SOFTWARE | AP_WDT_OR_AP_SUBSYS_RESET
  *
  * 任何未被本表识别的 raw 位都视为"硬件有原因但不认识"，附加置位
  * SYS_RESET_REASON_UNKNOWN —— 即使有已识别位共存，也提示调用方
@@ -42,11 +44,15 @@ uint32_t sys_arch_reset_reason_get(void)
     if (raw & (1u << PMU_RST_POR)) {
         r |= SYS_RESET_REASON_POR | SYS_RESET_REASON_PIN;
     }
-    if (raw & (1u << PMU_RST_AON)) {
-        r |= SYS_RESET_REASON_WATCHDOG | SYS_RESET_REASON_SOFTWARE;
+    if (HAL_PMU_GetAonWatchdogResetCause()) {
+        /* AON WDT core-domain reset can preserve this cause without setting
+         * PMU_RST_AON, while a PMU-domain reset may clear the WDT cause. */
+        r |= SYS_RESET_REASON_WATCHDOG | SYS_RESET_REASON_AON_WDT;
+    } else if (raw & (1u << PMU_RST_AON)) {
+        r |= SYS_RESET_REASON_SOFTWARE | SYS_RESET_REASON_AON_SW_RESET;
     }
     if (raw & (1u << PMU_RST_CP_WDT)) {
-        r |= SYS_RESET_REASON_WATCHDOG;
+        r |= SYS_RESET_REASON_WATCHDOG | SYS_RESET_REASON_CP_WDT;
     }
     if (raw & (1u << PMU_RST_CMN)) {
         r |= SYS_RESET_REASON_SOFTWARE;
@@ -55,7 +61,9 @@ uint32_t sys_arch_reset_reason_get(void)
         r |= SYS_RESET_REASON_SOFTWARE;
     }
     if (raw & (1u << PMU_RST_AP_SW_WDT)) {
-        r |= SYS_RESET_REASON_WATCHDOG | SYS_RESET_REASON_SOFTWARE;
+        r |= SYS_RESET_REASON_WATCHDOG
+             | SYS_RESET_REASON_SOFTWARE
+             | SYS_RESET_REASON_AP_WDT_OR_AP_SUBSYS_RESET;
     }
 
     if (raw & ~ARCS_KNOWN_RAW_MASK) {

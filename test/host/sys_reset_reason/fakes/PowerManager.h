@@ -14,6 +14,7 @@ typedef enum _pmu_rstsrc {
 } pmu_rstsrc_t;
 
 uint32_t HAL_PMU_GetSysResetCauseRaw(void);
+uint32_t HAL_PMU_GetAonWatchdogResetCause(void);
 void HAL_PMU_SnapshotResetCause(void);
 
 #endif

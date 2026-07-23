@@ -2,3 +2,24 @@
 # SPDX-License-Identifier: Apache-2.0
 
 osource "$ARCS_BASE/Kconfig"
+
+choice SYS_RESET_REASON_BOARD_TEST_CASE
+	prompt "Reset reason board test case"
+	default SYS_RESET_REASON_TEST_REBOOT_HARD
+
+config SYS_RESET_REASON_TEST_AP_WDT
+	bool "AP watchdog reset"
+
+config SYS_RESET_REASON_TEST_CP_WDT
+	bool "CP watchdog reset"
+
+config SYS_RESET_REASON_TEST_AON_WDT
+	bool "AON watchdog reset"
+
+config SYS_RESET_REASON_TEST_REBOOT_HARD
+	bool "sys_reboot hard"
+
+config SYS_RESET_REASON_TEST_REBOOT_SOFT
+	bool "sys_reboot soft"
+
+endchoice

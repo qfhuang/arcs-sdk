@@ -30,6 +30,8 @@ extern void lsip_rccali_irq_handle(void);
  */
 uint8_t bt_irq_ready = 0;
 
+#define BT_IRQ_ECLIC_LEVEL 1
+
 /*
  * GLOBAL FUNCTIONS
  ****************************************************************************************
@@ -61,6 +63,7 @@ void lsip_int_enable(void)
     //PTCH(void, lsip_int_enable);
 #if (BT_DUAL_MODE) || (SINGLE_RUN_ON_DUAL)
     register_ISR(IRQ_BT_VECTOR, lsip_isr, NULL);
+    ECLIC_SetLevelIRQ(IRQ_BT_VECTOR, BT_IRQ_ECLIC_LEVEL);
     enable_IRQ(IRQ_BT_VECTOR);
 
     //register_ISR(IRQ_TIMER0_VECTOR, lsip_isr, NULL);
@@ -68,6 +71,7 @@ void lsip_int_enable(void)
 
 #elif (BLE_EMB_PRESENT)
     register_ISR(IRQ_BT_VECTOR, lsble_single_isr, NULL);
+    ECLIC_SetLevelIRQ(IRQ_BT_VECTOR, BT_IRQ_ECLIC_LEVEL);
     enable_IRQ(IRQ_BT_VECTOR);
 
     //register_ISR(IRQ_TIMER0_VECTOR, lsble_single_isr, NULL);

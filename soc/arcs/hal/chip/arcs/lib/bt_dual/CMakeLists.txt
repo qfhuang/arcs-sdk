@@ -27,4 +27,12 @@ if(CONFIG_BT_DUAL)
             ${BT_LIB_DIR}/libstack.a
         )
     endif()
+
+    listenai_code_relocate(
+        FILES
+            lsip_driver.o
+            lsbt.o
+            lsble.o
+        LOCATION SRAM_TEXT
+    )
 endif() # CONFIG_BT_DUAL

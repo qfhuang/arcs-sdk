@@ -15,5 +15,3 @@ listenai_add_executable(${PROJECT_NAME})
 target_sources(${PROJECT_NAME} PRIVATE
     test_sys_reset_reason.c
 )
-
-target_link_libraries(${PROJECT_NAME} PRIVATE unity)

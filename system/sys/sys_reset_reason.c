@@ -40,6 +40,11 @@ void sys_reset_reason_banner(void)
     if (r & SYS_RESET_REASON_PIN)      printf(" PIN");
     if (r & SYS_RESET_REASON_WATCHDOG) printf(" WATCHDOG");
     if (r & SYS_RESET_REASON_SOFTWARE) printf(" SOFTWARE");
+    if (r & SYS_RESET_REASON_AP_WDT_OR_AP_SUBSYS_RESET)
+        printf(" AP_WDT_OR_AP_SUBSYS_RESET");
+    if (r & SYS_RESET_REASON_CP_WDT)   printf(" CP_WDT");
+    if (r & SYS_RESET_REASON_AON_WDT)  printf(" AON_WDT");
+    if (r & SYS_RESET_REASON_AON_SW_RESET) printf(" AON_SW_RESET");
     if (r & SYS_RESET_REASON_UNKNOWN)  printf(" UNKNOWN");
     printf("\n");
 }

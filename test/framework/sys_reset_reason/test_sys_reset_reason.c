@@ -3,76 +3,133 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include "unity.h"
-
-#include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
+#include "Driver_AON_WDT.h"
+#include "Driver_WDT.h"
+#include "FreeRTOS.h"
+#include "arcs_ap.h"
+#include "sys/reboot.h"
 #include "sys/reset_reason.h"
+#include "task.h"
 
-#define ALL_KNOWN_BITS (SYS_RESET_REASON_POR        \
-                        | SYS_RESET_REASON_PIN      \
-                        | SYS_RESET_REASON_WATCHDOG \
-                        | SYS_RESET_REASON_SOFTWARE \
-                        | SYS_RESET_REASON_UNKNOWN)
+#define WDT_WRITE_MAGIC 0x5aa5u
 
-void setUp(void)
+static const char *core_name(void)
 {
+#if CONFIG_ARCS_AP_CORE
+    return "ap";
+#else
+    return "cp";
+#endif
 }
 
-void tearDown(void)
+static const char *case_name(void)
 {
+#if CONFIG_SYS_RESET_REASON_TEST_AP_WDT
+    return "ap_wdt";
+#elif CONFIG_SYS_RESET_REASON_TEST_CP_WDT
+    return "cp_wdt";
+#elif CONFIG_SYS_RESET_REASON_TEST_AON_WDT
+    return "aon_wdt";
+#elif CONFIG_SYS_RESET_REASON_TEST_REBOOT_HARD
+    return "reboot_hard";
+#elif CONFIG_SYS_RESET_REASON_TEST_REBOOT_SOFT
+    return "reboot_soft";
+#else
+#error "A sys_reset_reason board test case must be selected"
+#endif
 }
 
-void test_reset_reason_not_zero_after_boot(void)
+static sys_reset_reason_t expected_reason(void)
 {
-    /* 启动后 HAL 已完成 snapshot；至少包含一个 cause（cold boot 必有 POR） */
-    TEST_ASSERT_NOT_EQUAL_UINT32(0u, sys_reset_reason_get());
+#if CONFIG_SYS_RESET_REASON_TEST_AP_WDT
+    /* The hardware bit cannot distinguish AP WDT from AP subsystem reset. */
+    return SYS_RESET_REASON_WATCHDOG
+           | SYS_RESET_REASON_SOFTWARE
+           | SYS_RESET_REASON_AP_WDT_OR_AP_SUBSYS_RESET;
+#elif CONFIG_SYS_RESET_REASON_TEST_CP_WDT
+    return SYS_RESET_REASON_WATCHDOG | SYS_RESET_REASON_CP_WDT;
+#elif CONFIG_SYS_RESET_REASON_TEST_AON_WDT
+    return SYS_RESET_REASON_WATCHDOG | SYS_RESET_REASON_AON_WDT;
+#elif CONFIG_SYS_RESET_REASON_TEST_REBOOT_HARD
+    return SYS_RESET_REASON_SOFTWARE | SYS_RESET_REASON_AON_SW_RESET;
+#else
+    return SYS_RESET_REASON_SOFTWARE;
+#endif
 }
 
-void test_reset_reason_no_undefined_bits(void)
+static void start_watchdog(WDT_RegDef *wdt)
 {
-    /* 返回值不应包含任何抽象集之外的位（防止映射函数泄漏） */
-    uint32_t r = sys_reset_reason_get();
-    TEST_ASSERT_EQUAL_HEX32(0u, r & ~ALL_KNOWN_BITS);
+    uint32_t ctrl = 0;
+
+    ctrl = __RV_INSERT_FIELD(ctrl, WDT_CTRL_CLKSEL_Msk,
+                             hal_driver_wdt_clk_src_32k);
+    ctrl = __RV_INSERT_FIELD(ctrl, WDT_CTRL_INTTIME_Msk,
+                             hal_driver_wdt_int_time_15);
+    ctrl = __RV_INSERT_FIELD(ctrl, WDT_CTRL_RSTTIME_Msk,
+                             hal_driver_wdt_rst_time_14);
+    ctrl |= WDT_CTRL_RSTEN_Msk | WDT_CTRL_EN_Msk;
+
+    wdt->REG_WREN.all = WDT_WRITE_MAGIC;
+    wdt->REG_CTRL.all = ctrl;
 }
 
-void test_reset_reason_no_UNKNOWN_on_arcs(void)
+static void trigger_reset(void)
 {
-    /* ARCS 6 个硬件位都已映射，启动时不应落 UNKNOWN 兜底 */
-    uint32_t r = sys_reset_reason_get();
-    TEST_ASSERT_EQUAL_HEX32(0u, r & SYS_RESET_REASON_UNKNOWN);
-}
+#if CONFIG_SYS_RESET_REASON_TEST_AP_WDT
+    /* AP WDT is accessible from CP. Route its timeout through APSOC so the
+     * complete application restarts and CP can inspect PMU_RST_AP_SW_WDT. */
+    IP_SYSCTRL->REG_SW_RESET_CP1.bit.AP2SOC_RST_CMN_EN = 1;
+    IP_AP_CFG->REG_SW_RESET.bit.APWDT2APSOC_RST_EN = 1;
+    start_watchdog(IP_AP_WDT);
+#elif CONFIG_SYS_RESET_REASON_TEST_CP_WDT
+    IP_SYSCTRL->REG_SW_RESET_CP1.bit.CMNWDT2CMN_RST_EN = 1;
+    IP_SYSCTRL->REG_SW_RESET_CP1.bit.CMNWDT2CP_RST_EN = 1;
+    IP_SYSCTRL->REG_SW_RESET_CP1.bit.CMNWDT2AP_RST_EN = 1;
+    start_watchdog(IP_CP_WDT);
+#elif CONFIG_SYS_RESET_REASON_TEST_AON_WDT
+    void *aon_wdt = AON_WDT();
 
-void test_cold_boot_includes_POR_and_PIN(void)
-{
-    /*
-     * cskburn 烧录后通过电源/复位脚启动板子，ARCS POR_STATUS (bit 0)
-     * 复位默认值就是 0x1，且硬件合并 POR + PAD reset 共用此位。
-     * 按抽象映射规则，启动后应同时置 POR 和 PIN。
-     */
-    uint32_t r = sys_reset_reason_get();
-    TEST_ASSERT_TRUE_MESSAGE(r & SYS_RESET_REASON_POR,
-                             "cold boot expected to flag POR");
-    TEST_ASSERT_TRUE_MESSAGE(r & SYS_RESET_REASON_PIN,
-                             "POR must co-flag PIN per ARCS mapping");
-}
-
-void test_get_returns_stable_value(void)
-{
-    /* 快照一次性建立，多次读返回值相同 */
-    uint32_t a = sys_reset_reason_get();
-    uint32_t b = sys_reset_reason_get();
-    TEST_ASSERT_EQUAL_HEX32(a, b);
+    AON_WDT_Initialize(aon_wdt, NULL, NULL);
+    AON_WDT_PowerControl(aon_wdt, CSK_POWER_FULL);
+    AON_WDT_Control(aon_wdt, HAL_AON_WDT_TIME_CFG, 32000u);
+    AON_WDT_Control(aon_wdt,
+                    HAL_AON_WDT_CTRL_RESET_MODE
+                    | HAL_AON_WDT_RST_CORE_DOMAIN,
+                    1u);
+    AON_WDT_Enable(aon_wdt);
+#elif CONFIG_SYS_RESET_REASON_TEST_REBOOT_HARD
+    sys_reboot(SYS_REBOOT_HARD);
+#else
+    sys_reboot(SYS_REBOOT_SOFT);
+#endif
 }
 
 int main(void)
 {
-    UnityBegin("test/framework/sys_reset_reason/test_sys_reset_reason.c");
-    RUN_TEST(test_reset_reason_not_zero_after_boot, __LINE__);
-    RUN_TEST(test_reset_reason_no_undefined_bits, __LINE__);
-    RUN_TEST(test_reset_reason_no_UNKNOWN_on_arcs, __LINE__);
-    RUN_TEST(test_cold_boot_includes_POR_and_PIN, __LINE__);
-    RUN_TEST(test_get_returns_stable_value, __LINE__);
-    return UnityEnd();
+    const sys_reset_reason_t actual = sys_reset_reason_get();
+    const sys_reset_reason_t expected = expected_reason();
+    const sys_reset_reason_t initial =
+        SYS_RESET_REASON_POR | SYS_RESET_REASON_PIN;
+
+    if (actual == expected) {
+        printf("SYS_RESET_REASON_TEST PASS core=%s case=%s actual=0x%08lx expected=0x%08lx\n",
+               core_name(), case_name(), (unsigned long)actual, (unsigned long)expected);
+    } else if (actual == initial) {
+        printf("SYS_RESET_REASON_TEST TRIGGER core=%s case=%s initial=0x%08lx\n",
+               core_name(), case_name(), (unsigned long)actual);
+
+        /* Ensure the trigger line reaches UART before the reset source fires. */
+        vTaskDelay(pdMS_TO_TICKS(100));
+        trigger_reset();
+    } else {
+        printf("SYS_RESET_REASON_TEST FAIL core=%s case=%s actual=0x%08lx expected=0x%08lx\n",
+               core_name(), case_name(), (unsigned long)actual, (unsigned long)expected);
+    }
+
+    while (1) {
+        vTaskDelay(portMAX_DELAY);
+    }
 }

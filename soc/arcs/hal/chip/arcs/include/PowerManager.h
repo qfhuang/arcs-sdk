@@ -236,6 +236,16 @@ pmu_rstsrc_t HAL_PMU_GetSysResetCause(void);
  */
 uint32_t HAL_PMU_GetSysResetCauseRaw(void);
 
+/**
+ * @brief Get the AON watchdog reset cause captured at system entry.
+ *
+ * This is a companion status for PMU_RST_AON, which is shared by AON
+ * software reset and AON watchdog reset.
+ *
+ * @return Non-zero when the captured AON reset was caused by the watchdog.
+ */
+uint32_t HAL_PMU_GetAonWatchdogResetCause(void);
+
 
 /**
  * @brief Get the wake-up cause.

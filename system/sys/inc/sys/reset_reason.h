@@ -18,7 +18,7 @@ extern "C" {
  *
  * Bitmap layout:
  *   bit  0..15  通用类别区，所有芯片必须共享同一含义
- *   bit 16..30  芯片特定扩展区（当前未暴露任何宏，将来按需开放）
+ *   bit 16..30  可选的具体来源区；平台能识别时置位，不支持时保持为 0
  *   bit 31      UNKNOWN：硬件位非零但未匹配到任何已知类别
  *
  * 语义约定：
@@ -36,6 +36,15 @@ typedef uint32_t sys_reset_reason_t;
 #define SYS_RESET_REASON_PIN        (1u << 1)   /* 外部 nRST 引脚复位         */
 #define SYS_RESET_REASON_WATCHDOG   (1u << 2)   /* 任意 WDT 触发              */
 #define SYS_RESET_REASON_SOFTWARE   (1u << 3)   /* 软件请求复位               */
+
+/*
+ * 可选的具体复位来源。来源位是对上述通用类别的补充，不能单独使用：
+ * 支持来源识别的平台仍须同时置 SYS_RESET_REASON_WATCHDOG/SOFTWARE。
+ */
+#define SYS_RESET_REASON_AP_WDT_OR_AP_SUBSYS_RESET (1u << 16)
+#define SYS_RESET_REASON_CP_WDT                    (1u << 17)
+#define SYS_RESET_REASON_AON_WDT                   (1u << 18)
+#define SYS_RESET_REASON_AON_SW_RESET              (1u << 19)
 
 #define SYS_RESET_REASON_UNKNOWN    (1u << 31)  /* 硬件位非零但未匹配         */
 

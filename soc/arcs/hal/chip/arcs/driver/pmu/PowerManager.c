@@ -29,9 +29,12 @@
  * cannot lose the reset reason before taking its own snapshot.
  */
 static uint32_t s_sysrst_snapshot;
+static uint32_t s_aon_wdt_reset_cause;
 
 void HAL_PMU_SnapshotResetCause(void)
 {
+    s_aon_wdt_reset_cause =
+        IP_AON_WDT->REG_AON_WDT_IRQ_CAUSE.bit.WDT_RESET_OCURRED;
     s_sysrst_snapshot = IP_AON_CTRL->REG_SYSRST_STATUS.all;
 #if CONFIG_ARCS_CLEAR_SYS_RESET_REASON
     IP_AON_CTRL->REG_SYSRST_STATUS.all = s_sysrst_snapshot;
@@ -63,6 +66,11 @@ pmu_rstsrc_t HAL_PMU_GetSysResetCause(void){
 uint32_t HAL_PMU_GetSysResetCauseRaw(void)
 {
     return s_sysrst_snapshot;
+}
+
+uint32_t HAL_PMU_GetAonWatchdogResetCause(void)
+{
+    return s_aon_wdt_reset_cause;
 }
 
 
@@ -99,6 +107,7 @@ pmu_wakeupsrc_t HAL_PMU_GetWakeUpCause(void){
  */
 void HAL_PMU_ClearSysResetCause(void){
     s_sysrst_snapshot = 0;
+    s_aon_wdt_reset_cause = 0;
     IP_AON_CTRL->REG_SYSRST_STATUS.all = 0xFFFFFFFFU;
 }
 

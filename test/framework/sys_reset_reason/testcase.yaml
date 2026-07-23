@@ -1,5 +1,50 @@
 tests:
-  test.framework.sys_reset_reason:
+  test.framework.sys_reset_reason.ap_wdt:
     programmer: arcs
     runner: uart
-    log_analyzer: Unity
+    platform:
+      - arcs_evb
+    build_extra_args: "-c prj_ap_wdt.conf"
+    log_analyzer:
+      type: "regex"
+      pattern: "SYS_RESET_REASON_TEST PASS core=cp case=ap_wdt actual=0x0001000c expected=0x0001000c"
+
+  test.framework.sys_reset_reason.cp_wdt:
+    programmer: arcs
+    runner: uart
+    platform:
+      - arcs_evb
+    build_extra_args: "-c prj_cp_wdt.conf"
+    log_analyzer:
+      type: "regex"
+      pattern: "SYS_RESET_REASON_TEST PASS core=cp case=cp_wdt actual=0x00020004 expected=0x00020004"
+
+  test.framework.sys_reset_reason.aon_wdt:
+    programmer: arcs
+    runner: uart
+    platform:
+      - arcs_evb
+    build_extra_args: "-c prj_aon_wdt.conf"
+    log_analyzer:
+      type: "regex"
+      pattern: "SYS_RESET_REASON_TEST PASS core=cp case=aon_wdt actual=0x00040004 expected=0x00040004"
+
+  test.framework.sys_reset_reason.reboot_hard:
+    programmer: arcs
+    runner: uart
+    platform:
+      - arcs_evb
+    build_extra_args: "-c prj_reboot_hard.conf"
+    log_analyzer:
+      type: "regex"
+      pattern: "SYS_RESET_REASON_TEST PASS core=cp case=reboot_hard actual=0x00080008 expected=0x00080008"
+
+  test.framework.sys_reset_reason.reboot_soft:
+    programmer: arcs
+    runner: uart
+    platform:
+      - arcs_evb
+    build_extra_args: "-c prj_reboot_soft.conf"
+    log_analyzer:
+      type: "regex"
+      pattern: "SYS_RESET_REASON_TEST PASS core=cp case=reboot_soft actual=0x00000008 expected=0x00000008"
