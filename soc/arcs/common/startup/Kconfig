@@ -42,7 +42,11 @@ config ARCS_BUCK_VCORE_LDO_TUNE_CODE
 	default 0x38
 	help
 		Six-bit voltage tune code written to TUNE_LDOCORE before handing VCORE
-		over to the external CORE Buck supply.
+		over to the external CORE Buck supply. Treat the six-bit code as a
+		signed value: signed_code = code < 0x20 ? code : code - 0x40, then
+		voltage_mV = 900 + signed_code * 10. The inverse conversion is
+		code = ((voltage_mV - 900) / 10) & 0x3F. For example, 0x38 is
+		820 mV. Use tools/arcs_vcore_voltage.py to perform either conversion.
 
 config ARCS_STARTUP_CUSTOM_LINKER_FILE
 	bool "ARCS custom linker file"

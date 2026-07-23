@@ -139,7 +139,14 @@ void soc_init(void)
     soc_early_log_init();
 #endif
 #if CONFIG_ARCS_BUCK_CONFIG_ENABLE
-    /* Lower the internal VCORE LDO so the external CORE Buck takes over. */
+    /*
+     * Treat TUNE_LDOCORE as a signed six-bit, 10 mV offset from 900 mV:
+     * signed_code = code < 0x20 ? code : code - 0x40
+     * voltage_mV = 900 + signed_code * 10
+     * code = ((voltage_mV - 900) / 10) & 0x3F
+     * Example: 0x38 -> -8 -> 820 mV. Use tools/arcs_vcore_voltage.py
+     * to calculate the register code or voltage.
+     */
     IP_AON_CTRL->REG_AON_TUNE1.bit.TUNE_LDOCORE = CONFIG_ARCS_BUCK_VCORE_LDO_TUNE_CODE;
     IP_AON_CTRL->REG_EFU_LOAD_REG.bit.LDEFU_TUNE_LDOCORE = 1U;
 #endif
