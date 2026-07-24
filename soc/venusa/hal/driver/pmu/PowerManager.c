@@ -236,22 +236,28 @@ void HAL_PMU_DisableWakeUpSrc(pmu_wakeupsrc_t WakeUpSrc)
  * @brief Get current LDO core output voltage.
  *
  * Reads the LDO core trim field and sign-extends the 6-bit tuning value before
- * converting it to millivolts.
+ * converting it to millivolts. Code 0 is the approximately 940 mV default and
+ * each code changes the output by approximately 7.7 mV.
  *
  * @return LDO core voltage in millivolts.
  */
 int HAL_PMU_GetLdoCoreVoltage(void)
 {
     uint8_t tune = IP_AON_CTRL->REG_AON_TUNE1.bit.TUNE_LDOCORE;
+    int delta;
+
     if (tune & 32) tune |= 0xc0;
-    return 10 * (90 + (signed char)tune);
+    delta = 77 * (signed char)tune;
+    if (delta < 0) return 940 - (-delta + 5) / 10;
+    return 940 + (delta + 5) / 10;
 }
 
 /**
  * @brief Set LDO core output voltage.
  *
- * Programs the LDO core trim field using a 10 mV step size. The requested
- * voltage is clipped to the hardware-supported range before it is applied.
+ * Programs the LDO core trim field as a signed 6-bit value. Code 0 is the
+ * approximately 940 mV default and each code changes the output by
+ * approximately 7.7 mV. The code is clipped to the representable range.
  *
  * @param[in] mv Requested LDO core voltage in millivolts, mv == 0 indicates loading from eFUSE.
  */
@@ -260,11 +266,22 @@ void HAL_PMU_SetLdoCoreVoltage(int mv)
     IP_AON_CTRL->REG_EFU_LOAD_REG.bit.LDEFU_TUNE_LDOCORE = 0;
     __RWMB();
     if (mv) {
-        signed char val = 0;
-        if (mv < 580) val = 58;
-        else if (mv > 1210) val = 121;
-        else val = mv / 10;
-        IP_AON_CTRL->REG_AON_TUNE1.bit.TUNE_LDOCORE = (uint8_t)(val - 90);
+        int delta;
+        int tune;
+
+        if (mv < 580) mv = 580;
+        else if (mv > 1210) mv = 1210;
+
+        delta = 10 * (mv - 940);
+
+        // Round to the nearest code without relying on negative division.
+        if (delta < 0) tune = -((-delta + 38) / 77);
+        else tune = (delta + 38) / 77;
+
+        if (tune < -32) tune = -32;
+        else if (tune > 31) tune = 31;
+
+        IP_AON_CTRL->REG_AON_TUNE1.bit.TUNE_LDOCORE = (uint8_t)tune;
         IP_AON_CTRL->REG_EFU_LOAD_REG.bit.LDEFU_TUNE_LDOCORE = 1;
         __RWMB();
     }

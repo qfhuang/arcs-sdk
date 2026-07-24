@@ -227,7 +227,8 @@ int HAL_PMU_GetLdoCoreVoltage(void);
  * @brief Set the LDO core output voltage in millivolts.
  *
  * A value of zero restores the eFUSE-selected voltage. Non-zero values are
- * clipped to the hardware-supported range and applied in 10 mV steps.
+ * clipped to the signed 6-bit tuning range and applied in approximately
+ * 7.7 mV steps.
  */
 void HAL_PMU_SetLdoCoreVoltage(int mv);
 
