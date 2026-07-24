@@ -6,7 +6,7 @@
 
 ## 硬件连接
 
-无需外部连接，本示例仅演示链接脚本特性。
+无需外部连接，本示例仅演示链接脚本特性；运行结果通过开发板板载烧录/日志接口输出。
 
 ## 示例内容
 
@@ -30,12 +30,20 @@
 
 ```text
 [I][relocate] === Code Relocate Demo ===
-[I][relocate] normal_function addr: 0x3000xxxx (PSRAM/Flash)
-[I][relocate] simulated_irq_handler addr: 0x2001xxxx (SRAM)
+[I][relocate] normal_function addr: 0x... (Flash/XIP)
+[I][relocate] simulated_irq_handler addr: 0x... (SRAM)
 [I][relocate] IRQ handler executed successfully from SRAM
 ```
 
-普通函数地址在 `0x3000xxxx` 范围（默认 `.text` 段），重定位后的函数地址在 `0x2001xxxx` 范围（SRAM）。
+具体地址随板型内存布局变化，以构建产物中的 map/lst 文件为准。重定位函数必须位于 SRAM 地址区域，并与普通 Flash/XIP 函数处于不同的地址区域。
+
+## 核心 API
+
+| API | 说明 |
+|-----|------|
+| `listenai_code_relocate(FILES ...)` | 按源文件重定位代码和数据 |
+| `listenai_code_relocate(SECTIONS ...)` | 按输入段名重定位指定内容 |
+| `listenai_code_relocate(LIBRARY ...)` | 按 CMake 库 target 重定位整个库 |
 
 ## 关键代码
 

@@ -6,7 +6,7 @@
 
 ## 硬件连接
 
-无需额外硬件连接，只需要连接开发板调试串口查看日志。
+无需额外硬件连接，使用开发板板载烧录/日志接口查看 UART0 日志即可。
 
 ## 测试内容
 
@@ -59,6 +59,19 @@ I/freertos_test [...] === FreeRTOS kernel objects test PASS ===
 
 若任一测试失败，会打印 `FAIL:` 日志，并以 `=== FreeRTOS kernel objects test FAIL ===` 结束。
 
+## 核心 API
+
+| API | 说明 |
+|-----|------|
+| `xTaskCreate()` / `vTaskDelete()` | 创建和删除任务 |
+| `xQueueCreate()` / `xQueueSend()` / `xQueueReceive()` | 创建队列并收发数据 |
+| `xSemaphoreCreateBinary()` | 创建二值信号量 |
+| `xSemaphoreCreateCounting()` | 创建计数信号量 |
+| `xSemaphoreCreateMutex()` / `xSemaphoreCreateRecursiveMutex()` | 创建普通互斥锁和递归互斥锁 |
+| `xEventGroupCreate()` / `xEventGroupWaitBits()` | 创建事件组并等待事件位 |
+| `xTimerCreate()` / `xTimerStart()` | 创建并启动软件定时器 |
+| `xTaskNotifyGive()` | 向任务发送直接通知 |
+
 ## CI 判定
 
 `sample.yaml` 使用 UART runner，并通过以下最终日志判断成功：
@@ -69,7 +82,7 @@ I/freertos_test [...] === FreeRTOS kernel objects test PASS ===
 
 ## 注意事项
 
-- 本示例使用 FreeRTOS 原生 API，目标是直接验证内核对象行为。
-- 本示例关闭异步日志，避免日志后台任务干扰 task 调度顺序和故障定位。
-- 测试 task 在 `vTaskDelete(NULL)` 后不会从 task 入口函数返回，避免 RISC-V 软件中断延迟触发时跳转到 `configTASK_RETURN_ADDRESS`。
-- 根据项目测试要求，涉及测试工程变更时，最终完成判定必须在实际板子上运行并抓取串口日志。
+1. **原生 API**：本示例使用 FreeRTOS 原生 API，目标是直接验证内核对象行为。
+2. **日志模式**：本示例关闭异步日志，避免日志后台任务干扰任务调度顺序和故障定位。
+3. **任务退出**：测试任务在 `vTaskDelete(NULL)` 后不会从任务入口函数返回，避免 RISC-V 软件中断延迟触发时跳转到 `configTASK_RETURN_ADDRESS`。
+4. **实板判定**：涉及测试工程变更时，最终完成判定必须在实际板子上运行并抓取串口日志。

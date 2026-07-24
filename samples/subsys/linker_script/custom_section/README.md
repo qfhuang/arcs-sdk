@@ -6,7 +6,7 @@
 
 ## 硬件连接
 
-无需外部连接，本示例仅演示链接脚本特性。
+无需外部连接，本示例仅演示链接脚本特性；运行结果通过开发板板载烧录/日志接口输出。
 
 ## 示例内容
 
@@ -36,6 +36,15 @@
 [I][section]   config[2]: timeout_ms = 5000
 [I][section] Total config entries: 3
 ```
+
+## 核心 API
+
+| API | 说明 |
+|-----|------|
+| `listenai_add_linker_section()` | 将自定义链接器脚本片段注入指定链接槽位 |
+| `listenai_add_linker_scatter(SCATLOAD ...)` | 注册启动时从 ROM 复制到 RAM 的段 |
+| `listenai_add_linker_scatter(SCATZERO ...)` | 注册启动时执行零填充的 BSS 段 |
+| `APP_CONFIG_DEFINE()` | 将配置项放入 `.app_config.<name>` 段 |
 
 ## 关键代码
 
