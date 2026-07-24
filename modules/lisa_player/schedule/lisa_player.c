@@ -1212,6 +1212,12 @@ PlayerErr _player_prepare(PLAYER_HANDLE h)
 
 		read_len = ctx->prot->url_read(ctx, buf, LISA_PLAYER_PROBE_BUF_SIZE);
 		if (read_len > 0) {
+		#ifdef _LISA_PLAYER_AMR_ENABLE_
+			int amr_format = probe_amr((const uint8_t *)buf, read_len);
+			if (amr_format == AVCodec_AMR_NB) {
+				probe_fmt = amr_format;
+			} else
+		#endif
 			if (probe_wav((const uint8_t *)buf, read_len) == 0) {
 				probe_fmt = AVCodec_WAV;
 		#ifdef _LISA_PLAYER_HLS_ENABLE_

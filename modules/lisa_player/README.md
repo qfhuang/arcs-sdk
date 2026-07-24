@@ -92,6 +92,12 @@ drivers/lisa_device
 MP3 解码库不再由 `lisa_player` 在最终链接阶段单独选择，而是在打包
 `libavformat.a` 时合入。
 
+AMR-NB 解码由 SDK 的 `modules/amr_decoder` 源码模块提供，播放器支持直接播放
+带 `#!AMR\n` 文件头的文件。
+
+独立 AMR-NB 编码由 SDK 的 `modules/amr_encoder` 提供，不依赖播放器。编码器
+输入固定为 8 kHz、单声道、16-bit PCM，每次处理 160 个采样点（20 ms）。
+
 ## avformat.a 交付
 
 `avformat` 源码来自非公开源码树，不随 ARCS SDK 默认开源包分发。公开构建使用内部

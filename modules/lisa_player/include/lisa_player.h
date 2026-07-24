@@ -198,6 +198,7 @@ PlayerErr lisa_player_seturl(PLAYER_HANDLE h, const char *url);
  *       6: TS
  *       7: OGG
  *       8: UNKNOW
+ *       9: AMR-NB
  *      -1: 错误
  */
  int lisa_player_get_format(PLAYER_HANDLE h);

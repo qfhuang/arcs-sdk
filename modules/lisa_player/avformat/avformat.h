@@ -16,6 +16,7 @@ typedef enum AVCodecFormat {
 	AVCodec_TS = 6,
 	AVCodec_OGG = 7,
 	AVCodec_UNKNOW = 8,
+	AVCodec_AMR_NB = 9,
 } AVCodecFormat;
 
 typedef struct AudioFormat {
@@ -59,6 +60,7 @@ int32_t probe_hls(const uint8_t *buffer, uint16_t size);
 int32_t probe_ts(const uint8_t *buffer, uint16_t size);
 int32_t probe_wav(const uint8_t *buffer, uint16_t size);
 int32_t probe_pcm(const uint8_t *buffer, uint16_t size);
+int32_t probe_amr(const uint8_t *buffer, uint16_t size);
 
 typedef struct PCMFormat {
 	uint32_t frame_size;

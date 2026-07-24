@@ -232,8 +232,9 @@ int _decode_handle_init(lisa_decode_t *handle)
 			: (fmt == AVCodec_HLS)     ? "HLS" \
 			: (fmt == AVCodec_TS)      ? "TS"  \
 			: (fmt == AVCodec_PCM)     ? "PCM" \
-			: (fmt == AVCodec_OGG)     ? "OGG" \
-									   : "UNKNOW")
+				: (fmt == AVCodec_OGG)     ? "OGG" \
+				: (fmt == AVCodec_AMR_NB)  ? "AMR-NB" \
+										   : "UNKNOW")
 
 /**
  * @brief 解析Format参数
@@ -284,7 +285,13 @@ int _parser_data_format(lisa_decode_t *h)
 			h->sample_rate = fmt->audioFormatContext.fmt_dest.samplerate;
 			h->channel = fmt->audioFormatContext.fmt_dest.channel;
 			h->bits = fmt->audioFormatContext.fmt_dest.bits;
-		} break;	
+		} break;
+		case AVCodec_AMR_NB: {
+			AudioFormatContext *fmt = (AudioFormatContext *)(ctx->format);
+			h->sample_rate = fmt->fmt_dest.samplerate;
+			h->channel = fmt->fmt_dest.channel;
+			h->bits = fmt->fmt_dest.bits;
+		} break;
 	}
 
 	h->m_format_ready = true;
