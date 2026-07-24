@@ -1,0 +1,3 @@
+tests:
+  samples.hal.deep_sleep:
+    build_only: true
