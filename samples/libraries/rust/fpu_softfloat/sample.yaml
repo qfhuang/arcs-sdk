@@ -1,7 +1,5 @@
 tests:
   samples.libraries.rust.fpu_softfloat:
-    programmer: arcs
-    runner: uart
     platform:
       - arcs_evb
     log_analyzer:

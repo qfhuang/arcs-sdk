@@ -1,10 +1,7 @@
 tests:
   samples.zig_helloworld:
-    programmer: arcs
-    runner: uart
     platform:
       - arcs_evb
     log_analyzer:
       type: "regex"
       pattern: "=== Zig Test PASSED ==="
-

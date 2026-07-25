@@ -9,7 +9,8 @@ A minimal Rust no_std sample. Demonstrates:
 
 ## Board
 
-`arcs_evb` (only board supported in the Rust MVP).
+The sample uses the selected board's standard UART and logging setup. No
+external hardware connection is required.
 
 ## Prerequisites
 
