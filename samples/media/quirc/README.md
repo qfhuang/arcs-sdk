@@ -115,6 +115,9 @@ samples/media/quirc/
 ├── prj.conf                # 项目配置
 ├── sample.yaml             # 示例描述
 ├── README.md               # 本文件
+├── board_configs/           # 按板型自动合并的配置
+│   ├── arcs_evb.conf
+│   └── venusa_rd_evb.conf
 ├── src/
 │   ├── main.c              # 主程序
 │   └── qr_test_data.h      # QR 码测试数据（生成后）
@@ -126,6 +129,17 @@ samples/media/quirc/
         ├── qr_*.png        # QR 码图片
         └── *.h             # 头文件
 ```
+
+## 配置说明
+
+`prj.conf` 保存示例的公共配置。构建时传入 `-DBOARD=<board>` 后，构建系统会自动合并 `board_configs/<board>.conf`，不需要手动切换配置文件。
+
+| 板型 | 板级配置 | 用途 |
+|------|----------|------|
+| `arcs_evb` | `CONFIG_MEM_SRAM_SIZE=0x00038000`<br>`CONFIG_MAIN_TASK_STACK_SIZE=20480`<br>`CONFIG_HEAP_SIZE=0x30000`<br>`CONFIG_PSRAM_HEAP_SIZE=0x100000` | 保留原有 SRAM、主任务栈和堆大小 |
+| `venusa_rd_evb` | `CONFIG_MAIN_TASK_STACK_SIZE=8192`<br>`CONFIG_HEAP_SIZE=0x2000`<br>`CONFIG_PSRAM_HEAP_SIZE=0x500000` | 使用默认 SRAM 布局，将 QR 图像缓冲等大块内存放入 PSRAM |
+
+这些配置主要用于平衡不同内存布局下的主任务栈、内部堆和 QR 图像缓冲占用。
 
 ## QR 码生成器选项
 
