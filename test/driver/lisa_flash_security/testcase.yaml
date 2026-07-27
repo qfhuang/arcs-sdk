@@ -1,0 +1,9 @@
+tests:
+  test.driver.lisa_flash_security:
+    programmer: arcs
+    runner: uart
+    platform:
+      - arcs_evb
+    log_analyzer:
+      type: "regex"
+      pattern: "FLASH SECURITY (SUPPORTED|UNSUPPORTED) PASS"

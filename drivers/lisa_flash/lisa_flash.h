@@ -73,6 +73,9 @@ typedef struct {
     int (*read)(lisa_device_t *dev, size_t offset, void *data, size_t len);
     int (*write)(lisa_device_t *dev, size_t offset, const void *data, size_t len);
     int (*erase)(lisa_device_t *dev, size_t offset, size_t size);
+    int (*security_read)(lisa_device_t *dev, size_t offset, void *data, size_t len);
+    int (*security_write)(lisa_device_t *dev, size_t offset, const void *data, size_t len);
+    int (*security_erase)(lisa_device_t *dev, size_t offset);
     int (*sr_read)(lisa_device_t *dev, uint32_t id, uint32_t *value);
     int (*sr_write)(lisa_device_t *dev, uint32_t id, uint32_t value);
     const lisa_flash_parameters_t *(*get_parameters)(lisa_device_t *dev);
@@ -108,6 +111,53 @@ static inline int lisa_flash_read(lisa_device_t *dev, size_t offset, void *data,
     }
     lisa_flash_api_t *api = (lisa_flash_api_t *)dev->api;
     return api->read ? api->read(dev, offset, data, len) : LISA_DEVICE_ERR_NOT_SUPPORT;
+}
+
+/**
+ * @brief 读取当前 Flash 的第一个 256 字节 Security Register
+ *
+ * @note offset 和 len 必须位于 [0, 0x100) 范围内。
+ */
+static inline int lisa_flash_security_read(lisa_device_t *dev, size_t offset,
+                                           void *data, size_t len)
+{
+    if (!dev || !dev->api || !data || len == 0) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    lisa_flash_api_t *api = (lisa_flash_api_t *)dev->api;
+    return api->security_read ? api->security_read(dev, offset, data, len)
+                              : LISA_DEVICE_ERR_NOT_SUPPORT;
+}
+
+/**
+ * @brief 写入当前 Flash 的第一个 256 字节 Security Register
+ *
+ * @note offset 和 len 必须位于 [0, 0x100) 范围内。
+ */
+static inline int lisa_flash_security_write(lisa_device_t *dev, size_t offset,
+                                            const void *data, size_t len)
+{
+    if (!dev || !dev->api || !data || len == 0) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    lisa_flash_api_t *api = (lisa_flash_api_t *)dev->api;
+    return api->security_write ? api->security_write(dev, offset, data, len)
+                               : LISA_DEVICE_ERR_NOT_SUPPORT;
+}
+
+/**
+ * @brief 擦除当前 Flash 的第一个 256 字节 Security Register
+ *
+ * @note 当前仅支持 offset 为 0。
+ */
+static inline int lisa_flash_security_erase(lisa_device_t *dev, size_t offset)
+{
+    if (!dev || !dev->api) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    lisa_flash_api_t *api = (lisa_flash_api_t *)dev->api;
+    return api->security_erase ? api->security_erase(dev, offset)
+                               : LISA_DEVICE_ERR_NOT_SUPPORT;
 }
 
 /**

@@ -28,6 +28,9 @@ pub const FlashApi = extern struct {
     read: ?*const fn (*device.Device, usize, ?*anyopaque, usize) callconv(.C) i32,
     write: ?*const fn (*device.Device, usize, ?*const anyopaque, usize) callconv(.C) i32,
     erase: ?*const fn (*device.Device, usize, usize) callconv(.C) i32,
+    security_read: ?*const fn (*device.Device, usize, ?*anyopaque, usize) callconv(.C) i32,
+    security_write: ?*const fn (*device.Device, usize, ?*const anyopaque, usize) callconv(.C) i32,
+    security_erase: ?*const fn (*device.Device, usize) callconv(.C) i32,
     sr_read: ?*const fn (*device.Device, u32, *u32) callconv(.C) i32,
     sr_write: ?*const fn (*device.Device, u32, u32) callconv(.C) i32,
     get_parameters: ?*const fn (*device.Device) callconv(.C) ?*const FlashParameters,
@@ -54,6 +57,24 @@ pub fn erase(dev: *device.Device, offset: usize, size: usize) i32 {
     const api = getApi(dev) orelse return -1;
     const func = api.erase orelse return -6;
     return func(dev, offset, size);
+}
+
+pub fn securityRead(dev: *device.Device, offset: usize, data: []u8) i32 {
+    const api = getApi(dev) orelse return -1;
+    const func = api.security_read orelse return -6;
+    return func(dev, offset, data.ptr, data.len);
+}
+
+pub fn securityWrite(dev: *device.Device, offset: usize, data: []const u8) i32 {
+    const api = getApi(dev) orelse return -1;
+    const func = api.security_write orelse return -6;
+    return func(dev, offset, data.ptr, data.len);
+}
+
+pub fn securityErase(dev: *device.Device, offset: usize) i32 {
+    const api = getApi(dev) orelse return -1;
+    const func = api.security_erase orelse return -6;
+    return func(dev, offset);
 }
 
 pub fn getParameters(dev: *device.Device) ?*const FlashParameters {

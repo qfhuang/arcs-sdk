@@ -49,6 +49,7 @@
 
 /* Flash 写入缓冲区大小 (4KB) */
 #define FLASH_WRITE_BUFFER_SIZE (4 * 1024)
+#define FLASH_SECURITY_PAGE_SIZE 0x100U
 
 /* ========================================================================
  * Flash 私有数据结构定义
@@ -394,6 +395,143 @@ static int arcs_flash_erase(lisa_device_t *dev, size_t offset, size_t size)
     return LISA_DEVICE_OK;
 }
 
+static int arcs_flash_security_read(lisa_device_t *dev, size_t offset, void *data, size_t len)
+{
+    uint32_t scratch[FLASH_SECURITY_PAGE_SIZE / sizeof(uint32_t)];
+    uint8_t *dst = data;
+
+    if (!data || len == 0 || offset >= FLASH_SECURITY_PAGE_SIZE ||
+        len > FLASH_SECURITY_PAGE_SIZE - offset) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    int ret = check_device_initialized(dev);
+
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    lisa_flash_priv_t *priv = (lisa_flash_priv_t *)dev->priv_data;
+
+    if (priv->idx != 0) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+
+    DEVICE_LOCK(priv);
+    if (!flash_if_check_security_support()) {
+        DEVICE_UNLOCK(priv);
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+    while (len > 0) {
+        size_t chunk = len > sizeof(scratch) ? sizeof(scratch) : len;
+
+        ret = flash_if_security_read(offset, scratch, chunk);
+        if (ret != 0) {
+            break;
+        }
+        memcpy(dst, scratch, chunk);
+        offset += chunk;
+        dst += chunk;
+        len -= chunk;
+    }
+    DEVICE_UNLOCK(priv);
+    return ret == 0 ? LISA_DEVICE_OK : LISA_DEVICE_ERR_IO;
+}
+
+static int arcs_flash_security_write(lisa_device_t *dev, size_t offset,
+                                     const void *data, size_t len)
+{
+    uint32_t scratch[FLASH_SECURITY_PAGE_SIZE / sizeof(uint32_t)];
+    const uint8_t *src = data;
+
+    if (!data || len == 0 || offset >= FLASH_SECURITY_PAGE_SIZE ||
+        len > FLASH_SECURITY_PAGE_SIZE - offset) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    int ret = check_device_initialized(dev);
+
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    lisa_flash_priv_t *priv = (lisa_flash_priv_t *)dev->priv_data;
+
+    if (priv->idx != 0) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+
+    DEVICE_LOCK(priv);
+    if (!flash_if_check_security_support()) {
+        DEVICE_UNLOCK(priv);
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+#if CONFIG_ARCS_HAL_FLASH_IF_AUTO_PROTECT
+    ret = 0;
+#else
+    ret = flash_if_write_protection_set(false);
+#endif
+    while (ret == 0 && len > 0) {
+        size_t page_remaining = FLASH_SECURITY_PAGE_SIZE -
+                                (offset & (FLASH_SECURITY_PAGE_SIZE - 1U));
+        size_t chunk = len > page_remaining ? page_remaining : len;
+
+        memset(scratch, 0xFF, sizeof(scratch));
+        memcpy(scratch, src, chunk);
+        ret = flash_if_security_write(offset, scratch, chunk);
+        offset += chunk;
+        src += chunk;
+        len -= chunk;
+    }
+#if !CONFIG_ARCS_HAL_FLASH_IF_AUTO_PROTECT
+    if (flash_if_write_protection_set(true) != 0) {
+        ret = -1;
+    }
+#endif
+    DEVICE_UNLOCK(priv);
+    return ret == 0 ? LISA_DEVICE_OK : LISA_DEVICE_ERR_IO;
+}
+
+static int arcs_flash_security_erase(lisa_device_t *dev, size_t offset)
+{
+    if (offset != 0) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+
+    int ret = check_device_initialized(dev);
+
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    lisa_flash_priv_t *priv = (lisa_flash_priv_t *)dev->priv_data;
+
+    if (priv->idx != 0) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+
+    DEVICE_LOCK(priv);
+    if (!flash_if_check_security_support()) {
+        DEVICE_UNLOCK(priv);
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+#if CONFIG_ARCS_HAL_FLASH_IF_AUTO_PROTECT
+    ret = 0;
+#else
+    ret = flash_if_write_protection_set(false);
+#endif
+    if (ret == 0) {
+        ret = flash_if_security_erase(offset);
+    }
+#if !CONFIG_ARCS_HAL_FLASH_IF_AUTO_PROTECT
+    if (flash_if_write_protection_set(true) != 0) {
+        ret = -1;
+    }
+#endif
+    DEVICE_UNLOCK(priv);
+    return ret == 0 ? LISA_DEVICE_OK : LISA_DEVICE_ERR_IO;
+}
+
 static int arcs_flash_sr_read(lisa_device_t *dev, uint32_t id, uint32_t *value)
 {
     if (!value || id < 1 || id > 3) {
@@ -516,6 +654,9 @@ static const lisa_flash_api_t arcs_flash_api = {
     .read = arcs_flash_read,
     .write = arcs_flash_write,
     .erase = arcs_flash_erase,
+    .security_read = arcs_flash_security_read,
+    .security_write = arcs_flash_security_write,
+    .security_erase = arcs_flash_security_erase,
     .sr_read = arcs_flash_sr_read,
     .sr_write = arcs_flash_sr_write,
     .get_parameters = arcs_flash_get_parameters,

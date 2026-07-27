@@ -26,6 +26,7 @@ static uint32_t flash_sec_page_offset = 0xFFFFFFFF;
 // ID_MANUFACTURER, ID_DEVICE, and OFFSET
 static const uint32_t flash_id_map[][3] = {
     {0x85, 0x17, 0x001000}, // PY25Q128HA
+    {0x5E, 0x16, 0x001000}, // ZB25VQ64A
     {0x5E, 0x17, 0x001000}, // ZB25VQ128D
     {0x1C, 0x17, 0xFFD000}, // EN25QX128A
     {0x00, 0x00, 0x000000}  // End of table
