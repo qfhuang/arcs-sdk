@@ -34,10 +34,12 @@ extern "C" {
 
 /* Network device status flags */
 #define NETDEV_FLAG_UP                 0x01U   /**< Device is up */
+#define NETDEV_FLAG_IP_READY           0x02U   /**< Device has a usable network address */
 #define NETDEV_FLAG_LINK_UP            0x04U   /**< Link is active */
 #define NETDEV_FLAG_ETHARP             0x08U   /**< ARP enabled */
 #define NETDEV_FLAG_INTERNET_UP        0x80U   /**< Internet connected */
 #define NETDEV_FLAG_DHCP               0x100U  /**< DHCP enabled */
+#define NETDEV_FLAG_REGISTERED         0x200U  /**< Device is registered */
 
 /* Network device callback event types */
 enum netdev_cb_type
@@ -60,6 +62,21 @@ enum netdev_cb_type
 struct netdev;
 struct netdev_ops;
 
+enum netdev_backend_type
+{
+    NETDEV_BACKEND_NONE = 0,
+    NETDEV_BACKEND_LWIP,
+    NETDEV_BACKEND_AT,
+};
+
+struct app_netdev_config
+{
+    const char *name;
+    enum netdev_backend_type backend_type;
+    uint8_t priority;
+    void *backend_data;
+};
+
 /* Netdev IP address structure (IPv4 only for simplicity) */
 /* Renamed to avoid conflict with lwIP's ip_addr_t */
 typedef struct {
@@ -68,6 +85,7 @@ typedef struct {
 
 /* Network device callback function prototype */
 typedef void (*netdev_callback_fn)(struct netdev *netdev, enum netdev_cb_type type);
+typedef void (*netdev_default_callback_fn)(struct netdev *old_netdev, struct netdev *new_netdev);
 
 /* Network device operations */
 struct netdev_ops
@@ -85,7 +103,7 @@ struct netdev_ops
     int (*set_default)(struct netdev *netdev);
 };
 
-/* Default priority value (lower number = higher priority) */
+/* Default priority value (higher number = higher priority) */
 #ifndef NETDEV_PRIORITY_DEFAULT
 #define NETDEV_PRIORITY_DEFAULT            100
 #endif
@@ -107,10 +125,13 @@ struct netdev
 
     uint16_t flags;                                        /**< Status flags */
     uint16_t mtu;                                          /**< Maximum transfer unit */
-    uint8_t priority;                                      /**< Device priority (lower = higher priority) */
+    uint8_t priority;                                      /**< Device priority (higher = higher priority) */
+    enum netdev_backend_type backend_type;                 /**< Socket/network backend type */
+    uint32_t ready_since_ticks;                            /**< Tick when the device became usable */
 
     const struct netdev_ops *ops;                          /**< Device operations */
     void *sal_user_data;                               /* 保存对应的网卡操作接口，user-specific data for SAL */
+    void *backend_data;                                    /**< Backend-specific object */
 
     netdev_callback_fn status_callback;                    /**< Status change callback */
     netdev_callback_fn addr_callback;                      /**< Address change callback */
@@ -132,7 +153,7 @@ extern struct netdev *netdev_default;
  *
  * @param netdev Network device object
  * @param name Device name
- * @param priority Device priority (lower value = higher priority, 0-255)
+ * @param priority Device priority (higher value = higher priority, 0-255)
  * @param user_data User-specific data
  * @return 0 on success, -1 on failure
  *
@@ -155,7 +176,7 @@ int netdev_unregister(struct netdev *netdev);
  * @brief Set network device priority
  *
  * @param name Device name
- * @param priority New priority value (lower = higher priority, 0-255)
+ * @param priority New priority value (higher = higher priority, 0-255)
  * @return 0 on success, -1 on failure
  *
  * @note The device list will be re-sorted after priority change.
@@ -174,22 +195,18 @@ int netdev_get_priority(const char *name);
 /**
  * @brief Generic network device registration dispatcher
  *
- * This function dispatches to the appropriate network device implementation
- * based on the device name prefix:
- * - "wifi*" or "wlan*" -> lwIP/WiFi
- * - "4g*", "lte*", "ml*" -> AT-based (4G/LTE)
+ * This function dispatches using the explicit backend type in @p config.
  *
- * @param name Device name (e.g., "wifi0", "4g0", "ml307")
- * @param priority Device priority (lower value = higher priority)
+ * @param config Device name, backend type, priority, and backend object
+ * @param netdev_out Registered device handle, or NULL when not needed
  * @return 0 on success, -1 on failure
  */
-int app_netdev_register(const char *name, uint32_t priority);
+int app_netdev_register(const struct app_netdev_config *config, struct netdev **netdev_out);
 
 /**
  * @brief Generic network device unregistration dispatcher
  *
- * This function dispatches to the appropriate network device implementation
- * based on the device name prefix.
+ * This function dispatches to the backend recorded by the network device.
  *
  * @param name Device name to unregister
  * @return 0 on success, -1 on failure
@@ -199,10 +216,10 @@ int netdev_unregister_by_name(const char *name);
 /**
  * @brief Check if the highest priority network device is WiFi
  *
- * This function checks if the first device in the priority-sorted list
- * (highest priority) is a WiFi device based on name prefix ("wifi" or "wlan").
+ * This compatibility helper identifies whether the active device uses the
+ * lwIP backend (WiFi and USB ECM both do).
  *
- * @return true if highest priority device is WiFi, false otherwise
+ * @return true if the active device uses lwIP, false otherwise
  */
 bool netdev_is_wifi(void);
 
@@ -240,6 +257,12 @@ struct netdev *netdev_get_by_name(const char *name);
  * @param netdev Network device to set as default
  */
 void netdev_set_default(struct netdev *netdev);
+
+/** Get the currently selected network device. */
+struct netdev *netdev_get_default(void);
+
+/** Register an application callback for active network changes. */
+void netdev_set_default_callback(netdev_default_callback_fn callback);
 
 /* ===== Device Status Control ===== */
 
@@ -284,6 +307,11 @@ int netdev_dhcp_enabled(struct netdev *netdev, bool is_enabled);
  * @brief Check if internet is up
  */
 #define netdev_is_internet_up(netdev) (((netdev)->flags & NETDEV_FLAG_INTERNET_UP) ? 1 : 0)
+
+/** Check if a registered device can carry new network traffic. */
+#define netdev_is_available(netdev)                                                                                  \
+    ((((netdev)->flags & (NETDEV_FLAG_REGISTERED | NETDEV_FLAG_UP | NETDEV_FLAG_LINK_UP | NETDEV_FLAG_IP_READY)) == \
+      (NETDEV_FLAG_REGISTERED | NETDEV_FLAG_UP | NETDEV_FLAG_LINK_UP | NETDEV_FLAG_IP_READY)) ? 1 : 0)
 
 /**
  * @brief Check if DHCP is enabled
@@ -405,6 +433,13 @@ void netdev_low_level_set_link_status(struct netdev *netdev, bool is_up);
  * @param is_up Internet status flag
  */
 void netdev_low_level_set_internet_status(struct netdev *netdev, bool is_up);
+
+/** Set whether the backend has a usable IP/data context (driver use only). */
+void netdev_low_level_set_ip_ready(struct netdev *netdev, bool is_ready);
+
+/** Atomically update the state used by the default-network policy. */
+void netdev_low_level_update_status(struct netdev *netdev, bool is_up, bool link_up,
+                                    bool ip_ready, bool internet_up);
 
 /**
  * @brief Set DHCP status (driver use only)

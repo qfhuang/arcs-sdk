@@ -36,7 +36,8 @@ int netdev_init(void);
 /* 注册网络设备 */
 int netdev_register(struct netdev *netdev, const char *name,
                     uint8_t priority, void *user_data);
-int app_netdev_register(const char *name, uint32_t priority);
+int app_netdev_register(const struct app_netdev_config *config,
+                        struct netdev **netdev_out);
 
 /* 注销网络设备 */
 int netdev_unregister(struct netdev *netdev);
@@ -67,6 +68,7 @@ int netdev_get_priority(const char *name);
 
 /* 设置默认网络设备 */
 void netdev_set_default(struct netdev *netdev);
+struct netdev *netdev_get_default(void);
 ```
 
 ### 设备状态控制
@@ -146,7 +148,7 @@ static void on_addr_change(struct netdev *netdev, enum netdev_cb_type type)
     }
 }
 
-int netdev_example(void)
+int netdev_example(struct netif *wifi_netif)
 {
     /* 1. 初始化网络设备子系统 */
     if (netdev_init() != 0) {
@@ -154,14 +156,20 @@ int netdev_example(void)
         return -1;
     }
 
-    /* 2. 注册 WiFi 网络设备（优先级 100） */
-    if (app_netdev_register("wifi0", 100) != 0) {
+    /* 2. 显式绑定 lwIP netif；优先级数值越大越优先 */
+    struct netdev *wifi_dev;
+    struct app_netdev_config config = {
+        .name = "wifi0",
+        .backend_type = NETDEV_BACKEND_LWIP,
+        .priority = 200,
+        .backend_data = wifi_netif,
+    };
+    if (app_netdev_register(&config, &wifi_dev) != 0) {
         LISA_LOGE(LOG_TAG, "Failed to register WiFi device");
         return -1;
     }
 
     /* 3. 设置回调函数 */
-    struct netdev *wifi_dev = netdev_get_by_name("wifi0");
     if (wifi_dev) {
         netdev_set_status_callback(wifi_dev, on_status_change);
         netdev_set_addr_callback(wifi_dev, on_addr_change);
@@ -203,31 +211,43 @@ static void print_all_devices(void)
     }
 }
 
-int priority_management_example(void)
+int priority_management_example(struct netif *wifi_netif, struct netif *ecm_netif)
 {
     /* 1. 注册多个网络设备 */
-    app_netdev_register("wifi0", 100);   /* WiFi: 高优先级 */
-    app_netdev_register("ml307", 500);   /* 4G: 低优先级 */
+    struct app_netdev_config wifi = {
+        .name = "wifi0",
+        .backend_type = NETDEV_BACKEND_LWIP,
+        .priority = 200,
+        .backend_data = wifi_netif,
+    };
+    struct app_netdev_config ecm = {
+        .name = "ecm0",
+        .backend_type = NETDEV_BACKEND_LWIP,
+        .priority = 100,
+        .backend_data = ecm_netif,
+    };
+    app_netdev_register(&wifi, NULL);
+    app_netdev_register(&ecm, NULL);
 
     /* 2. 打印当前设备列表 */
     print_all_devices();
 
     /* 3. 获取设备优先级 */
     int wifi_priority = netdev_get_priority("wifi0");
-    int modem_priority = netdev_get_priority("ml307");
+    int modem_priority = netdev_get_priority("ecm0");
 
     LISA_LOGI(LOG_TAG, "WiFi priority: %d", wifi_priority);
     LISA_LOGI(LOG_TAG, "4G modem priority: %d", modem_priority);
 
     /* 4. 动态调整优先级（提升 4G 优先级） */
     LISA_LOGI(LOG_TAG, "Raising 4G priority...");
-    netdev_set_priority("ml307", 50);  /* 现在 4G 优先级更高 */
+    netdev_set_priority("ecm0", 250);  /* 现在 ECM 优先级更高 */
 
     /* 5. 再次打印设备列表 */
     print_all_devices();
 
     /* 6. 恢复原优先级 */
-    netdev_set_priority("ml307", 500);
+    netdev_set_priority("ecm0", 100);
 
     return 0;
 }

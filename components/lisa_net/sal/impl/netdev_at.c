@@ -45,7 +45,6 @@ struct netdev_at_socket
 {
     int socket_id;                           /* Socket ID from 4G module */
     enum netdev_at_socket_type type;         /* Socket type (TCP/UDP) */
-    bool is_ssl;                             /* SSL/TLS enabled */
     bool in_use;                             /* Socket in use flag */
 };
 
@@ -55,6 +54,11 @@ static struct netdev_at_socket g_at_sockets[NETDEV_AT_SOCKETS_NUM];
 /* Network device instance for AT (4G) */
 static struct netdev g_at_netdev;
 
+static lisa_modem_t *netdev_at_get_modem(void)
+{
+    return (lisa_modem_t *)g_at_netdev.backend_data;
+}
+
 /* Helper functions */
 static int netdev_at_alloc_socket(enum netdev_at_socket_type type)
 {
@@ -63,7 +67,6 @@ static int netdev_at_alloc_socket(enum netdev_at_socket_type type)
         if (!g_at_sockets[i].in_use)
         {
             g_at_sockets[i].type = type;
-            g_at_sockets[i].is_ssl = false;
             g_at_sockets[i].in_use = true;
             g_at_sockets[i].socket_id = -1;
             return i;
@@ -94,6 +97,13 @@ static int netdev_at_socket(int domain, int type, int protocol)
 {
     int sock_idx;
     enum netdev_at_socket_type sock_type;
+    lisa_modem_t *modem = netdev_at_get_modem();
+
+    if (modem == NULL)
+    {
+        errno = ENETDOWN;
+        return -1;
+    }
 
     /* Validate parameters and determine socket type */
     if (domain != AF_INET && domain != AF_INET6)
@@ -136,15 +146,7 @@ static int netdev_at_socket(int domain, int type, int protocol)
         return -1;
     }
 
-    /* Create the actual 4G socket */
-    if (sock_type == NETDEV_AT_SOCKET_TCP)
-    {
-        g_at_sockets[sock_idx].socket_id = lisa_modem_tcp_socket(false);
-    }
-    else /* UDP */
-    {
-        g_at_sockets[sock_idx].socket_id = lisa_modem_udp_socket(domain, type, protocol);
-    }
+    g_at_sockets[sock_idx].socket_id = lisa_modem_socket_open_on(modem, domain, type, protocol);
 
     if (g_at_sockets[sock_idx].socket_id < 0)
     {
@@ -159,25 +161,16 @@ static int netdev_at_socket(int domain, int type, int protocol)
 static int netdev_at_closesocket(int socket)
 {
     struct netdev_at_socket *sock = netdev_at_get_socket(socket);
-    int result = 0;
+    lisa_modem_t *modem = netdev_at_get_modem();
+    int result;
 
-    if (!sock)
+    if (!sock || modem == NULL)
     {
         errno = EBADF;
         return -1;
     }
 
-    /* Close the 4G module socket */
-    if (sock->type == NETDEV_AT_SOCKET_TCP)
-    {
-        result = lisa_modem_tcp_closesocket(sock->socket_id);
-        lisa_modem_tcp_deinit(sock->socket_id);
-    }
-    else /* UDP */
-    {
-        result = lisa_modem_udp_closesocket(sock->socket_id);
-        lisa_modem_udp_deinit(sock->socket_id);
-    }
+    result = lisa_modem_socket_close_on(modem, sock->socket_id);
 
     /* Free the socket */
     netdev_at_free_socket(socket);
@@ -202,11 +195,9 @@ static int netdev_at_listen(int socket, int backlog)
 static int netdev_at_connect(int socket, const struct sockaddr *name, socklen_t namelen)
 {
     struct netdev_at_socket *sock = netdev_at_get_socket(socket);
-    struct sockaddr_in *addr_in;
-    char ip_str[16];
-    int port;
+    lisa_modem_t *modem = netdev_at_get_modem();
 
-    if (!sock)
+    if (!sock || modem == NULL)
     {
         errno = EBADF;
         return -1;
@@ -225,12 +216,7 @@ static int netdev_at_connect(int socket, const struct sockaddr *name, socklen_t 
         return -1;
     }
 
-    addr_in = (struct sockaddr_in *)name;
-    inet_ntop(AF_INET, &addr_in->sin_addr, ip_str, sizeof(ip_str));
-    port = ntohs(addr_in->sin_port);
-
-    /* Connect using 4G module TCP interface */
-    if (!lisa_modem_tcp_connect(sock->socket_id, ip_str, port, sock->is_ssl))
+    if (!lisa_modem_socket_connect_on(modem, sock->socket_id, name, (int)namelen))
     {
         errno = ECONNREFUSED;
         return -1;
@@ -250,9 +236,10 @@ static int netdev_at_sendto(int socket, const void *data, size_t size, int flags
                              const struct sockaddr *to, socklen_t tolen)
 {
     struct netdev_at_socket *sock = netdev_at_get_socket(socket);
+    lisa_modem_t *modem = netdev_at_get_modem();
     int result;
 
-    if (!sock)
+    if (!sock || modem == NULL)
     {
         errno = EBADF;
         return -1;
@@ -261,12 +248,13 @@ static int netdev_at_sendto(int socket, const void *data, size_t size, int flags
     if (sock->type == NETDEV_AT_SOCKET_TCP)
     {
         /* TCP send */
-        result = lisa_modem_tcp_send(sock->socket_id, data, size, 5000);
+        result = lisa_modem_socket_send_on(modem, sock->socket_id, data, size, 5000);
     }
     else /* UDP */
     {
         /* UDP sendto */
-        result = lisa_modem_udp_sendto(sock->socket_id, data, size, flags, to, tolen);
+        result = lisa_modem_socket_sendto_on(modem, sock->socket_id, data, size, flags,
+                                             to, (int)tolen, 5000);
     }
 
     if (result < 0)
@@ -281,9 +269,10 @@ static int netdev_at_recvfrom(int socket, void *mem, size_t len, int flags,
                                struct sockaddr *from, socklen_t *fromlen)
 {
     struct netdev_at_socket *sock = netdev_at_get_socket(socket);
+    lisa_modem_t *modem = netdev_at_get_modem();
     int result;
 
-    if (!sock)
+    if (!sock || modem == NULL)
     {
         errno = EBADF;
         return -1;
@@ -292,12 +281,18 @@ static int netdev_at_recvfrom(int socket, void *mem, size_t len, int flags,
     if (sock->type == NETDEV_AT_SOCKET_TCP)
     {
         /* TCP receive */
-        result = lisa_modem_tcp_recv(sock->socket_id, mem, len, 5000);
+        result = lisa_modem_socket_recv_on(modem, sock->socket_id, mem, len, 5000);
     }
     else /* UDP */
     {
         /* UDP recvfrom */
-        result = lisa_modem_udp_recvform(sock->socket_id, mem, len, flags, from, (int *)fromlen);
+        int addrlen = fromlen != NULL ? (int)*fromlen : 0;
+
+        result = lisa_modem_socket_recvfrom_on(modem, sock->socket_id, mem, len, flags,
+                                               from, fromlen != NULL ? &addrlen : NULL, 5000);
+        if (result >= 0 && fromlen != NULL) {
+            *fromlen = (socklen_t)addrlen;
+        }
     }
 
     return result;
@@ -327,15 +322,16 @@ static int netdev_at_setsockopt(int socket, int level, int optname,
                                  const void *optval, socklen_t optlen)
 {
     struct netdev_at_socket *sock = netdev_at_get_socket(socket);
+    lisa_modem_t *modem = netdev_at_get_modem();
 
-    if (!sock)
+    if (!sock || modem == NULL)
     {
         errno = EBADF;
         return -1;
     }
 
     /* Limited sockopt support via 4G module */
-    return lisa_modem_setsockopt(sock->socket_id, level, optname, optval, optlen);
+    return lisa_modem_setsockopt_on(modem, sock->socket_id, level, optname, optval, (int)optlen);
 }
 
 static int netdev_at_shutdown(int socket, int how)
@@ -346,7 +342,21 @@ static int netdev_at_shutdown(int socket, int how)
 
 static int netdev_at_getpeername(int socket, struct sockaddr *name, socklen_t *namelen)
 {
+    struct netdev_at_socket *sock = netdev_at_get_socket(socket);
+    lisa_modem_t *modem = netdev_at_get_modem();
+    int addrlen;
 
+    if (!sock || modem == NULL || namelen == NULL)
+    {
+        errno = EBADF;
+        return -1;
+    }
+
+    addrlen = (int)*namelen;
+    if (lisa_modem_getpeername_on(modem, sock->socket_id, name, &addrlen) != 0) {
+        return -1;
+    }
+    *namelen = (socklen_t)addrlen;
     return 0;
 }
 
@@ -358,14 +368,15 @@ static int netdev_at_getsockname(int socket, struct sockaddr *name, socklen_t *n
 static int netdev_at_ioctlsocket(int socket, long cmd, void *arg)
 {
     struct netdev_at_socket *sock = netdev_at_get_socket(socket);
+    lisa_modem_t *modem = netdev_at_get_modem();
 
-    if (!sock)
+    if (!sock || modem == NULL)
     {
         errno = EBADF;
         return -1;
     }
 
-    return lisa_modem_ioctlsocket(sock->socket_id, cmd, arg);
+    return lisa_modem_ioctlsocket_on(modem, sock->socket_id, cmd, arg);
 }
 
 /* Socket operations table */
@@ -400,7 +411,7 @@ static struct hostent *netdev_at_gethostbyname(const char *name)
     static char *addr_list[2];
     char ip_str[16];
 
-    if (!lisa_modem_dns_resolve(name, ip_str, sizeof(ip_str)))
+    if (!lisa_modem_dns_resolve_on(netdev_at_get_modem(), name, ip_str, sizeof(ip_str)))
     {
         return NULL;
     }
@@ -430,7 +441,7 @@ static int netdev_at_gethostbyname_r(const char *name, struct hostent *ret, char
     size_t name_len;
     uint32_t addr;
 
-    if (!lisa_modem_dns_resolve(name, ip_str, sizeof(ip_str)))
+    if (!lisa_modem_dns_resolve_on(netdev_at_get_modem(), name, ip_str, sizeof(ip_str)))
     {
         *result = NULL;
         *h_errnop = HOST_NOT_FOUND;
@@ -535,7 +546,7 @@ static int netdev_at_getaddrinfo(const char *nodename, const char *servname,
     }
 
     /* Resolve DNS using 4G module */
-    if (!lisa_modem_dns_resolve(nodename, ip_str, sizeof(ip_str)))
+    if (!lisa_modem_dns_resolve_on(netdev_at_get_modem(), nodename, ip_str, sizeof(ip_str)))
     {
         return EAI_NONAME;
     }
@@ -708,17 +719,21 @@ static const struct netdev_ops netdev_at_ops =
  * This function should be called after 4G module initialization is complete
  *
  * @param name Device name (e.g., "4g0", "lte0")
- * @param priority Device priority (lower value = higher priority)
- * @return 0 on success, -1 on failure
+ * @param priority Device priority (higher value = higher priority)
+ * @param modem Backend modem instance
+ * @return Registered device, or NULL on failure
  */
-int netdev_at_register(const char *name, uint8_t priority)
+struct netdev *netdev_at_register(const char *name, uint8_t priority, void *modem)
 {
-    int result;
-
-    if (!name)
+    if (name == NULL || modem == NULL)
     {
-        printf("[NETDEV] Invalid device name\n");
-        return -1;
+        printf("[NETDEV] Invalid AT network device configuration\n");
+        return NULL;
+    }
+    if (g_at_netdev.flags & NETDEV_FLAG_REGISTERED)
+    {
+        printf("[NETDEV] AT network device is already registered\n");
+        return NULL;
     }
 
     /* Initialize socket table */
@@ -732,23 +747,23 @@ int netdev_at_register(const char *name, uint8_t priority)
 
     /* Set protocol family user data */
     g_at_netdev.sal_user_data = (void *)&netdev_at_proto_family;
+    g_at_netdev.backend_type = NETDEV_BACKEND_AT;
+    g_at_netdev.backend_data = modem;
 
     /* Set default MTU for cellular */
     g_at_netdev.mtu = 1500;
 
     /* Register the network device with specified name and priority */
-    result = netdev_register(&g_at_netdev, name, priority, (void *)&netdev_at_proto_family);
-
-    if (result == 0)
-    {
-        printf("[NETDEV] AT network device '%s' registered successfully (priority %d)\n", name, priority);
-    }
-    else
+    if (netdev_register(&g_at_netdev, name, priority, modem) != 0)
     {
         printf("[NETDEV] Failed to register AT network device '%s'\n", name);
+        memset(&g_at_netdev, 0, sizeof(g_at_netdev));
+        return NULL;
     }
 
-    return result;
+    netdev_low_level_update_status(&g_at_netdev, true, true, true, true);
+    printf("[NETDEV] AT network device '%s' registered successfully (priority %d)\n", name, priority);
+    return &g_at_netdev;
 }
 
 /**
@@ -792,6 +807,7 @@ int netdev_at_unregister(const char *name)
     if (result == 0)
     {
         printf("[NETDEV] AT network device '%s' unregistered successfully\n", name);
+        memset(&g_at_netdev, 0, sizeof(g_at_netdev));
     }
     else
     {
@@ -807,10 +823,13 @@ int netdev_at_unregister(const char *name)
  * @param link_up Link status
  * @param internet_up Internet connectivity status
  */
-void netdev_4g_update_status(bool link_up, bool internet_up)
+void netdev_4g_update_status(struct netdev *netdev, bool link_up, bool ip_ready, bool internet_up)
 {
-    netdev_low_level_set_link_status(&g_at_netdev, link_up);
-    netdev_low_level_set_internet_status(&g_at_netdev, internet_up);
+    if (netdev == NULL || netdev->backend_type != NETDEV_BACKEND_AT) {
+        return;
+    }
+
+    netdev_low_level_update_status(netdev, link_up, link_up, ip_ready, internet_up);
 }
 
 /**
@@ -820,18 +839,22 @@ void netdev_4g_update_status(bool link_up, bool internet_up)
  * @param netmask Netmask (network byte order)
  * @param gw Gateway (network byte order)
  */
-void netdev_4g_update_ip_info(uint32_t ip_addr, uint32_t netmask, uint32_t gw)
+void netdev_4g_update_ip_info(struct netdev *netdev, uint32_t ip_addr, uint32_t netmask, uint32_t gw)
 {
     netdev_ip_addr_t addr;
 
+    if (netdev == NULL || netdev->backend_type != NETDEV_BACKEND_AT) {
+        return;
+    }
+
     addr.addr = ip_addr;
-    netdev_low_level_set_ipaddr(&g_at_netdev, &addr);
+    netdev_low_level_set_ipaddr(netdev, &addr);
 
     addr.addr = netmask;
-    netdev_low_level_set_netmask(&g_at_netdev, &addr);
+    netdev_low_level_set_netmask(netdev, &addr);
 
     addr.addr = gw;
-    netdev_low_level_set_gw(&g_at_netdev, &addr);
+    netdev_low_level_set_gw(netdev, &addr);
 }
 
 /**
@@ -840,13 +863,14 @@ void netdev_4g_update_ip_info(uint32_t ip_addr, uint32_t netmask, uint32_t gw)
  * @param dns_num DNS server index (0 or 1)
  * @param dns_server DNS server address (network byte order)
  */
-void netdev_4g_update_dns(uint8_t dns_num, uint32_t dns_server)
+void netdev_4g_update_dns(struct netdev *netdev, uint8_t dns_num, uint32_t dns_server)
 {
     netdev_ip_addr_t addr;
 
-    if (dns_num < NETDEV_DNS_SERVERS_NUM)
+    if (netdev != NULL && netdev->backend_type == NETDEV_BACKEND_AT &&
+        dns_num < NETDEV_DNS_SERVERS_NUM)
     {
         addr.addr = dns_server;
-        netdev_low_level_set_dns_server(&g_at_netdev, dns_num, &addr);
+        netdev_low_level_set_dns_server(netdev, dns_num, &addr);
     }
 }

@@ -463,7 +463,6 @@ static int socket_init(int family, int type, int protocol, struct sal_socket **r
     struct sal_socket *sock;
     struct sal_proto_family *pf;
     struct netdev *netdev = NULL;
-    bool flag = false;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
     /* Existing range checks for family and type */
     if (family < 0 || family > AF_MAX)
@@ -499,25 +498,25 @@ static int socket_init(int family, int type, int protocol, struct sal_socket **r
         return -1;
     }
 
-    /* Get network interface device by priority (first in list has highest priority) */
-    /* Traverse the priority-sorted netdev_list to find matching protocol family */
-    /* Note: Do NOT check netdev_is_up() to allow socket creation during initialization */
-    for (netdev = netdev_list; netdev != NULL; netdev = netdev->next)
+    netdev = netdev_get_default();
+    if (netdev == NULL || !netdev_is_available(netdev))
     {
-        pf = (struct sal_proto_family *)netdev->sal_user_data;
-        if (pf != NULL && pf->skt_ops && (pf->family == family || pf->sec_family == family))
-        {
-            sock->netdev = netdev;
-            flag = true;
-            break;
-        }
-    }
-
-    if (flag == false)
-    {
-        LOG_E("not find network interface device by protocol family(%d).", family);
+        LOG_E("No active network device for protocol family(%d).", family);
+        errno = ENETDOWN;
         return -1;
     }
+
+    pf = (struct sal_proto_family *)netdev->sal_user_data;
+    if (pf == NULL || pf->skt_ops == NULL ||
+        (pf->family != family && pf->sec_family != family))
+    {
+        LOG_E("Active network device '%s' does not support protocol family(%d).",
+              netdev->name, family);
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
+
+    sock->netdev = netdev;
 
     LOG_D("Socket init success: domain=%d, type=%d, protocol=%d, netdev=%s",
           family, type, protocol, sock->netdev ? sock->netdev->name : "default");
@@ -1613,8 +1612,8 @@ int sal_select(int maxfdp1, fd_set *readset, fd_set *writeset,
     struct netdev *netdev = NULL;
     struct sal_proto_family *pf;
 
-    /* Get network interface by priority - traverse priority-sorted list */
-    for (netdev = netdev_list; netdev != NULL; netdev = netdev->next)
+    netdev = netdev_get_default();
+    if (netdev != NULL && netdev_is_available(netdev))
     {
         pf = (struct sal_proto_family *)netdev->sal_user_data;
         if (pf && pf->skt_ops && pf->skt_ops->select)
@@ -1623,8 +1622,8 @@ int sal_select(int maxfdp1, fd_set *readset, fd_set *writeset,
         }
     }
 
-    /* No network device supports select */
-    errno = ENOSYS;
+    /* No active network, or the active backend does not support select. */
+    errno = (netdev == NULL || !netdev_is_available(netdev)) ? ENETDOWN : ENOSYS;
     return -1;
 }
 
@@ -1634,15 +1633,16 @@ struct hostent *sal_gethostbyname(const char *name)
     struct sal_proto_family *pf;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
 
-    /* Get network interface by priority - traverse priority-sorted list */
-    for (netdev = netdev_list; netdev != NULL; netdev = netdev->next)
-    {
-        if (SAL_NETDEV_NETDBOPS_VALID(netdev, pf, gethostbyname))
-        {
-            return pf->netdb_ops->gethostbyname(name);
-        }
+    netdev = netdev_get_default();
+    if (netdev == NULL || !netdev_is_available(netdev)) {
+        errno = ENETDOWN;
+        return NULL;
+    }
+    if (SAL_NETDEV_NETDBOPS_VALID(netdev, pf, gethostbyname)) {
+        return pf->netdb_ops->gethostbyname(name);
     }
 
+    errno = ENOSYS;
     return NULL;
 }
 
@@ -1653,17 +1653,22 @@ int sal_gethostbyname_r(const char *name, struct hostent *ret, char *buf,
     struct sal_proto_family *pf;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
 
-    /* Get network interface by priority - traverse priority-sorted list */
-    /* Note: Do NOT check netdev_is_up() to allow DNS operations during initialization */
-    /* Always use highest priority device from netdev_list, not netdev_default */
-    for (netdev = netdev_list; netdev != NULL; netdev = netdev->next)
-    {
-        if (SAL_NETDEV_NETDBOPS_VALID(netdev, pf, gethostbyname_r))
-        {
-            return pf->netdb_ops->gethostbyname_r(name, ret, buf, buflen, result, h_errnop);
+    netdev = netdev_get_default();
+    if (netdev == NULL || !netdev_is_available(netdev)) {
+        if (result != NULL) {
+            *result = NULL;
         }
+        if (h_errnop != NULL) {
+            *h_errnop = TRY_AGAIN;
+        }
+        errno = ENETDOWN;
+        return -1;
+    }
+    if (SAL_NETDEV_NETDBOPS_VALID(netdev, pf, gethostbyname_r)) {
+        return pf->netdb_ops->gethostbyname_r(name, ret, buf, buflen, result, h_errnop);
     }
 
+    errno = ENOSYS;
     return -1;
 }
 
@@ -1678,14 +1683,16 @@ int sal_getaddrinfo(const char *nodename,
     uint32_t i = 0;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
 
-    /* Get network interface by priority - traverse priority-sorted list */
-    for (netdev = netdev_list; netdev != NULL; netdev = netdev->next)
-    {
-        if (SAL_NETDEV_NETDBOPS_VALID(netdev, pf, getaddrinfo))
-        {
-            ret = pf->netdb_ops->getaddrinfo(nodename, servname, hints, res);
-            break;
-        }
+    netdev = netdev_get_default();
+    if (netdev == NULL || !netdev_is_available(netdev)) {
+        errno = ENETDOWN;
+        return EAI_FAIL;
+    }
+    if (SAL_NETDEV_NETDBOPS_VALID(netdev, pf, getaddrinfo)) {
+        ret = pf->netdb_ops->getaddrinfo(nodename, servname, hints, res);
+    } else {
+        errno = ENOSYS;
+        return EAI_FAIL;
     }
 
     if (ret == 0)
@@ -1844,11 +1851,7 @@ int ioctlsocket(int s, long cmd, void *arg)
 int select(int maxfdp1, fd_set *readset, fd_set *writeset, 
            fd_set *exceptset, struct timeval *timeout)
 {
-    /* Try SAL select first - it will use the appropriate network device */
-    int ret = sal_select(maxfdp1, readset, writeset, exceptset, timeout);
-    if (ret >= 0 || errno != ENOSYS) {
-        return ret;
-    }
+    return sal_select(maxfdp1, readset, writeset, exceptset, timeout);
 }
 
 struct hostent *gethostbyname(const char *name)

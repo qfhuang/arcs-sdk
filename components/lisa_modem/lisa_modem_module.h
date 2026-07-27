@@ -37,6 +37,7 @@ void lisa_modem_destroy(lisa_modem_t *modem);
 /* ===== Accessors ===== */
 
 lisa_modem_t *lisa_modem_get_default(void);
+const char *lisa_modem_get_name(const lisa_modem_t *modem);
 at_client_t *lisa_modem_get_client(lisa_modem_t *modem);
 bool lisa_modem_get_status_on(lisa_modem_t *modem, lisa_modem_status_t *status);
 bool lisa_modem_get_status(lisa_modem_status_t *status);

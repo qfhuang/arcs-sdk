@@ -12,7 +12,9 @@
 #include <string.h>
 #include <stdio.h>
 #include "FreeRTOS.h"
+#include "queue.h"
 #include "semphr.h"
+#include "task.h"
 
 /* Logging macros (can be adapted to your logging system) */
 #define NETDEV_LOG_E(fmt, ...) printf("[NETDEV_E] " fmt "\n", ##__VA_ARGS__)
@@ -24,8 +26,21 @@
 struct netdev *netdev_list = NULL;
 struct netdev *netdev_default = NULL;
 static SemaphoreHandle_t netdev_lock = NULL;
+static QueueHandle_t netdev_manager_queue = NULL;
 static bool netdev_initialized = false;
 static int next_ifindex = 1;  /* Interface index counter */
+static netdev_default_callback_fn netdev_default_callback = NULL;
+
+#ifndef CONFIG_NETDEV_FAILBACK_DELAY_MS
+#define CONFIG_NETDEV_FAILBACK_DELAY_MS 10000
+#endif
+
+#ifndef CONFIG_NETDEV_MANAGER_TASK_STACK
+#define CONFIG_NETDEV_MANAGER_TASK_STACK 3072
+#endif
+
+#define NETDEV_MANAGER_POLL_MS  500
+#define NETDEV_MANAGER_EVENT     1U
 
 /* Helper functions for IP address comparison */
 static inline bool ip_addr_cmp(const netdev_ip_addr_t *addr1, const netdev_ip_addr_t *addr2)
@@ -63,6 +78,115 @@ static inline void netdev_core_unlock(void)
     }
 }
 
+static void netdev_request_evaluation(void)
+{
+    uint8_t event = NETDEV_MANAGER_EVENT;
+
+    if (netdev_manager_queue != NULL) {
+        (void)xQueueOverwrite(netdev_manager_queue, &event);
+    }
+}
+
+static struct netdev *netdev_find_best_available_locked(void)
+{
+    struct netdev *netdev;
+
+    for (netdev = netdev_list; netdev != NULL; netdev = netdev->next) {
+        if (netdev_is_available(netdev)) {
+            return netdev;
+        }
+    }
+
+    return NULL;
+}
+
+static int netdev_apply_default(struct netdev *target)
+{
+    struct netdev *old_netdev;
+    struct netdev *backend_netdev;
+    netdev_default_callback_fn callback;
+
+    netdev_core_lock();
+    old_netdev = netdev_default;
+    if (target == old_netdev) {
+        netdev_core_unlock();
+        return 0;
+    }
+    if (target != NULL && !netdev_is_available(target)) {
+        netdev_core_unlock();
+        return -1;
+    }
+    netdev_core_unlock();
+
+    backend_netdev = target != NULL ? target : old_netdev;
+    if (backend_netdev != NULL && backend_netdev->ops != NULL &&
+        backend_netdev->ops->set_default != NULL &&
+        backend_netdev->ops->set_default(target) != 0) {
+        NETDEV_LOG_E("Failed to activate network device '%s'",
+                     target != NULL ? target->name : "none");
+        return -1;
+    }
+
+    netdev_core_lock();
+    old_netdev = netdev_default;
+    netdev_default = target;
+    callback = netdev_default_callback;
+    netdev_core_unlock();
+
+    NETDEV_LOG_I("Default network device: %s -> %s",
+                 old_netdev != NULL ? old_netdev->name : "none",
+                 target != NULL ? target->name : "none");
+    if (callback != NULL) {
+        callback(old_netdev, target);
+    }
+
+    return 0;
+}
+
+static void netdev_evaluate_default(bool refresh_active)
+{
+    struct netdev *active;
+    struct netdev *best;
+    struct netdev *target;
+    TickType_t now = xTaskGetTickCount();
+    TickType_t failback_delay = pdMS_TO_TICKS(CONFIG_NETDEV_FAILBACK_DELAY_MS);
+
+    netdev_core_lock();
+    active = netdev_default;
+    best = netdev_find_best_available_locked();
+    target = active;
+
+    if (active == NULL || !netdev_is_available(active)) {
+        target = best;
+    } else if (best != NULL && best != active && best->priority > active->priority &&
+               (failback_delay == 0 ||
+                (TickType_t)(now - (TickType_t)best->ready_since_ticks) >= failback_delay)) {
+        target = best;
+    }
+    netdev_core_unlock();
+
+    if (target != active) {
+        (void)netdev_apply_default(target);
+    } else if (refresh_active && active != NULL && netdev_is_available(active) &&
+               active->ops != NULL && active->ops->set_default != NULL) {
+        /* A non-active lwIP DHCP client may have changed the global route/DNS. */
+        (void)active->ops->set_default(active);
+    }
+}
+
+static void netdev_manager_task(void *arg)
+{
+    uint8_t event;
+
+    (void)arg;
+    for (;;) {
+        BaseType_t received;
+
+        received = xQueueReceive(netdev_manager_queue, &event, pdMS_TO_TICKS(NETDEV_MANAGER_POLL_MS));
+        netdev_evaluate_default(received == pdPASS);
+    }
+}
+
 /**
  * @brief Initialize netdev subsystem
  */
@@ -80,6 +204,24 @@ int netdev_init(void)
         return -1;
     }
 
+    netdev_manager_queue = xQueueCreate(1, sizeof(uint8_t));
+    if (netdev_manager_queue == NULL) {
+        NETDEV_LOG_E("Failed to create netdev manager queue");
+        vSemaphoreDelete(netdev_lock);
+        netdev_lock = NULL;
+        return -1;
+    }
+
+    if (xTaskCreate(netdev_manager_task, "netdev_mgr", CONFIG_NETDEV_MANAGER_TASK_STACK,
+                    NULL, tskIDLE_PRIORITY + 2, NULL) != pdPASS) {
+        NETDEV_LOG_E("Failed to create netdev manager task");
+        vQueueDelete(netdev_manager_queue);
+        netdev_manager_queue = NULL;
+        vSemaphoreDelete(netdev_lock);
+        netdev_lock = NULL;
+        return -1;
+    }
+
     netdev_initialized = true;
     NETDEV_LOG_I("Network device subsystem initialized successfully");
     return 0;
@@ -90,6 +232,7 @@ int netdev_init(void)
  */
 int netdev_register(struct netdev *netdev, const char *name, uint8_t priority, void *user_data)
 {
+    char normalized_name[NETDEV_NAME_MAX];
     uint16_t flags_mask;
     uint8_t index;
     struct netdev *curr, *prev;
@@ -99,41 +242,44 @@ int netdev_register(struct netdev *netdev, const char *name, uint8_t priority, v
         return -1;
     }
 
-    /* Clean network interface device */
-    flags_mask = NETDEV_FLAG_UP | NETDEV_FLAG_LINK_UP | NETDEV_FLAG_INTERNET_UP | NETDEV_FLAG_DHCP;
-    netdev->flags &= ~flags_mask;
+    if (strlen(name) >= NETDEV_NAME_MAX) {
+        NETDEV_LOG_W("Network device name too long: %s", name);
+    }
+    strncpy(normalized_name, name, NETDEV_NAME_MAX - 1);
+    normalized_name[NETDEV_NAME_MAX - 1] = '\0';
 
-    /* Initialize IP addresses to zero */
+    netdev_core_lock();
+    for (curr = netdev_list; curr != NULL; curr = curr->next) {
+        if (curr == netdev || strcmp(curr->name, normalized_name) == 0) {
+            netdev_core_unlock();
+            NETDEV_LOG_E("Network device '%s' is already registered", normalized_name);
+            return -1;
+        }
+    }
+
+    /* Preserve backend fields prepared by the adapter and reset runtime state. */
+    flags_mask = NETDEV_FLAG_UP | NETDEV_FLAG_IP_READY | NETDEV_FLAG_LINK_UP |
+                 NETDEV_FLAG_INTERNET_UP | NETDEV_FLAG_DHCP | NETDEV_FLAG_REGISTERED;
+    netdev->flags &= ~flags_mask;
     ip_addr_set_zero(&netdev->ip_addr);
     ip_addr_set_zero(&netdev->netmask);
     ip_addr_set_zero(&netdev->gw);
-
     for (index = 0; index < NETDEV_DNS_SERVERS_NUM; index++) {
         ip_addr_set_zero(&netdev->dns_servers[index]);
     }
-
     netdev->status_callback = NULL;
     netdev->addr_callback = NULL;
-
-    /* Check name length */
-    if (strlen(name) >= NETDEV_NAME_MAX) {
-        NETDEV_LOG_W("Network device name too long: %s", name);
-        strncpy(netdev->name, name, NETDEV_NAME_MAX - 1);
-        netdev->name[NETDEV_NAME_MAX - 1] = '\0';
-    } else {
-        strncpy(netdev->name, name, NETDEV_NAME_MAX);
-    }
+    strncpy(netdev->name, normalized_name, NETDEV_NAME_MAX);
 
     /* Set priority (use default if 0) */
     netdev->priority = (priority == 0) ? NETDEV_PRIORITY_DEFAULT : priority;
 
-    /* Assign interface index */
-    netdev->ifindex = next_ifindex++;
-
     netdev->user_data = user_data;
     netdev->next = NULL;
+    netdev->ready_since_ticks = 0;
 
-    netdev_core_lock();
+    /* Assign interface index while holding the list lock. */
+    netdev->ifindex = next_ifindex++;
 
     /* Insert into device list sorted by priority (higher priority value = higher priority) */
     if (netdev_list == NULL) {
@@ -158,12 +304,10 @@ int netdev_register(struct netdev *netdev, const char *name, uint8_t priority, v
         prev->next = netdev;
     }
 
+    netdev->flags |= NETDEV_FLAG_REGISTERED;
     netdev_core_unlock();
 
-    /* Set as default if no default exists */
-    if (netdev_default == NULL) {
-        netdev_set_default(netdev);
-    }
+    netdev_request_evaluation();
 
     NETDEV_LOG_I("Network device '%s' registered successfully with priority %d",
                  netdev->name, netdev->priority);
@@ -176,7 +320,7 @@ int netdev_register(struct netdev *netdev, const char *name, uint8_t priority, v
 int netdev_unregister(struct netdev *netdev)
 {
     struct netdev *curr, *prev;
-    struct netdev *best_candidate;
+    bool found = false;
 
     if (!netdev) {
         return -1;
@@ -199,47 +343,26 @@ int netdev_unregister(struct netdev *netdev)
                 prev->next = curr->next;
             }
 
-            /* If this was the default, clear it */
-            if (netdev_default == netdev) {
-                netdev_default = NULL;
-            }
+            found = true;
+            netdev->flags &= ~(NETDEV_FLAG_REGISTERED | NETDEV_FLAG_UP | NETDEV_FLAG_LINK_UP |
+                               NETDEV_FLAG_IP_READY | NETDEV_FLAG_INTERNET_UP);
+            netdev->ready_since_ticks = 0;
+            netdev->next = NULL;
             break;
         }
     }
 
     netdev_core_unlock();
 
-    /* Set new default if needed - select by priority */
-    if (netdev_default == NULL && netdev_list != NULL) {
-        /* Since the list is already sorted by priority (lower value = higher priority),
-         * find the first device that is UP or the first device if none are UP */
-        best_candidate = NULL;
-
-        /* First try to find a device that is UP */
-        for (curr = netdev_list; curr != NULL; curr = curr->next) {
-            if (curr->flags & NETDEV_FLAG_UP) {
-                best_candidate = curr;
-                break;
-            }
-        }
-
-        /* If no UP device found, use the first device (highest priority) */
-        if (best_candidate == NULL) {
-            best_candidate = netdev_list;
-        }
-
-        netdev_set_default(best_candidate);
-        NETDEV_LOG_I("New default network device: %s (priority %d)",
-                     best_candidate->name, best_candidate->priority);
+    if (!found) {
+        return -1;
     }
 
-    if (curr == netdev) {
-        memset(netdev, 0, sizeof(struct netdev));
-        NETDEV_LOG_I("Network device unregistered successfully");
-        return 0;
-    }
+    /* Complete failover before a backend releases or clears this object. */
+    netdev_evaluate_default(true);
 
-    return -1;
+    NETDEV_LOG_I("Network device '%s' unregistered successfully", netdev->name);
+    return 0;
 }
 
 /**
@@ -310,7 +433,7 @@ struct netdev *netdev_get_by_name(const char *name)
     netdev_core_lock();
 
     for (netdev = netdev_list; netdev != NULL; netdev = netdev->next) {
-        if (strncmp(netdev->name, name, name_len) == 0) {
+        if (strlen(netdev->name) == name_len && strncmp(netdev->name, name, name_len) == 0) {
             netdev_core_unlock();
             return netdev;
         }
@@ -325,16 +448,24 @@ struct netdev *netdev_get_by_name(const char *name)
  */
 void netdev_set_default(struct netdev *netdev)
 {
-    if (netdev && netdev != netdev_default) {
-        netdev_default = netdev;
+    (void)netdev_apply_default(netdev);
+}
 
-        /* Execute the default network interface device operations */
-        if (netdev->ops && netdev->ops->set_default) {
-            netdev->ops->set_default(netdev);
-        }
+struct netdev *netdev_get_default(void)
+{
+    struct netdev *netdev;
 
-        NETDEV_LOG_D("Set default network device: %s", netdev->name);
-    }
+    netdev_core_lock();
+    netdev = netdev_default;
+    netdev_core_unlock();
+    return netdev;
+}
+
+void netdev_set_default_callback(netdev_default_callback_fn callback)
+{
+    netdev_core_lock();
+    netdev_default_callback = callback;
+    netdev_core_unlock();
 }
 
 /**
@@ -525,17 +656,26 @@ void netdev_set_addr_callback(struct netdev *netdev, netdev_callback_fn addr_cal
  */
 void netdev_low_level_set_ipaddr(struct netdev *netdev, const netdev_ip_addr_t *ipaddr)
 {
+    netdev_callback_fn callback = NULL;
+    bool changed = false;
+
     if (!netdev || !ipaddr) {
         return;
     }
 
+    netdev_core_lock();
     if (!ip_addr_cmp(&netdev->ip_addr, ipaddr)) {
         ip_addr_copy(&netdev->ip_addr, ipaddr);
+        callback = netdev->addr_callback;
+        changed = true;
+    }
+    netdev_core_unlock();
 
-        /* Execute IP address change callback */
-        if (netdev->addr_callback) {
-            netdev->addr_callback(netdev, NETDEV_CB_ADDR_IP);
+    if (changed) {
+        if (callback != NULL) {
+            callback(netdev, NETDEV_CB_ADDR_IP);
         }
+        netdev_request_evaluation();
     }
 }
 
@@ -544,17 +684,26 @@ void netdev_low_level_set_ipaddr(struct netdev *netdev, const netdev_ip_addr_t *
  */
 void netdev_low_level_set_netmask(struct netdev *netdev, const netdev_ip_addr_t *netmask)
 {
+    netdev_callback_fn callback = NULL;
+    bool changed = false;
+
     if (!netdev || !netmask) {
         return;
     }
 
+    netdev_core_lock();
     if (!ip_addr_cmp(&netdev->netmask, netmask)) {
         ip_addr_copy(&netdev->netmask, netmask);
+        callback = netdev->addr_callback;
+        changed = true;
+    }
+    netdev_core_unlock();
 
-        /* Execute netmask change callback */
-        if (netdev->addr_callback) {
-            netdev->addr_callback(netdev, NETDEV_CB_ADDR_NETMASK);
+    if (changed) {
+        if (callback != NULL) {
+            callback(netdev, NETDEV_CB_ADDR_NETMASK);
         }
+        netdev_request_evaluation();
     }
 }
 
@@ -563,17 +712,26 @@ void netdev_low_level_set_netmask(struct netdev *netdev, const netdev_ip_addr_t 
  */
 void netdev_low_level_set_gw(struct netdev *netdev, const netdev_ip_addr_t *gw)
 {
+    netdev_callback_fn callback = NULL;
+    bool changed = false;
+
     if (!netdev || !gw) {
         return;
     }
 
+    netdev_core_lock();
     if (!ip_addr_cmp(&netdev->gw, gw)) {
         ip_addr_copy(&netdev->gw, gw);
+        callback = netdev->addr_callback;
+        changed = true;
+    }
+    netdev_core_unlock();
 
-        /* Execute gateway change callback */
-        if (netdev->addr_callback) {
-            netdev->addr_callback(netdev, NETDEV_CB_ADDR_GATEWAY);
+    if (changed) {
+        if (callback != NULL) {
+            callback(netdev, NETDEV_CB_ADDR_GATEWAY);
         }
+        netdev_request_evaluation();
     }
 }
 
@@ -582,27 +740,80 @@ void netdev_low_level_set_gw(struct netdev *netdev, const netdev_ip_addr_t *gw)
  */
 void netdev_low_level_set_dns_server(struct netdev *netdev, uint8_t dns_num, const netdev_ip_addr_t *dns_server)
 {
-    uint8_t index;
+    netdev_callback_fn callback = NULL;
+    bool changed = false;
 
-    if (!netdev || !dns_server) {
+    if (!netdev || !dns_server || dns_num >= NETDEV_DNS_SERVERS_NUM) {
         return;
     }
 
-    /* Check if DNS server already exists */
-    for (index = 0; index < NETDEV_DNS_SERVERS_NUM; index++) {
-        if (ip_addr_cmp(&netdev->dns_servers[index], dns_server)) {
-            return;
-        }
-    }
-
-    if (dns_num < NETDEV_DNS_SERVERS_NUM) {
+    netdev_core_lock();
+    if (!ip_addr_cmp(&netdev->dns_servers[dns_num], dns_server)) {
         ip_addr_copy(&netdev->dns_servers[dns_num], dns_server);
+        callback = netdev->addr_callback;
+        changed = true;
+    }
+    netdev_core_unlock();
 
-        /* Execute DNS server change callback */
-        if (netdev->addr_callback) {
-            netdev->addr_callback(netdev, NETDEV_CB_ADDR_DNS_SERVER);
+    if (changed) {
+        if (callback != NULL) {
+            callback(netdev, NETDEV_CB_ADDR_DNS_SERVER);
+        }
+        netdev_request_evaluation();
+    }
+}
+
+/**
+ * @brief Atomically update device state used by the selection policy
+ */
+void netdev_low_level_update_status(struct netdev *netdev, bool is_up, bool link_up,
+                                    bool ip_ready, bool internet_up)
+{
+    bool old_up;
+    bool old_link_up;
+    bool old_internet_up;
+    bool was_available;
+    bool available;
+    netdev_callback_fn callback;
+
+    if (!netdev) {
+        return;
+    }
+
+    netdev_core_lock();
+    old_up = netdev_is_up(netdev);
+    old_link_up = netdev_is_link_up(netdev);
+    old_internet_up = netdev_is_internet_up(netdev);
+    was_available = netdev_is_available(netdev);
+    netdev->flags = is_up ? (netdev->flags | NETDEV_FLAG_UP) : (netdev->flags & ~NETDEV_FLAG_UP);
+    netdev->flags = link_up ? (netdev->flags | NETDEV_FLAG_LINK_UP) : (netdev->flags & ~NETDEV_FLAG_LINK_UP);
+    netdev->flags = ip_ready ? (netdev->flags | NETDEV_FLAG_IP_READY) : (netdev->flags & ~NETDEV_FLAG_IP_READY);
+    netdev->flags = internet_up ? (netdev->flags | NETDEV_FLAG_INTERNET_UP)
+                                : (netdev->flags & ~NETDEV_FLAG_INTERNET_UP);
+
+    available = netdev_is_available(netdev);
+    if (!was_available && available) {
+        netdev->ready_since_ticks = (uint32_t)xTaskGetTickCount();
+    } else if (was_available && !available) {
+        netdev->ready_since_ticks = 0;
+    }
+    callback = netdev->status_callback;
+    netdev_core_unlock();
+
+    if (callback != NULL) {
+        if (old_up != is_up) {
+            callback(netdev, is_up ? NETDEV_CB_STATUS_UP : NETDEV_CB_STATUS_DOWN);
+        }
+        if (old_link_up != link_up) {
+            callback(netdev, link_up ? NETDEV_CB_STATUS_LINK_UP : NETDEV_CB_STATUS_LINK_DOWN);
+        }
+        if (old_internet_up != internet_up) {
+            callback(netdev, internet_up ? NETDEV_CB_STATUS_INTERNET_UP
+                                         : NETDEV_CB_STATUS_INTERNET_DOWN);
         }
     }
+
+    netdev_request_evaluation();
 }
 
 /**
@@ -614,18 +825,9 @@ void netdev_low_level_set_status(struct netdev *netdev, bool is_up)
         return;
     }
 
-    if (netdev_is_up(netdev) != is_up) {
-        if (is_up) {
-            netdev->flags |= NETDEV_FLAG_UP;
-        } else {
-            netdev->flags &= ~NETDEV_FLAG_UP;
-        }
-
-        /* Execute status change callback */
-        if (netdev->status_callback) {
-            netdev->status_callback(netdev, is_up ? NETDEV_CB_STATUS_UP : NETDEV_CB_STATUS_DOWN);
-        }
-    }
+    netdev_low_level_update_status(netdev, is_up, netdev_is_link_up(netdev),
+                                   (netdev->flags & NETDEV_FLAG_IP_READY) != 0,
+                                   netdev_is_internet_up(netdev));
 }
 
 /**
@@ -637,20 +839,9 @@ void netdev_low_level_set_link_status(struct netdev *netdev, bool is_up)
         return;
     }
 
-    if (netdev_is_link_up(netdev) != is_up) {
-        if (is_up) {
-            netdev->flags |= NETDEV_FLAG_LINK_UP;
-        } else {
-            netdev->flags &= ~NETDEV_FLAG_LINK_UP;
-            /* Link down also means internet down */
-            netdev->flags &= ~NETDEV_FLAG_INTERNET_UP;
-        }
-
-        /* Execute link status change callback */
-        if (netdev->status_callback) {
-            netdev->status_callback(netdev, is_up ? NETDEV_CB_STATUS_LINK_UP : NETDEV_CB_STATUS_LINK_DOWN);
-        }
-    }
+    netdev_low_level_update_status(netdev, netdev_is_up(netdev), is_up,
+                                   (netdev->flags & NETDEV_FLAG_IP_READY) != 0,
+                                   is_up && netdev_is_internet_up(netdev));
 }
 
 /**
@@ -662,18 +853,18 @@ void netdev_low_level_set_internet_status(struct netdev *netdev, bool is_up)
         return;
     }
 
-    if (netdev_is_internet_up(netdev) != is_up) {
-        if (is_up) {
-            netdev->flags |= NETDEV_FLAG_INTERNET_UP;
-        } else {
-            netdev->flags &= ~NETDEV_FLAG_INTERNET_UP;
-        }
+    netdev_low_level_update_status(netdev, netdev_is_up(netdev), netdev_is_link_up(netdev),
+                                   (netdev->flags & NETDEV_FLAG_IP_READY) != 0, is_up);
+}
 
-        /* Execute internet status change callback */
-        if (netdev->status_callback) {
-            netdev->status_callback(netdev, is_up ? NETDEV_CB_STATUS_INTERNET_UP : NETDEV_CB_STATUS_INTERNET_DOWN);
-        }
+void netdev_low_level_set_ip_ready(struct netdev *netdev, bool is_ready)
+{
+    if (!netdev) {
+        return;
     }
+
+    netdev_low_level_update_status(netdev, netdev_is_up(netdev), netdev_is_link_up(netdev),
+                                   is_ready, netdev_is_internet_up(netdev));
 }
 
 /**
@@ -784,6 +975,7 @@ int netdev_set_priority(const char *name, uint8_t priority)
 
     netdev_core_unlock();
 
+    netdev_request_evaluation();
     NETDEV_LOG_I("Network device '%s' priority changed to %d", netdev->name, new_priority);
     return 0;
 }
@@ -813,102 +1005,101 @@ int netdev_get_priority(const char *name)
 /**
  * @brief Generic network device registration dispatcher
  *
- * This function dispatches to the appropriate network device implementation
- * based on the device name prefix:
- * - "wifi*" or "wlan*" -> lwIP/WiFi
- * - "4g*", "lte*", "ml*" -> AT-based (4G/LTE)
- *
- * @param name Device name (e.g., "wifi0", "4g0", "ml307")
- * @param priority Device priority (lower value = higher priority)
+ * This function dispatches using an explicit backend type.
  * @return 0 on success, -1 on failure
  */
-int app_netdev_register(const char *name, uint32_t priority)
+int app_netdev_register(const struct app_netdev_config *config, struct netdev **netdev_out)
 {
-    if (!name) {
-        NETDEV_LOG_E("Invalid device name");
+    struct netdev *netdev = NULL;
+
+    if (netdev_out != NULL) {
+        *netdev_out = NULL;
+    }
+    if (config == NULL || config->name == NULL || config->backend_data == NULL) {
+        NETDEV_LOG_E("Invalid network device configuration");
         return -1;
     }
 
-    /* Dispatch based on device name prefix */
-    if (strncmp(name, "wifi0", 5) == 0 || strncmp(name, "wlan0", 5) == 0) {
-        /* WiFi/lwIP device */
-        return netdev_lwip_register(name, priority);
-    } else if (strncmp(name, "ml", 2) == 0 || strncmp(name, "ec", 2) == 0) {
-        /* AT-based 4G/LTE device (ML307, EC801E, etc.) */
-        #if CONFIG_LISA_MODEM
-        return netdev_at_register(name, priority);
-        #else
+    switch (config->backend_type) {
+    case NETDEV_BACKEND_LWIP:
+        netdev = netdev_lwip_register(config->name, config->priority, config->backend_data);
+        break;
+    case NETDEV_BACKEND_AT:
+#if CONFIG_LISA_MODEM
+        netdev = netdev_at_register(config->name, config->priority, config->backend_data);
+#else
         NETDEV_LOG_E("LISA_MODEM is not enabled");
         return -1;
-        #endif
-    } else {
-        NETDEV_LOG_E("Unknown device type for name '%s'", name);
+#endif
+        break;
+    default:
+        NETDEV_LOG_E("Unsupported backend type %d", (int)config->backend_type);
         return -1;
     }
+
+    if (netdev == NULL) {
+        return -1;
+    }
+    if (netdev_out != NULL) {
+        *netdev_out = netdev;
+    }
+    return 0;
 }
 
 /**
  * @brief Generic network device unregistration dispatcher
  *
- * This function dispatches to the appropriate network device implementation
- * based on the device name prefix.
+ * This function dispatches to the backend recorded by the network device.
  *
  * @param name Device name to unregister
  * @return 0 on success, -1 on failure
  */
 int netdev_unregister_by_name(const char *name)
 {
+    struct netdev *netdev;
+
     if (!name) {
         NETDEV_LOG_E("Invalid device name");
         return -1;
     }
 
-    /* Dispatch based on device name prefix */
-    if (strncmp(name, "wifi", 4) == 0 || strncmp(name, "wlan", 4) == 0) {
-        /* WiFi/lwIP device */
-        return netdev_lwip_unregister(name);
-    }
-    else if (strncmp(name, "4g", 2) == 0 ||
-             strncmp(name, "lte", 3) == 0 ||
-             strncmp(name, "ml", 2) == 0 ||
-             strncmp(name, "ec", 2) == 0) {
-        /* AT-based 4G/LTE device (ML307, EC801E, etc.) */
-        return netdev_at_unregister(name);
-    }
-    else {
-        NETDEV_LOG_E("Unknown device type for name '%s'", name);
+    netdev = netdev_get_by_name(name);
+    if (netdev == NULL) {
+        NETDEV_LOG_E("Network device '%s' not found", name);
         return -1;
     }
+
+    if (netdev->backend_type == NETDEV_BACKEND_LWIP) {
+        return netdev_lwip_unregister(name);
+    } else if (netdev->backend_type == NETDEV_BACKEND_AT) {
+#if CONFIG_LISA_MODEM
+        return netdev_at_unregister(name);
+#else
+        return netdev_unregister(netdev);
+#endif
+    }
+
+    NETDEV_LOG_E("Network device '%s' has no backend", name);
+    return -1;
 }
 
 /**
- * @brief Check if the highest priority network device is WiFi
+ * @brief Check if the active network device is WiFi
  *
- * This function checks if the first device in the priority-sorted list
- * (highest priority) is a WiFi device based on name prefix.
+ * This compatibility helper returns true for the lwIP data backend. Both WiFi
+ * and USB ECM require the software TLS path used by its callers.
  *
- * @return true if highest priority device is WiFi, false otherwise
+ * @return true if the active device uses lwIP, false otherwise
  */
 bool netdev_is_wifi(void)
 {
     struct netdev *netdev;
 
-    netdev_core_lock();
-
-    /* Get the first device in the list (highest priority) */
-    netdev = netdev_list;
-
-    netdev_core_unlock();
+    netdev = netdev_get_default();
 
     if (netdev == NULL) {
         return false;
     }
 
-    /* Check if device name starts with "wifi" or "wlan" */
-    if (strncmp(netdev->name, "wifi", 4) == 0 ||
-        strncmp(netdev->name, "wlan", 4) == 0) {
-        return true;
-    }
-
-    return false;
+    return netdev->backend_type == NETDEV_BACKEND_LWIP;
 }

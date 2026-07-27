@@ -10,8 +10,10 @@
 #include <lwip/sockets.h>
 #include <lwip/netdb.h>
 #include <lwip/api.h>
+#include <lwip/dns.h>
 #include <lwip/init.h>
 #include <lwip/netif.h>
+#include <lwip/tcpip.h>
 
 #include "netdev.h"
 #include "sal_socket.h"
@@ -163,8 +165,12 @@ static const struct sal_proto_family lwip_proto_family =
     .netdb_ops  = &lwip_netdb_ops,
 };
 
-/* Network device instance for lwIP */
-static struct netdev lwip_netdev;
+#ifndef CONFIG_NETDEV_LWIP_MAX_DEVICES
+#define CONFIG_NETDEV_LWIP_MAX_DEVICES 3
+#endif
+
+/* lwIP adapters are fixed-size so registration remains deterministic. */
+static struct netdev lwip_netdevs[CONFIG_NETDEV_LWIP_MAX_DEVICES];
 
 /* Network device operations for lwIP */
 static int lwip_netdev_set_up(struct netdev *netdev)
@@ -214,10 +220,31 @@ static int lwip_netdev_set_dhcp(struct netdev *netdev, bool is_enabled)
     return 0;
 }
 
+static void lwip_netdev_apply_default(void *arg)
+{
+    struct netdev *netdev = (struct netdev *)arg;
+    struct netif *lwip_netif = NULL;
+
+    if (netdev != NULL) {
+        lwip_netif = (struct netif *)netdev->backend_data;
+    }
+    netif_set_default(lwip_netif);
+    for (uint8_t i = 0; i < NETDEV_DNS_SERVERS_NUM; ++i) {
+        ip_addr_t dns_server;
+        uint32_t dns = netdev != NULL ? netdev->dns_servers[i].addr : 0;
+
+        ip_addr_set_ip4_u32(&dns_server, dns);
+        dns_setserver(i, &dns_server);
+    }
+}
+
 static int lwip_netdev_set_default(struct netdev *netdev)
 {
-    /* Set as default network interface */
-    return 0;
+    if (netdev != NULL && netdev->backend_data == NULL) {
+        return -1;
+    }
+
+    return tcpip_callback_wait(lwip_netdev_apply_default, netdev) == ERR_OK ? 0 : -1;
 }
 
 static const struct netdev_ops lwip_netdev_ops =
@@ -236,44 +263,51 @@ static const struct netdev_ops lwip_netdev_ops =
  * This function should be called after WiFi initialization is complete
  *
  * @param name Device name (e.g., "wifi0", "wlan0")
- * @param priority Device priority (lower value = higher priority)
- * @return 0 on success, -1 on failure
+ * @param priority Device priority (higher value = higher priority)
+ * @param lwip_netif Physical lwIP interface
+ * @return Registered device, or NULL on failure
  */
-int netdev_lwip_register(const char *name, uint8_t priority)
+struct netdev *netdev_lwip_register(const char *name, uint8_t priority, struct netif *lwip_netif)
 {
-    int result;
+    struct netdev *netdev = NULL;
 
-    if (!name)
+    if (name == NULL || lwip_netif == NULL)
     {
-        printf("[NETDEV] Invalid device name\n");
-        return -1;
+        printf("[NETDEV] Invalid lwIP network device configuration\n");
+        return NULL;
     }
 
-    /* Initialize netdev structure */
-    memset(&lwip_netdev, 0, sizeof(struct netdev));
-
-    /* Set operations */
-    lwip_netdev.ops = &lwip_netdev_ops;
-
-    /* Set protocol family user data */
-    lwip_netdev.sal_user_data = (void *)&lwip_proto_family;
-
-    /* Set default MTU */
-    lwip_netdev.mtu = 1500;
-
-    /* Register the network device with specified name and priority */
-    result = netdev_register(&lwip_netdev, name, priority, (void *)&lwip_proto_family);
-
-    if (result == 0)
+    for (uint8_t i = 0; i < CONFIG_NETDEV_LWIP_MAX_DEVICES; ++i)
     {
-        printf("[NETDEV] lwIP network device '%s' registered successfully (priority %d)\n", name, priority);
+        if (!(lwip_netdevs[i].flags & NETDEV_FLAG_REGISTERED) &&
+            lwip_netdevs[i].backend_type == NETDEV_BACKEND_NONE)
+        {
+            netdev = &lwip_netdevs[i];
+            break;
+        }
     }
-    else
+    if (netdev == NULL)
+    {
+        printf("[NETDEV] No free lwIP network device slots\n");
+        return NULL;
+    }
+
+    memset(netdev, 0, sizeof(*netdev));
+    netdev->ops = &lwip_netdev_ops;
+    netdev->sal_user_data = (void *)&lwip_proto_family;
+    netdev->backend_type = NETDEV_BACKEND_LWIP;
+    netdev->backend_data = lwip_netif;
+    netdev->mtu = 1500;
+
+    if (netdev_register(netdev, name, priority, lwip_netif) != 0)
     {
         printf("[NETDEV] Failed to register lwIP network device '%s'\n", name);
+        memset(netdev, 0, sizeof(*netdev));
+        return NULL;
     }
 
-    return result;
+    printf("[NETDEV] lwIP network device '%s' registered successfully (priority %d)\n", name, priority);
+    return netdev;
 }
 
 /**
@@ -303,11 +337,16 @@ int netdev_lwip_unregister(const char *name)
         return -1;
     }
 
+    if (netdev->backend_type != NETDEV_BACKEND_LWIP) {
+        return -1;
+    }
+
     result = netdev_unregister(netdev);
 
     if (result == 0)
     {
         printf("[NETDEV] lwIP network device '%s' unregistered successfully\n", name);
+        memset(netdev, 0, sizeof(*netdev));
     }
     else
     {
@@ -323,10 +362,13 @@ int netdev_lwip_unregister(const char *name)
  * @param link_up Link status
  * @param internet_up Internet connectivity status
  */
-void netdev_lwip_update_status(bool link_up, bool internet_up)
+void netdev_lwip_update_status(struct netdev *netdev, bool link_up, bool ip_ready, bool internet_up)
 {
-    netdev_low_level_set_link_status(&lwip_netdev, link_up);
-    netdev_low_level_set_internet_status(&lwip_netdev, internet_up);
+    if (netdev == NULL || netdev->backend_type != NETDEV_BACKEND_LWIP) {
+        return;
+    }
+
+    netdev_low_level_update_status(netdev, link_up, link_up, ip_ready, internet_up);
 }
 
 /**
@@ -336,18 +378,22 @@ void netdev_lwip_update_status(bool link_up, bool internet_up)
  * @param netmask Netmask (network byte order)
  * @param gw Gateway (network byte order)
  */
-void netdev_lwip_update_ip_info(uint32_t ip_addr, uint32_t netmask, uint32_t gw)
+void netdev_lwip_update_ip_info(struct netdev *netdev, uint32_t ip_addr, uint32_t netmask, uint32_t gw)
 {
     netdev_ip_addr_t addr;
 
+    if (netdev == NULL || netdev->backend_type != NETDEV_BACKEND_LWIP) {
+        return;
+    }
+
     addr.addr = ip_addr;
-    netdev_low_level_set_ipaddr(&lwip_netdev, &addr);
+    netdev_low_level_set_ipaddr(netdev, &addr);
 
     addr.addr = netmask;
-    netdev_low_level_set_netmask(&lwip_netdev, &addr);
+    netdev_low_level_set_netmask(netdev, &addr);
 
     addr.addr = gw;
-    netdev_low_level_set_gw(&lwip_netdev, &addr);
+    netdev_low_level_set_gw(netdev, &addr);
 }
 
 /**
@@ -356,13 +402,14 @@ void netdev_lwip_update_ip_info(uint32_t ip_addr, uint32_t netmask, uint32_t gw)
  * @param dns_num DNS server index (0 or 1)
  * @param dns_server DNS server address (network byte order)
  */
-void netdev_lwip_update_dns(uint8_t dns_num, uint32_t dns_server)
+void netdev_lwip_update_dns(struct netdev *netdev, uint8_t dns_num, uint32_t dns_server)
 {
     netdev_ip_addr_t addr;
 
-    if (dns_num < NETDEV_DNS_SERVERS_NUM)
+    if (netdev != NULL && netdev->backend_type == NETDEV_BACKEND_LWIP &&
+        dns_num < NETDEV_DNS_SERVERS_NUM)
     {
         addr.addr = dns_server;
-        netdev_low_level_set_dns_server(&lwip_netdev, dns_num, &addr);
+        netdev_low_level_set_dns_server(netdev, dns_num, &addr);
     }
 }

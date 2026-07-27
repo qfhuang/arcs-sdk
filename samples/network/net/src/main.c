@@ -69,6 +69,7 @@ static mac_manager_t *m_mac_manager;
 static wifi_mgr_sta_config_t list[WIFI_MGR_SEARCH_AP_BUFFER_SIZE] = {0};
 static volatile bool g_wifi_connected = false;
 static volatile bool g_wifi_got_ip = false;
+static struct netdev *g_wifi_netdev;
 #endif
 
 /**
@@ -196,24 +197,21 @@ static int8_t custom_get_wifi_mac(uint8_t mac_addr[6])
 static void dhcp_status_callback(int vif_idx, bool success, uint32_t ip_addr,
                                   uint32_t netmask, uint32_t gateway, void *arg)
 {
-    struct netdev *netdev = netdev_get_by_name("wifi0");
-
     if (success) {
         LISA_LOGI(LOG_TAG, "DHCP Success: IP=%d.%d.%d.%d",
                   ip_addr & 0xff, (ip_addr >> 8) & 0xff,
                   (ip_addr >> 16) & 0xff, (ip_addr >> 24) & 0xff);
         g_wifi_got_ip = true;
-        netdev_lwip_update_ip_info(ip_addr, netmask, gateway);
-        netdev_lwip_update_status(true, true);
-        if (netdev) {
-            netdev_low_level_set_status(netdev, true);
-            netdev_low_level_set_dhcp_status(netdev, true);
+        if (g_wifi_netdev != NULL) {
+            netdev_lwip_update_ip_info(g_wifi_netdev, ip_addr, netmask, gateway);
+            netdev_lwip_update_status(g_wifi_netdev, true, true, true);
+            netdev_low_level_set_dhcp_status(g_wifi_netdev, true);
         }
     } else {
         LISA_LOGI(LOG_TAG, "DHCP Failed on VIF-%d", vif_idx);
-        netdev_lwip_update_status(false, false);
-        if (netdev) {
-            netdev_low_level_set_dhcp_status(netdev, false);
+        if (g_wifi_netdev != NULL) {
+            netdev_lwip_update_status(g_wifi_netdev, true, false, false);
+            netdev_low_level_set_dhcp_status(g_wifi_netdev, false);
         }
     }
 }
@@ -230,13 +228,8 @@ static void wifi_mgr_connection_status_cb(wifi_mgr_connection_info_t *connection
         g_wifi_connected = true;
         net_if = net_if_get(WIFI_VIF_STA_IDX);
         net_if_up(net_if);
-        netdev_lwip_update_status(true, false);
-        {
-            struct netdev *netdev = netdev_get_by_name("wifi0");
-            if (netdev) {
-                netdev_low_level_set_status(netdev, true);
-                netdev_low_level_set_link_status(netdev, true);
-            }
+        if (g_wifi_netdev != NULL) {
+            netdev_lwip_update_status(g_wifi_netdev, true, false, false);
         }
         if (!net_if->static_ip) {
             ls_dhcpc_start(WIFI_VIF_STA_IDX);
@@ -249,14 +242,9 @@ static void wifi_mgr_connection_status_cb(wifi_mgr_connection_info_t *connection
         g_wifi_got_ip = false;
         ls_dhcpc_stop(WIFI_VIF_STA_IDX);
         net_if_down(net_if_get(WIFI_VIF_STA_IDX));
-        netdev_lwip_update_status(false, false);
-        {
-            struct netdev *netdev = netdev_get_by_name("wifi0");
-            if (netdev) {
-                netdev_low_level_set_link_status(netdev, false);
-                netdev_low_level_set_status(netdev, false);
-                netdev_low_level_set_dhcp_status(netdev, false);
-            }
+        if (g_wifi_netdev != NULL) {
+            netdev_lwip_update_status(g_wifi_netdev, false, false, false);
+            netdev_low_level_set_dhcp_status(g_wifi_netdev, false);
         }
         break;
 
@@ -318,8 +306,14 @@ static int init_wifi_device(void)
     wifi_mgr_storage_save_ap(&cfg);
     wifi_mgr_auto_connect_start(&autoconn_cfg);
 
-    /* 注册 WiFi 网络设备（优先级 100，较高优先级） */
-    if (app_netdev_register("wifi0", 100) != 0) {
+    /* 注册 WiFi 数据通道；数值越大优先级越高。 */
+    struct app_netdev_config netdev_config = {
+        .name = "wifi0",
+        .backend_type = NETDEV_BACKEND_LWIP,
+        .priority = 200,
+        .backend_data = net_if_get(WIFI_VIF_STA_IDX),
+    };
+    if (app_netdev_register(&netdev_config, &g_wifi_netdev) != 0) {
         LISA_LOGE(LOG_TAG, "Error: Failed to register WiFi network device");
         return -1;
     }
@@ -340,7 +334,7 @@ static int init_modem_device(void)
         return -1;
     }
 
-    /* 4G 设备在 lisa_modem_module_init 中已自动注册，优先级 500（较低优先级） */
+    /* 4G AT 数据通道由 lisa_modem_module_init() 自动注册。 */
     LISA_LOGI(LOG_TAG, "4G modem device initialized and registered");
     return 0;
 }
@@ -371,14 +365,14 @@ static void demo_priority_management(void)
     }
 
     /* 演示修改优先级 */
-    LISA_LOGI(LOG_TAG, "Changing 4G modem priority to 50...");
-    if (netdev_set_priority("ml307", 50) == 0) {
+    LISA_LOGI(LOG_TAG, "Changing 4G modem priority to 250...");
+    if (netdev_set_priority("ml307", 250) == 0) {
         LISA_LOGI(LOG_TAG, "4G modem priority changed successfully");
         print_netdev_list();
 
         /* 恢复原优先级 */
-        LISA_LOGI(LOG_TAG, "Restoring 4G modem priority to 500...");
-        netdev_set_priority("ml307", 500);
+        LISA_LOGI(LOG_TAG, "Restoring 4G modem priority to 100...");
+        netdev_set_priority("ml307", 100);
     }
 #endif
 }

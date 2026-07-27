@@ -222,12 +222,24 @@ static void lisa_modem_refresh_driver_status(lisa_modem_t *modem)
     s_last_status = status;
 }
 
-static int lisa_modem_register_default_netdev(const char *name)
+static int lisa_modem_register_default_netdev(lisa_modem_t *modem)
 {
 #if defined(CONFIG_LISA_NET) && CONFIG_LISA_NET
-    return app_netdev_register(name, 500);
+    struct app_netdev_config config;
+
+    if (modem == NULL) {
+        return -1;
+    }
+
+    config = (struct app_netdev_config) {
+        .name = modem->name,
+        .backend_type = NETDEV_BACKEND_AT,
+        .priority = CONFIG_NETDEV_AT_PRIORITY,
+        .backend_data = modem,
+    };
+    return app_netdev_register(&config, NULL);
 #else
-    (void)name;
+    (void)modem;
     return 0;
 #endif
 }
@@ -1827,6 +1839,11 @@ lisa_modem_t *lisa_modem_get_default(void)
     return s_default_modem;
 }
 
+const char *lisa_modem_get_name(const lisa_modem_t *modem)
+{
+    return modem != NULL ? modem->name : NULL;
+}
+
 at_client_t *lisa_modem_get_client(lisa_modem_t *modem)
 {
     return modem ? modem->client : NULL;
@@ -2273,7 +2290,7 @@ bool lisa_modem_module_init(const char *uart_dev)
         return false;
     }
 
-    if (lisa_modem_register_default_netdev(s_default_modem->name) != 0) {
+    if (lisa_modem_register_default_netdev(s_default_modem) != 0) {
         s_default_modem->status.last_error = LISA_MODEM_ERR_NETDEV_REGISTER_FAILED;
         lisa_modem_publish_status(s_default_modem, &s_default_modem->status);
         lisa_modem_destroy(s_default_modem);

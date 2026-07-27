@@ -9,6 +9,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+struct netdev;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,10 +21,11 @@ extern "C" {
  * This function should be called after 4G module initialization is complete
  *
  * @param name Device name (e.g., "4g0", "lte0")
- * @param priority Device priority (lower value = higher priority)
- * @return 0 on success, -1 on failure
+ * @param priority Device priority (higher value = higher priority)
+ * @param modem Backend modem instance
+ * @return Registered device, or NULL on failure
  */
-int netdev_at_register(const char *name, uint8_t priority);
+struct netdev *netdev_at_register(const char *name, uint8_t priority, void *modem);
 
 /**
  * @brief Unregister AT-based network device
@@ -40,7 +43,7 @@ int netdev_at_unregister(const char *name);
  * @param link_up Link status
  * @param internet_up Internet connectivity status
  */
-void netdev_4g_update_status(bool link_up, bool internet_up);
+void netdev_4g_update_status(struct netdev *netdev, bool link_up, bool ip_ready, bool internet_up);
 
 /**
  * @brief Update 4G netdev IP address information
@@ -49,7 +52,7 @@ void netdev_4g_update_status(bool link_up, bool internet_up);
  * @param netmask Netmask (network byte order)
  * @param gw Gateway (network byte order)
  */
-void netdev_4g_update_ip_info(uint32_t ip_addr, uint32_t netmask, uint32_t gw);
+void netdev_4g_update_ip_info(struct netdev *netdev, uint32_t ip_addr, uint32_t netmask, uint32_t gw);
 
 /**
  * @brief Update 4G netdev DNS server
@@ -57,7 +60,7 @@ void netdev_4g_update_ip_info(uint32_t ip_addr, uint32_t netmask, uint32_t gw);
  * @param dns_num DNS server index (0 or 1)
  * @param dns_server DNS server address (network byte order)
  */
-void netdev_4g_update_dns(uint8_t dns_num, uint32_t dns_server);
+void netdev_4g_update_dns(struct netdev *netdev, uint8_t dns_num, uint32_t dns_server);
 
 #ifdef __cplusplus
 }

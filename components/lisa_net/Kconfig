@@ -3,6 +3,7 @@
 
 menuconfig LISA_NET
 	bool "Network Device Abstraction Layer"
+	select LWIP
 	help
 		Enable network device abstraction layer (SAL) for multi-network interface management.
 
@@ -26,5 +27,33 @@ config SAL_INTERNET_CHECK
 config SAL_USING_POSIX
 	bool "using posix"
 	default y
+
+config NETDEV_LWIP_MAX_DEVICES
+	int "Maximum number of lwIP network devices"
+	range 1 8
+	default 3
+	help
+		Maximum number of physical lwIP interfaces represented in SAL.
+
+config NETDEV_AT_PRIORITY
+	int "AT modem network priority"
+	range 1 255
+	default 100
+	depends on LISA_MODEM
+	help
+		Default selection priority for an AT socket data backend. Larger values
+		have higher priority.
+
+config NETDEV_FAILBACK_DELAY_MS
+	int "Higher-priority network failback delay (ms)"
+	range 0 300000
+	default 10000
+	help
+		Require a recovered higher-priority interface to remain usable for this
+		duration before it becomes the default network.
+
+config NETDEV_MANAGER_TASK_STACK
+	int "Network manager task stack size"
+	default 3072
 
 endif

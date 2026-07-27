@@ -30,7 +30,7 @@ NetDev 提供了统一的网络设备管理接口，支持多网卡共存和自�
 
 1. 初始化网络设备子系统
 2. 初始化并注册 WiFi 网络设备（优先级 100）
-3. 初始化并注册 4G 网络设备（优先级 500，可选）
+3. 初始化并注册 4G 网络设备（默认优先级 100，可选）
 4. 设置网络状态变化回调
 5. 演示优先级管理（修改和恢复设备优先级）
 6. 演示设备状态查询
@@ -111,7 +111,7 @@ CONFIG_LISA_MODEM=y
 | API | 说明 |
 |-----|------|
 | `netdev_init()` | 初始化网络设备子系统 |
-| `app_netdev_register()` | 按名称注册网络设备 |
+| `app_netdev_register()` | 按显式后端配置注册网络设备 |
 | `netdev_unregister_by_name()` | 按名称注销网络设备 |
 | `netdev_get_by_name()` | 按名称获取网络设备 |
 | `netdev_get_first_by_flags()` | 获取具有指定状态的第一个设备 |
@@ -134,8 +134,14 @@ if (netdev_init() != 0) {
     return -1;
 }
 
-/* 注册 WiFi 网络设备（优先级 100） */
-if (app_netdev_register("wifi0", 100) != 0) {
+/* 注册 WiFi 数据通道；数值越大优先级越高 */
+struct app_netdev_config config = {
+    .name = "wifi0",
+    .backend_type = NETDEV_BACKEND_LWIP,
+    .priority = 200,
+    .backend_data = net_if_get(WIFI_VIF_STA_IDX),
+};
+if (app_netdev_register(&config, NULL) != 0) {
     LISA_LOGE(LOG_TAG, "Error: Failed to register WiFi device");
     return -1;
 }
