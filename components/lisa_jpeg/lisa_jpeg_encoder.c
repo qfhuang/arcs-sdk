@@ -878,6 +878,9 @@ int32_t lisa_jpeg_encoder_init(lisa_jpeg_encoder_t *ctx, const lisa_jpeg_encoder
         return -1;
     }
     ctx->input_format = cfg->input_format;
+    ctx->timeout_ms = cfg->timeout_ms != 0U
+                          ? cfg->timeout_ms
+                          : LISA_JPEG_ENCODER_TIMEOUT_DEFAULT_MS;
     jpeg_encoder_prepare_quant_tables(ctx, jpeg_encoder_cfg_quality(cfg));
 
     if (jpeg_dma_sem == NULL) {
@@ -1344,6 +1347,12 @@ int32_t lisa_jpeg_encode(lisa_jpeg_encoder_t *ctx, void *in_buf, void *out_buf, 
         }
     }
     jpeg_encoder_clear_hw_status();
+
+    /* 等待DMA完成 - 改为使用信号量 */
+    /* 重置DMA完成计数 - 这里不需要了，直接Reset信号量即可 */
+    xSemaphoreTake(jpeg_dma_sem, 0);
+
+#if USE_SOFTWARE_MCU_CONVERSION
     ret = Jpeg_Start(jpeg_dev);
     if (ret != 0) {
         LOGE("[%s:%d] Jpeg_Start failed: %d", __func__, __LINE__, ret);
@@ -1351,12 +1360,6 @@ int32_t lisa_jpeg_encode(lisa_jpeg_encoder_t *ctx, void *in_buf, void *out_buf, 
         ctx->hw_configured = 0U;
         goto unlock;
     }
-
-    /* 等待DMA完成 - 改为使用信号量 */
-    /* 重置DMA完成计数 - 这里不需要了，直接Reset信号量即可 */
-    xSemaphoreTake(jpeg_dma_sem, 0);
-
-#if USE_SOFTWARE_MCU_CONVERSION
     if (ctx->input_format == LISA_JPEG_PIXEL_FORMAT_RGB565) {
         uint32_t mcu_len = rgb565_slice_to_jpeg_mcu((const uint8_t *)in_buf,
                                                     ctx->jpeg_cfg.img_width,
@@ -1389,18 +1392,6 @@ int32_t lisa_jpeg_encode(lisa_jpeg_encoder_t *ctx, void *in_buf, void *out_buf, 
 
     /* 刷新Cache，确保数据写入内存 */
     HAL_FlushDCache_by_Addr((uint32_t*)ctx->mcu_buffer, ctx->jpeg_cfg.pixel_size);
-#else
-    /* 硬件模式：DMA2D进行格式转换和MCU重组 */
-    /* 启动DMA2D传输 - 输入通道（从YUYV到平面格式，再到PiPo缓冲区）*/
-    ret = DMA2D_Start_PiPo(ctx->in_ch, in_buf, NULL,
-                           ctx->pipo_buf[0], ctx->pipo_buf[1],
-                           ctx->jpeg_cfg.pixel_size / sizeof(uint32_t),
-                           ctx->jpeg_cfg.pixel_size / sizeof(uint32_t));
-    if (ret != 0) {
-        LOGE("[%s:%d] DMA2D_Start_PiPo input failed: %d", __func__, __LINE__, ret);
-        goto cleanup;
-    }
-#endif
 
     /* ECS output is written by DMA, so discard any stale CPU cache before arming DMA. */
     HAL_InvalidateDCache_by_Addr((uint32_t*)ctx->ecs_output_buffer, ctx->ecs_len);
@@ -1414,7 +1405,6 @@ int32_t lisa_jpeg_encode(lisa_jpeg_encoder_t *ctx, void *in_buf, void *out_buf, 
         goto cleanup;
     }
 
-#if USE_SOFTWARE_MCU_CONVERSION
     /* 软件模式：DMA2D直接从MCU缓冲区传输到JPEG编码器 */
     ret = DMA2D_Start_Normal(ctx->transfer_ch, ctx->mcu_buffer,
                              (void*)(uintptr_t)Jpeg0_PixelBuf(),
@@ -1424,19 +1414,52 @@ int32_t lisa_jpeg_encode(lisa_jpeg_encoder_t *ctx, void *in_buf, void *out_buf, 
         goto cleanup;
     }
 #else
-    /* 硬件模式：DMA2D从PiPo缓冲区传输到JPEG编码器 */
-    ret = DMA2D_Start_PiPo(ctx->transfer_ch, ctx->pipo_buf[0], ctx->pipo_buf[1],
-                           (void*)(uintptr_t)Jpeg0_PixelBuf(), NULL,
-                           ctx->pipo_buf_len / sizeof(uint32_t),
-                           ctx->pipo_buf_len / sizeof(uint32_t));
-    if (ret != 0) {
-        LOGE("[%s:%d] DMA2D_Start_PiPo transfer failed: %d", __func__, __LINE__, ret);
-        goto cleanup;
+    /* 硬件模式：DMA2D进行格式转换和MCU重组 */
+    /* ECS output is written by DMA, so discard any stale CPU cache before arming DMA. */
+    HAL_InvalidateDCache_by_Addr((uint32_t*)ctx->ecs_output_buffer, ctx->ecs_len);
+
+    /* JPEG 核启动与三个 DMA 通道的武装必须一气呵成：若该窗口被中断/调度
+     * 拉长，JPEG 与 DMA2D 之间的握手边沿会丢失，流水线楔死且只能靠复位恢复。
+     * 临界区内只允许寄存器级启动操作，某步失败则跳过后续步骤，
+     * 仅记下失败步骤名，日志与错误处理留到退出临界区之后。 */
+    {
+        const char *fail_step = "Jpeg_Start";
+        int32_t hw_ret;
+
+        taskENTER_CRITICAL();
+        hw_ret = Jpeg_Start(jpeg_dev);
+        if (hw_ret == 0) {
+            fail_step = "DMA2D_Start_PiPo input";
+            hw_ret = DMA2D_Start_PiPo(ctx->in_ch, in_buf, NULL,
+                                      ctx->pipo_buf[0], ctx->pipo_buf[1],
+                                      ctx->jpeg_cfg.pixel_size / sizeof(uint32_t),
+                                      ctx->jpeg_cfg.pixel_size / sizeof(uint32_t));
+        }
+        if (hw_ret == 0) {
+            fail_step = "DMA2D_Start_Normal output";
+            hw_ret = DMA2D_Start_Normal(ctx->out_ch, (void*)(uintptr_t)Jpeg0_ECSBuf(),
+                                        (void*)ctx->ecs_output_buffer,
+                                        ctx->ecs_len / sizeof(uint32_t));
+        }
+        if (hw_ret == 0) {
+            fail_step = "DMA2D_Start_PiPo transfer";
+            hw_ret = DMA2D_Start_PiPo(ctx->transfer_ch, ctx->pipo_buf[0], ctx->pipo_buf[1],
+                                      (void*)(uintptr_t)Jpeg0_PixelBuf(), NULL,
+                                      ctx->pipo_buf_len / sizeof(uint32_t),
+                                      ctx->pipo_buf_len / sizeof(uint32_t));
+        }
+        taskEXIT_CRITICAL();
+
+        if (hw_ret != 0) {
+            LOGE("[%s:%d] %s failed: %d", __func__, __LINE__, fail_step, hw_ret);
+            ret = hw_ret;
+            goto cleanup;
+        }
     }
 #endif
 
     /* 等待DMA完成 */
-    if (xSemaphoreTake(jpeg_dma_sem, pdMS_TO_TICKS(1000)) != pdTRUE) {
+    if (xSemaphoreTake(jpeg_dma_sem, pdMS_TO_TICKS(ctx->timeout_ms)) != pdTRUE) {
         LOGE("[%s:%d] DMA timeout", __func__, __LINE__);
         ret = -1;
         goto cleanup;
@@ -1491,6 +1514,9 @@ int32_t lisa_jpeg_encoder_stream_init(lisa_jpeg_encoder_t *ctx,
         return -1;
     }
     ctx->input_format = cfg->input_format;
+    ctx->timeout_ms = cfg->timeout_ms != 0U
+                          ? cfg->timeout_ms
+                          : LISA_JPEG_ENCODER_TIMEOUT_DEFAULT_MS;
     jpeg_encoder_prepare_quant_tables(ctx, jpeg_encoder_cfg_quality(cfg));
 
     if (jpeg_dma_sem == NULL) {
@@ -1777,7 +1803,7 @@ int32_t lisa_jpeg_encoder_stream_feed(lisa_jpeg_encoder_t *ctx, const void *slic
         return ret;
     }
 
-    if (xSemaphoreTake(jpeg_transfer_sem, pdMS_TO_TICKS(1000)) != pdTRUE) {
+    if (xSemaphoreTake(jpeg_transfer_sem, pdMS_TO_TICKS(ctx->timeout_ms)) != pdTRUE) {
         LOGE("[%s:%d] stream transfer timeout", __func__, __LINE__);
         return -1;
     }
@@ -1798,7 +1824,7 @@ int32_t lisa_jpeg_encoder_stream_end(lisa_jpeg_encoder_t *ctx, uint32_t *out_siz
         return -1;
     }
 
-    if (xSemaphoreTake(jpeg_dma_sem, pdMS_TO_TICKS(1000)) != pdTRUE) {
+    if (xSemaphoreTake(jpeg_dma_sem, pdMS_TO_TICKS(ctx->timeout_ms)) != pdTRUE) {
         LOGE("[%s:%d] stream output timeout", __func__, __LINE__);
         lisa_jpeg_encoder_stream_abort(ctx);
         return -1;

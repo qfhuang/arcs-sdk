@@ -42,6 +42,7 @@ typedef enum {
 
 #define LISA_JPEG_ENCODER_ECS_OUTPUT_BUFFER_SIZE  (384 * 1024)
 #define LISA_JPEG_ENCODER_QUALITY_DEFAULT         75U
+#define LISA_JPEG_ENCODER_TIMEOUT_DEFAULT_MS      1000U
 #define LISA_JPEG_ENCODER_DQT_SIZE                69U
 #define LISA_JPEG_ENCODER_QTABLE_WORDS            128U
 
@@ -62,6 +63,7 @@ typedef struct {
     uint16_t height;
     uint8_t input_format;  /* LISA_JPEG_PIXEL_FORMAT_* */
     uint8_t quality;       /* 1..99, 0 uses LISA_JPEG_ENCODER_QUALITY_DEFAULT */
+    uint32_t timeout_ms;   /* 0 uses LISA_JPEG_ENCODER_TIMEOUT_DEFAULT_MS */
 } lisa_jpeg_encoder_cfg_t;
 
 typedef struct lisa_jpeg_encoder_tables lisa_jpeg_encoder_tables_t;
@@ -92,6 +94,7 @@ typedef struct {
     uint8_t streaming;
     uint8_t hw_configured;
     uint8_t quality;
+    uint32_t timeout_ms;
     lisa_jpeg_encoder_tables_t *tables;
     uint8_t initialized;
 } lisa_jpeg_encoder_t;
