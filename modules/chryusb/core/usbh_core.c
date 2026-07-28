@@ -672,6 +672,12 @@ int usbh_deinitialize(uint8_t busid)
     return 0;
 }
 
+__WEAK int usb_hc_roothub_rescan(struct usbh_bus *bus)
+{
+    (void)bus;
+    return -USB_ERR_NOTSUPP;
+}
+
 int usbh_control_transfer(struct usbh_hubport *hport, const struct usb_setup_packet *setup, uint8_t *buffer)
 {
     struct usbh_urb *urb;

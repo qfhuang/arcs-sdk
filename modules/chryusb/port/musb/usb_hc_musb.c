@@ -172,6 +172,29 @@ struct musb_hcd {
     struct musb_pipe pipe_pool[CONFIG_USB_MUSB_PIPE_NUM];
 } g_musb_hcd[CONFIG_USBHOST_MAX_BUS];
 
+static volatile bool s_musb_hc_started[CONFIG_USBHOST_MAX_BUS];
+
+static bool usbh_musb_device_present(struct usbh_bus *bus)
+{
+    uint8_t devctl = HWREGB(USB_BASE + MUSB_DEVCTL_OFFSET);
+    uint8_t power = HWREGB(USB_BASE + MUSB_POWER_OFFSET);
+
+    if (!(devctl & USB_DEVCTL_HOST)) {
+        return false;
+    }
+
+    return (devctl & (USB_DEVCTL_FSDEV | USB_DEVCTL_LSDEV)) || (power & USB_POWER_HSMODE);
+}
+
+static void usbh_musb_notify_roothub_change(struct usbh_bus *bus)
+{
+    g_musb_hcd[bus->hcd.hcd_id].port_csc = 1;
+    g_musb_hcd[bus->hcd.hcd_id].port_pec = 1;
+    g_musb_hcd[bus->hcd.hcd_id].port_pe = 1;
+    bus->hcd.roothub.int_buffer[0] |= (1 << 1);
+    usbh_hub_thread_wakeup(&bus->hcd.roothub);
+}
+
 /* get current active ep */
 static uint8_t musb_get_active_ep(struct usbh_bus *bus)
 {
@@ -743,16 +766,19 @@ int usb_hc_init(struct usbh_bus *bus)
     musb_set_active_ep(bus, 0);
     HWREGB(USB_TXCSRL_BASE(0)) = USB_CSRL0_TXRDY;
 #endif
+    s_musb_hc_started[bus->hcd.hcd_id] = true;
     return 0;
 }
 
 int usb_hc_deinit(struct usbh_bus *bus)
 {
+    s_musb_hc_started[bus->hcd.hcd_id] = false;
+
     HWREGB(USB_BASE + MUSB_IE_OFFSET) = 0;
     HWREGH(USB_BASE + MUSB_TXIE_OFFSET) = 0;
     HWREGH(USB_BASE + MUSB_RXIE_OFFSET) = 0;
 
-    HWREGB(USB_BASE + MUSB_POWER_OFFSET) &= ~USB_POWER_HSENAB;
+    HWREGB(USB_BASE + MUSB_POWER_OFFSET) &= ~(USB_POWER_HSENAB | USB_POWER_RESUME | USB_POWER_RESET);
     HWREGB(USB_BASE + MUSB_DEVCTL_OFFSET) &= ~USB_DEVCTL_SESSION;
 
     for (uint8_t i = 0; i < CONFIG_USB_MUSB_PIPE_NUM; i++) {
@@ -761,6 +787,61 @@ int usb_hc_deinit(struct usbh_bus *bus)
 
     usb_hc_low_level_deinit(bus);
     return 0;
+}
+
+int usb_hc_roothub_rescan(struct usbh_bus *bus)
+{
+    uint8_t hcd_id;
+    int ret = 0;
+
+    if (bus == NULL || bus->hub_mq == NULL || bus->mutex == NULL || !bus->hcd.roothub.connected) {
+        return -USB_ERR_INVAL;
+    }
+
+    hcd_id = bus->hcd.hcd_id;
+    if (hcd_id >= CONFIG_USBHOST_MAX_BUS) {
+        return -USB_ERR_INVAL;
+    }
+
+    if (!s_musb_hc_started[hcd_id]) {
+        return -USB_ERR_BUSY;
+    }
+
+    usb_osal_mutex_take(bus->mutex);
+
+    for (uint8_t port = 0; port < bus->hcd.roothub.nports; ++port) {
+        if (bus->hcd.roothub.child[port].connected) {
+            ret = -USB_ERR_BUSY;
+            goto out;
+        }
+    }
+
+    /* Host clocks were stopped while the device remained powered. Force a
+     * bus reset so the device returns to address zero before root-hub
+     * enumeration; a resume signal alone cannot rebuild that lost link. */
+    HWREGB(USB_BASE + MUSB_POWER_OFFSET) &= ~USB_POWER_RESUME;
+    HWREGB(USB_BASE + MUSB_DEVCTL_OFFSET) |= USB_DEVCTL_SESSION;
+    usbh_reset_port(bus, 1);
+
+    if (!usbh_musb_device_present(bus)) {
+        g_musb_hcd[hcd_id].port_csc = false;
+        g_musb_hcd[hcd_id].port_pec = false;
+        g_musb_hcd[hcd_id].port_pe = false;
+        bus->hcd.roothub.int_buffer[0] &= ~(1 << 1);
+        ret = -USB_ERR_NOTCONN;
+        goto out;
+    }
+
+    /* A connect interrupt during reset already queued the root-hub event. */
+    if (g_musb_hcd[hcd_id].port_csc) {
+        goto out;
+    }
+
+    usbh_musb_notify_roothub_change(bus);
+
+out:
+    usb_osal_mutex_give(bus->mutex);
+    return ret;
 }
 
 int usbh_roothub_control(struct usbh_bus *bus, struct usb_setup_packet *setup, uint8_t *buf)

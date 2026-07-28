@@ -73,6 +73,13 @@ int usb_hc_init(struct usbh_bus *bus);
 int usb_hc_deinit(struct usbh_bus *bus);
 
 /**
+ * @brief Rescan the root hub when a device remains attached across host reinit.
+ *
+ * @return On success will return 0, and others indicate fail.
+ */
+int usb_hc_roothub_rescan(struct usbh_bus *bus);
+
+/**
  * @brief Get frame number.
  *
  * @return frame number.
