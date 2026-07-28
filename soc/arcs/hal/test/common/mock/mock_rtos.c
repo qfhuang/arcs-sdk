@@ -12,6 +12,8 @@ DEFINE_FAKE_VOID_FUNC(rtos_semaphore_wait, rtos_semaphore, int);
 DEFINE_FAKE_VALUE_FUNC(int, rtos_mutex_create, rtos_mutex *);
 DEFINE_FAKE_VOID_FUNC(rtos_mutex_lock, rtos_mutex);
 DEFINE_FAKE_VOID_FUNC(rtos_mutex_unlock, rtos_mutex);
+DEFINE_FAKE_VALUE_FUNC(uint32_t, rtos_protect);
+DEFINE_FAKE_VOID_FUNC(rtos_unprotect, uint32_t);
 
 DEFINE_FAKE_VALUE_FUNC(void *, rtos_malloc, size_t);
 DEFINE_FAKE_VOID_FUNC(rtos_free, void *);
@@ -28,4 +30,6 @@ void mock_rtos_reset(void)
     RESET_FAKE(rtos_semaphore_create);
     RESET_FAKE(rtos_mutex_create);
     RESET_FAKE(rtos_calloc);
+    RESET_FAKE(rtos_protect);
+    RESET_FAKE(rtos_unprotect);
 }

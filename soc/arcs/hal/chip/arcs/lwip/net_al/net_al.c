@@ -53,6 +53,8 @@ static volatile bool l2_send_ack;
 static rtos_mutex     l2_mutex;
 static net_if_call_fun net_if_fun;
 static struct netif_handle net_if_handle;
+static net_if_wifi_wakeup_cb_t net_if_wifi_wakeup_cb;
+static void *net_if_wifi_wakeup_cb_arg;
 #if PBUF_LINK_ENCAPSULATION_HLEN < NET_AL_TX_HEADROOM
 #error "PBUF_LINK_ENCAPSULATION_HLEN must be at least NET_AL_TX_HEADROOM"
 #endif
@@ -528,7 +530,53 @@ int net_if_get_ip(net_if_t *net_if, uint32_t *ip, uint32_t *mask, uint32_t *gw)
     return 0;
 }
 
-LWIP_FUNC_ALIGN int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len, net_buf_free_fn free_fn)
+int net_if_wifi_wakeup_cb_register(net_if_wifi_wakeup_cb_t cb, void *arg)
+{
+    uint32_t protect = rtos_protect();
+
+    net_if_wifi_wakeup_cb_arg = arg;
+    net_if_wifi_wakeup_cb = cb;
+    rtos_unprotect(protect);
+
+    return 0;
+}
+
+static void net_if_notify_wifi_wakeup(const void *addr, uint16_t len,
+                                      const struct net_rx_info *rx_info)
+{
+    struct net_wifi_wakeup_info info = {0};
+    net_if_wifi_wakeup_cb_t cb;
+    void *cb_arg;
+    uint32_t protect;
+    const uint8_t *frame = addr;
+
+    if (!rx_info ||
+        !(rx_info->flags & NET_RX_FLAG_FIRST_AFTER_WIFI_WAKEUP))
+        return;
+
+    protect = rtos_protect();
+    cb = net_if_wifi_wakeup_cb;
+    cb_arg = net_if_wifi_wakeup_cb_arg;
+    rtos_unprotect(protect);
+    if (!cb)
+        return;
+
+    info.frame_len = len;
+    if (len >= 14)
+        info.ethertype = ((uint16_t)frame[12] << 8) | frame[13];
+
+    cb(&info, cb_arg);
+}
+
+LWIP_FUNC_ALIGN int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr,
+                                 uint16_t len, net_buf_free_fn free_fn)
+{
+    return net_if_input_ext(buf, net_if, addr, len, free_fn, NULL);
+}
+
+LWIP_FUNC_ALIGN int net_if_input_ext(net_buf_rx_t *buf, net_if_t *net_if, void *addr,
+                                     uint16_t len, net_buf_free_fn free_fn,
+                                     const struct net_rx_info *rx_info)
 {
     struct pbuf *p = NULL;
 #ifdef WIFI_HOST_STANDALONE
@@ -566,6 +614,7 @@ LWIP_FUNC_ALIGN int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr
 #endif
         return -1;
     }
+    net_if_notify_wifi_wakeup(copy_addr, len, rx_info);
     if (net_if->input(p, net_if))
     {
         pbuf_free(p);
@@ -574,6 +623,7 @@ LWIP_FUNC_ALIGN int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr
     p = pbuf_alloced_custom(PBUF_RAW, len, PBUF_REF, buf, addr, len);
     ASSERT_ERR(p != NULL);
 
+    net_if_notify_wifi_wakeup(addr, len, rx_info);
     if (net_if->input(p, net_if))
     {
         free_fn(buf);

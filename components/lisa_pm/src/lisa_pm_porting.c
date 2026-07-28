@@ -31,16 +31,7 @@ int32_t lisa_pm_porting_release_lock(void)
     return CALL_PORTING_OP(release_lock);
 }
 
-int32_t lisa_pm_porting_register_sleep_hooks(void)
-{
-    return CALL_PORTING_OP(register_sleep_hooks);
-}
-
-int32_t lisa_pm_porting_unregister_sleep_hooks(void)
-{
-    return CALL_PORTING_OP(unregister_sleep_hooks);
-}
-
+#if CONFIG_LISA_PM_MANAGED_DEVICE
 int32_t lisa_pm_porting_register_managed_device(void)
 {
     return CALL_PORTING_OP(register_managed_device);
@@ -50,6 +41,7 @@ int32_t lisa_pm_porting_unregister_managed_device(void)
 {
     return CALL_PORTING_OP(unregister_managed_device);
 }
+#endif
 
 lisa_pm_wakeup_cause_t lisa_pm_porting_get_wakeup_cause(void)
 {
@@ -59,6 +51,15 @@ lisa_pm_wakeup_cause_t lisa_pm_porting_get_wakeup_cause(void)
 lisa_pm_wakeup_cause_t lisa_pm_porting_map_wakeup_cause(uint32_t cause)
 {
     return CALL_PORTING_OP(map_wakeup_cause, cause);
+}
+
+bool lisa_pm_porting_is_wifi_only_wakeup(uint32_t cause)
+{
+    if (lisa_pm_porting_get_ops()->is_wifi_only_wakeup == NULL) {
+        return false;
+    }
+
+    return CALL_PORTING_OP(is_wifi_only_wakeup, cause);
 }
 
 int32_t lisa_pm_porting_map_wakeup_gpio_index(uint32_t cause)

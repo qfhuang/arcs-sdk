@@ -21,7 +21,7 @@ LISA PM 是基于 ARCS HAL PM 的系统电源管理组件，负责把应用侧�
 |---|---|
 | `components/lisa_pm/include/lisa_pm.h` | 对应用和驱动开放的 LISA PM 公共接口 |
 | `components/lisa_pm/src/lisa_pm_core.c` | 系统策略、系统锁、初始化、应用睡眠回调和 after-wake 任务 |
-| `components/lisa_pm/src/lisa_pm_device.c` | system PM 设备发现、复制注册和回调分发 |
+| `components/lisa_pm/src/lisa_pm_device.c` | system PM 设备发现、复制注册和回调分发；仅在 `CONFIG_LISA_PM_MANAGED_DEVICE=y` 时编译 |
 | `components/lisa_pm/src/lisa_pm_stats.c` | 睡眠统计 hook 实现 |
 | `components/lisa_pm/src/lisa_pm_wifi.c` | WiFi PS 模式和 WiFi PS 锁封装 |
 | `components/lisa_pm/src/lisa_pm_remote_lock.c` | remote lock 公共 wrapper |
@@ -44,6 +44,7 @@ CONFIG_LISA_PM=y
 | `CONFIG_LISA_PM` | 启用 LISA PM；自动选择 `CONFIG_ARCS_HAL_PM` 和 `CONFIG_ARCS_HAL_VRTC` |
 | `CONFIG_LISA_PM_CORE_PRIMARY` | 指定本固件在 HAL PM 中是否是 primary 核；CP 默认 `y`，AP 默认 `n` |
 | `CONFIG_LISA_PM_DUAL_CORE` | CP 侧声明 AP 是运行中的 PM 对端核心；打开后不会选择 `CONFIG_ARCS_HAL_PM_CLOSE_AP` |
+| `CONFIG_LISA_PM_MANAGED_DEVICE` | 注册 LISA PM 的 HAL managed-device 回调，默认 `y`；无外设的 AP 算法核可关闭 |
 | `CONFIG_LISA_PM_STATS` | 启用睡眠统计，默认 `y` |
 | `CONFIG_LISA_PM_SYSTEM_DEVICE_MAX` | `lisa_pm` 内部可复制注册的 system PM 设备数量，默认 16 |
 | `CONFIG_LISA_PM_AFTER_WAKE_TASK_STACK_SIZE` | `after_wake` 内部任务栈大小，默认 2048 |
@@ -72,6 +73,19 @@ CONFIG_LISA_PM_CORE_PRIMARY=y
 CONFIG_LISA_PM_DUAL_CORE=y
 ```
 
+不使用外设、只参与 HAL PM 双核协同的 AP 算法核可进一步关闭 managed-device 链路：
+
+```ini
+CONFIG_LISA_PM_MANAGED_DEVICE=n
+# 若也不需要睡眠统计 hook，可同时关闭：
+CONFIG_LISA_PM_STATS=n
+```
+
+关闭 `CONFIG_LISA_PM_MANAGED_DEVICE` 后，`lisa_pm_init()` 仍会初始化 VRTC、HAL PM、
+系统策略、系统锁和双核协同，但不会调用 HAL `pm_device_register()`，也不会创建
+`lisa_pm_wake` 任务、扫描设备 system PM、分发应用睡眠回调或注册 WiFi 首包恢复通知。
+设备 PM 注册宏会退化为普通设备注册，因此睡眠和唤醒关键路径只保留 HAL 自身链路。
+
 `components/lisa_pm/CMakeLists.txt` 会根据 `CONFIG_LISA_PM_CORE_PRIMARY` 导出：
 
 | 角色 | 编译定义 |
@@ -93,12 +107,11 @@ int32_t lisa_pm_init(void);
 2. 调用 `vrtc_init()`，再调用 `pm_init()`。
 3. 存在 ILM 时按配置注册默认 snapshot 区域。
 4. 将当前系统策略下发给 HAL PM；默认策略是 `LISA_PM_SYSTEM_POLICY_ACTIVE`。
-5. 创建 after-wake 队列和 `lisa_pm_wake` 内部任务。
+5. `CONFIG_LISA_PM_MANAGED_DEVICE=y` 时创建 after-wake 队列和 `lisa_pm_wake` 内部任务。
 6. `CONFIG_LISA_PM_STATS=y` 时注册统计 hook，占用 `PM_HOOK_ID_0`。
-7. 注册框架 common hook，占用 `PM_HOOK_ID_1`。
-8. 注册 HAL managed device，占用 `PM_DEV_ID_UART`，其中 `.on_exit` 指向 `lisa_pm_framework_device_on_wake()`，`.on_wake = NULL`。
-9. 遍历 `lisa_device`，把带 `system_ops` 的设备复制到 `lisa_pm` 内部表。
-10. 初始化当前记录的唤醒原因。
+7. `CONFIG_LISA_PM_MANAGED_DEVICE=y` 时注册 HAL managed device，占用 `PM_DEV_ID_UART`，其中 `.on_exit` 指向 `lisa_pm_framework_device_on_wake()`，`.on_wake = NULL`。
+8. `CONFIG_LISA_PM_MANAGED_DEVICE=y` 时遍历 `lisa_device`，把带 `system_ops` 的设备复制到 `lisa_pm` 内部表。
+9. 初始化当前记录的唤醒原因。
 
 应用不需要在使用 `lisa_pm` 前显式调用 `vrtc_init()`。
 
@@ -158,6 +171,7 @@ int32_t lisa_pm_sleep_callback_unregister(void);
 ```
 
 - 当前只支持一个应用回调实例。
+- 仅 `CONFIG_LISA_PM_MANAGED_DEVICE=y` 时可用；关闭时注册和注销接口返回 `-1`，且不会创建 `lisa_pm_wake` 任务。
 - `before_sleep` 和 `after_wake` 可只填一个，但不能同时为 `NULL`。
 - `before_sleep` 运行在 HAL PM enter 关键路径中，必须短小、确定、不可阻塞。
 - `after_wake` 被投递到 `lisa_pm_wake` 任务，已离开 PM exit 关键路径，可执行普通任务上下文允许的恢复动作。
@@ -257,6 +271,7 @@ typedef struct {
     const lisa_pm_system_ops_t *system_ops;
     const lisa_pm_wakeup_ops_t *wakeup_ops;
     void *ctx;
+    uint32_t flags;
 } lisa_device_pm_t;
 ```
 
@@ -269,9 +284,11 @@ typedef struct {
 
 - 两个槽位互不依赖：设备可以只提供 `system_ops`、只提供 `wakeup_ops`，也可以两个都提供；不支持的能力填 `NULL`。
 - `ctx` 只透传给 `system_ops` 回调，通常填设备私有数据指针；`wakeup_ops` 回调直接接收 `lisa_device_t *dev`，再从 device 中取私有数据。
-- `CONFIG_LISA_PM=n` 时，`LISA_DEVICE_PM_ATTACH()` 为空宏，不影响设备本体注册和驱动可用性。
+- `CONFIG_LISA_PM=n` 或 `CONFIG_LISA_PM_MANAGED_DEVICE=n` 时，`LISA_DEVICE_PM_ATTACH()` 为空宏，不影响设备本体注册和驱动可用性。
 - `lisa_pm_init()` 会扫描设备自带 PM 描述和独立 PM attach 段，只自动接管 `system_ops`；wakeup-source 的启停由应用通过 `lisa_device_wakeup_enable()` 显式控制。
 - `LISA_DEVICE_REGISTER_PM()` / `LISA_DEVICE_REGISTER_PM_DEINIT()` 仍保留兼容，现有驱动可继续使用。
+- `CONFIG_LISA_PM_MANAGED_DEVICE=n` 时，所有 `LISA_DEVICE_REGISTER_PM*()` 兼容宏退化为对应的普通设备注册宏，不生成设备 PM 描述。
+- 需要在每次 WiFi-only 物理唤醒时立即恢复的设备使用 `LISA_DEVICE_REGISTER_PM_IMMEDIATE()`；该属性独立于设备初始化优先级，不改变原有遍历顺序。
 
 ### system_ops 语义
 
@@ -287,7 +304,15 @@ typedef struct {
 |---|---|---|
 | `check_idle()` | HAL `pm_can_sleep()` 中逐设备检查 | 返回 `1` 表示设备空闲、允许睡眠；返回 `0` 表示设备忙、阻止本轮 deep sleep |
 | `prepare_suspend()` | HAL enter handler 中，真正睡眠前 | 返回 `0` 表示处理成功；非 0 会被记录为本轮回调错误 |
-| `resume_restore()` | HAL exit handler 中，唤醒后 | 返回 `0` 表示恢复成功；非 0 会被记录为本轮回调错误 |
+| `resume_restore()` | HAL exit handler 或 WiFi 唤醒后的首个业务包进入 lwIP 前 | 返回 `0` 表示恢复成功；非 0 会被记录为本轮回调错误 |
+
+启用 LISA PM WiFi 与 lwIP 协同时，WiFi-only 唤醒采用分阶段恢复：
+
+- `LISA_DEVICE_REGISTER_PM_IMMEDIATE()` 注册的设备在每次物理唤醒的 HAL exit handler 中恢复，并在下一轮睡眠前再次执行 `prepare_suspend()`。
+- 普通 `LISA_DEVICE_REGISTER_PM()` 注册的设备保持挂起，直到首个业务数据包进入 lwIP 前再执行 `resume_restore()`。
+- app `after_wake` 也在 deferred 恢复完成后统一派发，不会在仅恢复 immediate 设备后提前执行。
+- Timer、GPIO 或混合唤醒仍按原有顺序一次性恢复全部设备。
+- 若某次 `resume_restore()` 返回非 0，当前 pending 不会被清除，后续对应恢复路径会再次尝试，同时记录错误日志。
 
 实现要求：
 
@@ -375,7 +400,7 @@ pm_light_sleep()
 
 关键步骤如下：
 
-1. **执行 enter handler**：HAL 按 handler 类型从后向前执行 enter handler。对 `lisa_pm` 来说，顺序表现为 `stats enter`、`framework enter`、`app before_sleep`、`lisa_device prepare_suspend`。
+1. **执行 enter handler**：HAL 按 handler 类型从后向前执行 enter handler。启用 managed-device 时，对 `lisa_pm` 来说顺序表现为 `stats enter`、`framework enter`、`app before_sleep`、`lisa_device prepare_suspend`；关闭时没有 framework/device/app handler。
 2. **保存上下文**：`pm_light_sleep_prepare()` 保存寄存器上下文；primary 核清除 AON wake cause、保存 BootClock、配置 AON 唤醒源和 RAM retention；非 primary 核调整 mailbox IRQ 优先级并清除 VRTC alert 状态。
 3. **设置唤醒入口**：`pm_hw_execute_sleep()` 调用 `pm_set_wakeup_entry((uint32_t)__light_sleep_entry)`，把 `__light_sleep_entry` 登记为本次低功耗的 wakeup entry。AON 唤醒后，硬件/启动恢复路径会读取该入口地址并跳转执行，从而进入 HAL 的恢复流程。
 4. **配置硬件深睡**：primary 核调用 `HAL_PMU_ConfigDeepSleepMode(PMU_SLEEPMODE_MODE2, PMU_HOLDENTRY_WFI)`，使用 PMU deep sleep mode2 承载本次 `PM_MODE_LIGHT_SLEEP`。
@@ -403,9 +428,10 @@ AON wake source
 3. **获取唤醒原因**：HAL 读取 AON wake cause，写入 `pm_wakeup_cause`；双核模式下 primary 核同时更新共享 `pm_data.last_wakeup_cause`。
 4. **恢复寄存器和浅 WFI 模式**：回到 `pm_light_sleep()` 后执行 `pm_light_sleep_restore()`，恢复寄存器上下文，必要时唤醒对端核心，并把 WFI 模式切回 `WFI_SHALLOW_SLEEP`。
 5. **修正系统 tick**：HAL 用 VRTC 统计的睡眠时长更新 SysTimer 和 FreeRTOS tick。
-6. **执行 exit handler**：HAL 执行 exit handler。对 `lisa_pm` 来说，先进入 device `.on_exit`，执行 `lisa_device resume_restore` 并投递 app `after_wake`；随后 common hook 更新统计和最近一次唤醒原因；最后 `lisa_pm_wake` 任务释放临时 HAL 锁并执行 app `after_wake`。
+6. **执行 exit handler**：HAL 执行 exit handler。启用 managed-device 时，对非 WiFi-only 唤醒，`lisa_pm` 更新唤醒原因、恢复全部设备并投递 app `after_wake`；对 WiFi-only 唤醒，exit handler 只恢复 immediate 设备，deferred 设备和 app `after_wake` 等到首个业务数据包进入 lwIP 前统一处理。关闭 managed-device 时跳过这些回调。随后统计 hook（启用时）更新本次物理睡眠统计。
 
-当前 `lisa_pm` 在 HAL managed device 中不使用 `.on_wake`，设备恢复统一走 `.on_exit`。
+当前 `lisa_pm` 在 HAL managed device 中不使用 `.on_wake`。物理唤醒后的恢复入口为 `.on_exit`；
+WiFi-only 唤醒时，deferred 设备的恢复会继续延迟到首个业务数据包回调。
 
 ### 深睡模拟浅睡
 

@@ -162,6 +162,8 @@ typedef struct {
     const lisa_pm_wakeup_ops_t *wakeup_ops;
     /* PM 回调上下文，通常填设备私有数据指针。system_ops 使用该 ctx；wakeup_ops 直接接收 lisa_device_t。 */
     void *ctx;
+    /* System PM 调度属性，例如 Wi-Fi-only 唤醒时是否立即恢复。 */
+    uint32_t flags;
 } lisa_device_pm_t;
 
 /**
@@ -221,11 +223,11 @@ typedef struct {
 
 /* ===== 段属性定义 ===== */
 #define LISA_DEVICE_SECTION(x) __attribute__((used, section(".lisa_device_registry." #x)))
-#if CONFIG_LISA_PM
+#if CONFIG_LISA_PM && CONFIG_LISA_PM_MANAGED_DEVICE
 #define LISA_DEVICE_PM_SECTION(_name) __attribute__((used, section(".lisa_device_pm_registry." #_name)))
 #endif
 
-#if CONFIG_LISA_PM
+#if CONFIG_LISA_PM && CONFIG_LISA_PM_MANAGED_DEVICE
 #define LISA_DEVICE_PM_INIT(_pm_ptr) .pm = (_pm_ptr),
 #else
 #define LISA_DEVICE_PM_INIT(_pm_ptr)
@@ -260,7 +262,7 @@ typedef struct {
 #define LISA_DEVICE_REGISTER_DEINIT(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _deinit_fn, _level, _priority) \
     LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, NULL, _deinit_fn)
 
-#if CONFIG_LISA_PM
+#if CONFIG_LISA_PM && CONFIG_LISA_PM_MANAGED_DEVICE
 #define LISA_DEVICE_PM_ATTACH(_name, _system_ops, _wakeup_ops, _ctx)                                                   \
     static const lisa_device_pm_registry_entry_t __lisa_device_pm_registry_##_name LISA_DEVICE_PM_SECTION(_name) = {   \
         .device = &__lisa_device_instance_##_name,                                                                     \
@@ -268,26 +270,50 @@ typedef struct {
             .system_ops = (_system_ops),                                                                               \
             .wakeup_ops = (_wakeup_ops),                                                                               \
             .ctx = (_ctx),                                                                                             \
+            .flags = 0U,                                                                                               \
         },                                                                                                             \
     }
 
-#define LISA_DEVICE_REGISTER_PM(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority,           \
-                                _system_ops, _wakeup_ops)                                                              \
+#define LISA_DEVICE_REGISTER_PM_WITH_FLAGS(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level,          \
+                                           _priority, _system_ops, _wakeup_ops, _pm_flags)                              \
     static const lisa_device_pm_t __lisa_device_pm_##_name = {                                                         \
         .system_ops = (_system_ops),                                                                                   \
         .wakeup_ops = (_wakeup_ops),                                                                                   \
         .ctx        = (_priv_data_ptr),                                                                                \
+        .flags      = (_pm_flags),                                                                                     \
     };                                                                                                                 \
     LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, &__lisa_device_pm_##_name, NULL)
 
-#define LISA_DEVICE_REGISTER_PM_DEINIT(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _deinit_fn, _level,   \
-                                       _priority, _system_ops, _wakeup_ops)                                            \
+#define LISA_DEVICE_REGISTER_PM(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority,           \
+                                _system_ops, _wakeup_ops)                                                              \
+    LISA_DEVICE_REGISTER_PM_WITH_FLAGS(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority,   \
+                                       _system_ops, _wakeup_ops, 0U)
+
+#define LISA_DEVICE_REGISTER_PM_IMMEDIATE(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, \
+                                          _system_ops, _wakeup_ops)                                                    \
+    LISA_DEVICE_REGISTER_PM_WITH_FLAGS(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority,   \
+                                       _system_ops, _wakeup_ops, LISA_PM_DEVICE_FLAG_WAKE_IMMEDIATE)
+
+#define LISA_DEVICE_REGISTER_PM_DEINIT_WITH_FLAGS(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn,           \
+                                                  _deinit_fn, _level, _priority, _system_ops, _wakeup_ops, _pm_flags)  \
     static const lisa_device_pm_t __lisa_device_pm_##_name = {                                                         \
         .system_ops = (_system_ops),                                                                                   \
         .wakeup_ops = (_wakeup_ops),                                                                                   \
         .ctx        = (_priv_data_ptr),                                                                                \
+        .flags      = (_pm_flags),                                                                                     \
     };                                                                                                                 \
     LISA_DEVICE_REGISTER_COMMON(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, &__lisa_device_pm_##_name, _deinit_fn)
+
+#define LISA_DEVICE_REGISTER_PM_DEINIT(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _deinit_fn, _level,   \
+                                       _priority, _system_ops, _wakeup_ops)                                            \
+    LISA_DEVICE_REGISTER_PM_DEINIT_WITH_FLAGS(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _deinit_fn,   \
+                                              _level, _priority, _system_ops, _wakeup_ops, 0U)
+
+#define LISA_DEVICE_REGISTER_PM_IMMEDIATE_DEINIT(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn,            \
+                                                 _deinit_fn, _level, _priority, _system_ops, _wakeup_ops)              \
+    LISA_DEVICE_REGISTER_PM_DEINIT_WITH_FLAGS(                                                                         \
+        _name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _deinit_fn, _level, _priority,                      \
+        _system_ops, _wakeup_ops, LISA_PM_DEVICE_FLAG_WAKE_IMMEDIATE)
 #else
 #define LISA_DEVICE_PM_ATTACH(_name, _system_ops, _wakeup_ops, _ctx)
 
@@ -295,8 +321,16 @@ typedef struct {
                                 _system_ops, _wakeup_ops)                                                              \
     LISA_DEVICE_REGISTER(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority)
 
+#define LISA_DEVICE_REGISTER_PM_IMMEDIATE(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority, \
+                                          _system_ops, _wakeup_ops)                                                    \
+    LISA_DEVICE_REGISTER(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _level, _priority)
+
 #define LISA_DEVICE_REGISTER_PM_DEINIT(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _deinit_fn, _level,   \
                                        _priority, _system_ops, _wakeup_ops)                                            \
+    LISA_DEVICE_REGISTER_DEINIT(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _deinit_fn, _level, _priority)
+
+#define LISA_DEVICE_REGISTER_PM_IMMEDIATE_DEINIT(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn,            \
+                                                 _deinit_fn, _level, _priority, _system_ops, _wakeup_ops)              \
     LISA_DEVICE_REGISTER_DEINIT(_name, _api_ptr, _priv_data_ptr, _user_data_ptr, _init_fn, _deinit_fn, _level, _priority)
 #endif
 

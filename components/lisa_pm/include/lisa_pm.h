@@ -183,6 +183,9 @@ typedef struct {
     int32_t (*resume_restore)(void *ctx);
 } lisa_pm_system_ops_t;
 
+/** Wi-Fi-only 唤醒时立即恢复该设备，而不是等待首个业务数据包。 */
+#define LISA_PM_DEVICE_FLAG_WAKE_IMMEDIATE (1U << 0)
+
 /**
  * @brief LISA PM 设备描述对象
  *
@@ -196,6 +199,7 @@ typedef struct lisa_pm_device {
     void *ctx;
 
     const lisa_pm_system_ops_t *system_ops;
+    uint32_t flags;
 } lisa_pm_device_t;
 
 /**

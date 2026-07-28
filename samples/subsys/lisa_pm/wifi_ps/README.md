@@ -4,9 +4,8 @@
 
 本示例是 `samples/drivers/hal/wifi_pm_dual_core` 的 LISA PM 框架版本，用于演示双核模式下的 WiFi PS 场景：
 
-- **AP 核 (`remote/`)**：作为运行中的 PM 对端核心，冷启动时把 CP 从 flash 拉起，随后通过 `lisa_pm_init()` 初始化 PM 框架，并持续打印 AP 上下文保活日志。
+- **AP 核 (`remote/`)**：作为运行中的 PM 对端核心，冷启动时把 CP 从 flash 拉起，随后通过 `lisa_pm_init()` 初始化 PM 框架。
 - **CP 核 (`src/`)**：运行 `lisa_pm`、WiFi、LWIP 和应用逻辑；WiFi 获得 IP 后进入 `AUTO_LIGHT_SLEEP`。
-- **上下文校验**：AP/CP 都每 5 秒更新一次 magic/counter/checksum，用于观察 light sleep 唤醒后双核上下文是否保持一致。
 
 本示例不使用 `wifi_ps/basic` 那种单核 PM boot-shim 流程，`remote/` 中没有 `arcs_early_startup_hook()` / `ap_startup_dispatch()`。
 
@@ -31,8 +30,6 @@
 | `CONFIG_LISA_PM_DUAL_CORE=y` | CP 侧声明 AP/CP runtime 双核 PM 模式，避免走 `PM_CLOSE_AP` 单核路径 |
 | `CONFIG_ARCS_HAL_IPC=y` | AP/CP 都启用 IPC，使 PM 底层进入 `CONFIG_CORE_NUM=2` 路径；IPC master/slave 角色由 Kconfig choice 自动选择，本示例不再显式配置 |
 | `CONFIG_ARCS_HAL_PM_CLOSE_AP=n` | 双核模式 AP 是运行中对端核心，不能睡眠前关闭 AP 子系统 |
-| `CONFIG_ARCS_HAL_WCND_WIFI_PS_LDOCORE_TUNE=n` | WiFi PS 初始化阶段不覆盖 LDOCORE tune，避免套用 VDDCORE BUCK 场景参数 |
-| `CONFIG_ARCS_HAL_WCND_WIFI_PS_LDOVMEM_TUNE=y` | WiFi PS 初始化阶段覆盖 LDOVMEM tune，匹配当前硬件供电配置 |
 
 ## 内存布局
 
@@ -86,7 +83,6 @@ AP 侧关键日志：
 === LISA PM dual core WiFi PS AP ===
 boot cp from flash: 0x30100000
 AP lisa_pm init ok
-AP ctx alive: counter=1 checksum=0x...
 ```
 
 CP 侧关键日志：
@@ -99,15 +95,12 @@ WiFi connected
 DHCP success on VIF-0: 192.168.x.x
 WiFi connected and IP obtained
 AUTO_LIGHT_SLEEP enabled (WiFi LISTEN interval=10)
-CP ctx alive: counter=1 wifi=1 ip=1 lp=1 wake=WIFI checksum=0x...
-CP ctx alive: counter=2 wifi=1 ip=1 lp=1 wake=TIMER checksum=0x...
+CP after_wake cause=WIFI
 ```
 
 失败判据：
 
 ```text
-AP CTX CHECK FAILED
-CP CTX CHECK FAILED
 WiFi/IP wait timeout
 assert
 backtrace
@@ -124,7 +117,7 @@ fault
 | `lisa_pm_wifi_set_ps_mode(LISA_PM_WIFI_PS_LISTEN)` | 连接成功并取得 IP 后启用 WiFi LISTEN 省电 |
 | `net_enable_keep_alive()` | 进入 WiFi light sleep 前打开网络 keep-alive |
 | `lisa_pm_set_system_policy(LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP)` | 允许系统空闲时自动进入 light sleep |
-| `lisa_pm_get_wakeup_cause()` | 读取最近一次归一化唤醒原因 |
+| `lisa_pm_sleep_callback_register()` | 注册 CP 侧 `after_wake` 回调，用于打印唤醒原因 |
 
 
 ## 注意事项

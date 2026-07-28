@@ -88,10 +88,10 @@ SYS_INIT(console_uart_init, SYS_INIT_LEVEL_PRE_SYSTEM_INIT, SYS_INIT_SUB_PRIORIT
  *     （Initialize + PowerControl + pinmux），再 lisa_uart_configure 恢复 console
  *     的波特率等配置，使唤醒后的日志输出立即可用。
  *
- * 顺序保证：合成设备使用 LISA_DEVICE_PRIORITY_LOWEST，按 lisa_pm 分发顺序，其
- * prepare_suspend 在其它设备之后执行（待它们的睡前日志都 flush 完再 destroy），
- * resume_restore 在其它设备之后执行。destroy / reinit 都作用在 console 自己通过
- * lisa_device_get() 持有的 UART 设备上。
+ * 顺序和阶段保证：合成设备使用 LISA_DEVICE_PRIORITY_LOWEST，在每个分发组中最后
+ * 执行；睡前可等待其它设备完成日志输出后再 destroy。IMMEDIATE 注册保证 WiFi-only
+ * 唤醒也立即 reinit console，并在下一轮睡眠前再次 prepare。destroy / reinit 都作用
+ * 在 console 自己通过 lisa_device_get() 持有的 UART 设备上。
  */
 
 static int console_uart_pm_init(void)
@@ -140,9 +140,9 @@ static const lisa_pm_system_ops_t console_uart_pm_ops = {
     .resume_restore = console_uart_pm_resume_restore,
 };
 
-LISA_DEVICE_REGISTER_PM(console_uart_pm, NULL, NULL, NULL, console_uart_pm_init,
-                        LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_LOWEST,
-                        &console_uart_pm_ops, NULL);
+LISA_DEVICE_REGISTER_PM_IMMEDIATE(console_uart_pm, NULL, NULL, NULL, console_uart_pm_init,
+                                  LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_LOWEST,
+                                  &console_uart_pm_ops, NULL);
 #endif /* CONFIG_LISA_PM */
 
 #endif /* CONFIG_CONSOLE_UART_BACKEND */

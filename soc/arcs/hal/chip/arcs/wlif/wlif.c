@@ -157,7 +157,8 @@ static void wlif_rx_buf_input(struct wlif_rx_buf_tag *buf,
                               net_if_t *net_if,
                               uint16_t length,
                               uint8_t offset,
-                              uint8_t skip_after_eth_hdr)
+                              uint8_t skip_after_eth_hdr,
+                              const struct net_rx_info *rx_info)
 {
     if (rx_buf_action & RX_BUF_FORWARD)
     {
@@ -165,9 +166,10 @@ static void wlif_rx_buf_input(struct wlif_rx_buf_tag *buf,
             memcpy((char *)buf->payload + skip_after_eth_hdr, buf->payload,
                    sizeof(struct mac_eth_hdr));
         // Forward to the networking stack
-        net_if_input(&buf->net_buf, net_if,
-                     (uint8_t *)(buf->payload) + offset + skip_after_eth_hdr,
-                     length - offset - skip_after_eth_hdr, wlif_rx_buf_free);
+        net_if_input_ext(&buf->net_buf, net_if,
+                         (uint8_t *)(buf->payload) + offset + skip_after_eth_hdr,
+                         length - offset - skip_after_eth_hdr, wlif_rx_buf_free,
+                         rx_info);
     }
 }
 
@@ -182,12 +184,17 @@ void wlif_rx_buf_forward(void *data)
 {
     struct ipc_rxbuf_hdr *hdr;
     struct wlif_rx_buf_tag *buf;
+    struct net_rx_info rx_info = {0};
 
     buf = (struct wlif_rx_buf_tag*)data;
     hdr = (struct ipc_rxbuf_hdr*)((uint8_t*)buf->payload - sizeof(struct ipc_rxbuf_hdr));
 
+    if (hdr->flags & IPC_WIFI_RXBUF_FLAG_FIRST_AFTER_WAKEUP)
+        rx_info.flags |= NET_RX_FLAG_FIRST_AFTER_WIFI_WAKEUP;
+
     if (hdr->fvif_idx < WLIF_IDX_MAX)
-        wlif_rx_buf_input(buf, RX_BUF_FORWARD, netif_env.vif[hdr->fvif_idx].netif, hdr->len, 0, 0);
+        wlif_rx_buf_input(buf, RX_BUF_FORWARD, netif_env.vif[hdr->fvif_idx].netif,
+                          hdr->len, 0, 0, &rx_info);
     else
     	wlif_rx_buf_free(buf);
 }

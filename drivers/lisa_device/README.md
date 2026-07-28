@@ -138,7 +138,7 @@ LISA_DEVICE_REGISTER(name, api_ptr, priv_data_ptr, user_data_ptr, init_fn, level
 LISA_DEVICE_REGISTER_DEINIT(name, api_ptr, priv_data_ptr, user_data_ptr,
                             init_fn, deinit_fn, level, priority);
 
-#if CONFIG_LISA_PM
+#if CONFIG_LISA_PM && CONFIG_LISA_PM_MANAGED_DEVICE
 LISA_DEVICE_PM_ATTACH(name, system_ops, wakeup_ops, ctx);
 #endif
 ```
@@ -147,12 +147,12 @@ LISA_DEVICE_PM_ATTACH(name, system_ops, wakeup_ops, ctx);
 - `wakeup_ops`: 指向 `const lisa_pm_wakeup_ops_t` 的指针；不支持作唤醒源时填 `NULL`。
 - `ctx`: 透传给两组 ops 的所有回调，通常填设备私有数据指针。
 
-`LISA_DEVICE_PM_ATTACH(...)` 只在 `CONFIG_LISA_PM=y` 时生成 PM attach 条目；`CONFIG_LISA_PM=n` 时为空宏，不影响设备本体注册和驱动可用性。现有代码仍可使用兼容宏 `LISA_DEVICE_REGISTER_PM(...)` / `LISA_DEVICE_REGISTER_PM_DEINIT(...)`。
+`LISA_DEVICE_PM_ATTACH(...)` 只在 `CONFIG_LISA_PM=y` 且 `CONFIG_LISA_PM_MANAGED_DEVICE=y` 时生成 PM attach 条目；任一开关关闭时为空宏，不影响设备本体注册和驱动可用性。现有代码仍可使用兼容宏 `LISA_DEVICE_REGISTER_PM(...)` / `LISA_DEVICE_REGISTER_PM_DEINIT(...)`。
 
 ### 4.2 注册原理
 
 使用链接器段机制（`.lisa_device_registry`），系统初始化时自动扫描并按级别、
-优先级注册设备。若启用了 `CONFIG_LISA_PM`，`lisa_pm_init()` 会同时扫描设备自带 PM 描述和独立 PM attach 段，自动接管带 `system_ops` 的设备参与 system PM 调度。
+优先级注册设备。若同时启用了 `CONFIG_LISA_PM` 和 `CONFIG_LISA_PM_MANAGED_DEVICE`，`lisa_pm_init()` 会扫描设备自带 PM 描述和独立 PM attach 段，自动接管带 `system_ops` 的设备参与 system PM 调度。关闭 managed-device 后不会调用 HAL `pm_device_register()`，PM 兼容宏退化为普通设备注册，也不会执行设备的睡前/唤醒回调。
 
 ---
 
@@ -192,9 +192,9 @@ int lisa_device_foreach(lisa_device_iterator_cb callback, void *user_data);
 - 遍历所有已注册设备
 - 回调返回非 0 时停止遍历
 
-### 5.5 PM 能力（`CONFIG_LISA_PM`）
+### 5.5 PM 能力（`CONFIG_LISA_PM && CONFIG_LISA_PM_MANAGED_DEVICE`）
 
-`CONFIG_LISA_PM=y` 时，设备可声明两类互相独立的 PM 能力：
+`CONFIG_LISA_PM=y` 且 `CONFIG_LISA_PM_MANAGED_DEVICE=y` 时，设备可声明两类互相独立的 PM 能力：
 
 ```c
 LISA_DEVICE_PM_ATTACH(name, system_ops, wakeup_ops, ctx)
@@ -222,6 +222,7 @@ typedef struct {
 - 两个槽位互不依赖：设备可以只提供 `system_ops`、只提供 `wakeup_ops`，也可以两个都提供；不支持的能力填 `NULL`。
 - `ctx` 只透传给 `system_ops` 回调，通常填设备私有数据指针；`wakeup_ops` 回调直接接收 `lisa_device_t *dev`。
 - `CONFIG_LISA_PM=n` 时，`LISA_DEVICE_PM_ATTACH()` 为空宏，设备结构中没有 `pm` 字段。
+- `CONFIG_LISA_PM_MANAGED_DEVICE=n` 时，PM attach 为空，`LISA_DEVICE_REGISTER_PM*()` 退化为普通设备注册，设备结构中的 `pm` 保持为 `NULL`。
 - `LISA_DEVICE_REGISTER_PM()` / `LISA_DEVICE_REGISTER_PM_DEINIT()` 仍保留兼容，现有驱动可继续使用。
 
 #### System PM 调度

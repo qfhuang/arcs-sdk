@@ -23,6 +23,23 @@ static lisa_pm_device_node_t *s_device_list;
 typedef int32_t (*lisa_pm_device_op_t)(void *ctx);
 typedef lisa_pm_device_op_t (*lisa_pm_device_op_selector_t)(const lisa_pm_system_ops_t *ops);
 
+static bool lisa_pm_device_matches_scope(const lisa_pm_device_t *dev,
+                                         lisa_pm_device_scope_t scope)
+{
+    bool immediate = (dev->flags & LISA_PM_DEVICE_FLAG_WAKE_IMMEDIATE) != 0U;
+
+    switch (scope) {
+    case LISA_PM_DEVICE_SCOPE_ALL:
+        return true;
+    case LISA_PM_DEVICE_SCOPE_IMMEDIATE:
+        return immediate;
+    case LISA_PM_DEVICE_SCOPE_DEFERRED:
+        return !immediate;
+    default:
+        return false;
+    }
+}
+
 static bool lisa_pm_device_is_valid(const lisa_pm_device_t *dev)
 {
     return dev != NULL && dev->name != NULL && dev->system_ops != NULL;
@@ -69,13 +86,22 @@ static lisa_pm_device_op_t lisa_pm_select_resume_restore(const lisa_pm_system_op
     return (ops != NULL) ? ops->resume_restore : NULL;
 }
 
-static int32_t lisa_pm_devices_run_selected(lisa_pm_device_op_selector_t select)
+static int32_t lisa_pm_devices_run_selected(lisa_pm_device_op_selector_t select,
+                                            lisa_pm_device_scope_t scope)
 {
     lisa_pm_device_node_t *node = s_device_list;
     int32_t ret = 0;
 
+    if (scope > LISA_PM_DEVICE_SCOPE_DEFERRED) {
+        return -1;
+    }
+
     while (node != NULL) {
-        lisa_pm_device_op_t op = (select != NULL) ? select(node->dev.system_ops) : NULL;
+        lisa_pm_device_op_t op = NULL;
+
+        if (lisa_pm_device_matches_scope(&node->dev, scope)) {
+            op = (select != NULL) ? select(node->dev.system_ops) : NULL;
+        }
 
         if (op != NULL) {
             int32_t curr = op(node->dev.ctx);
@@ -107,7 +133,8 @@ static int lisa_pm_discover_device_cb(lisa_device_t *dev, void *user_data)
 
     *result = lisa_pm_device_register_copy(dev->name,
                                            dev->pm->system_ops,
-                                           dev->pm->ctx);
+                                           dev->pm->ctx,
+                                           dev->pm->flags);
 
     if (*result == -2) {
         *result = 0;
@@ -118,7 +145,8 @@ static int lisa_pm_discover_device_cb(lisa_device_t *dev, void *user_data)
 
 int32_t lisa_pm_device_register_copy(const char *name,
                                      const lisa_pm_system_ops_t *system_ops,
-                                     void *ctx)
+                                     void *ctx,
+                                     uint32_t flags)
 {
     /* Copy the dispatch tuple into lisa_pm-owned storage so PM scheduling
      * no longer depends on caller-managed registration objects. */
@@ -126,6 +154,7 @@ int32_t lisa_pm_device_register_copy(const char *name,
         .name = name,
         .ctx = ctx,
         .system_ops = system_ops,
+        .flags = flags,
     };
     lisa_pm_device_node_t *node;
 
@@ -174,7 +203,8 @@ int32_t lisa_pm_device_register(lisa_pm_device_t *dev)
         return -1;
     }
 
-    return lisa_pm_device_register_copy(dev->name, dev->system_ops, dev->ctx);
+    return lisa_pm_device_register_copy(dev->name, dev->system_ops, dev->ctx,
+                                        dev->flags);
 }
 
 int32_t lisa_pm_device_unregister(lisa_pm_device_t *dev)
@@ -209,10 +239,20 @@ int32_t lisa_pm_device_unregister(lisa_pm_device_t *dev)
 
 int32_t lisa_pm_devices_check_idle(void)
 {
+    return lisa_pm_devices_check_idle_scoped(LISA_PM_DEVICE_SCOPE_ALL);
+}
+
+int32_t lisa_pm_devices_check_idle_scoped(lisa_pm_device_scope_t scope)
+{
     lisa_pm_device_node_t *node = s_device_list;
 
+    if (scope > LISA_PM_DEVICE_SCOPE_DEFERRED) {
+        return 0;
+    }
+
     while (node != NULL) {
-        if (node->dev.system_ops->check_idle != NULL) {
+        if (lisa_pm_device_matches_scope(&node->dev, scope) &&
+            node->dev.system_ops->check_idle != NULL) {
             if (node->dev.system_ops->check_idle(node->dev.ctx) == 0) {
                 return 0;
             }
@@ -225,10 +265,20 @@ int32_t lisa_pm_devices_check_idle(void)
 
 int32_t lisa_pm_devices_prepare_suspend(void)
 {
-    return lisa_pm_devices_run_selected(lisa_pm_select_prepare_suspend);
+    return lisa_pm_devices_prepare_suspend_scoped(LISA_PM_DEVICE_SCOPE_ALL);
+}
+
+int32_t lisa_pm_devices_prepare_suspend_scoped(lisa_pm_device_scope_t scope)
+{
+    return lisa_pm_devices_run_selected(lisa_pm_select_prepare_suspend, scope);
 }
 
 int32_t lisa_pm_devices_resume_restore(void)
 {
-    return lisa_pm_devices_run_selected(lisa_pm_select_resume_restore);
+    return lisa_pm_devices_resume_restore_scoped(LISA_PM_DEVICE_SCOPE_ALL);
+}
+
+int32_t lisa_pm_devices_resume_restore_scoped(lisa_pm_device_scope_t scope)
+{
+    return lisa_pm_devices_run_selected(lisa_pm_select_resume_restore, scope);
 }

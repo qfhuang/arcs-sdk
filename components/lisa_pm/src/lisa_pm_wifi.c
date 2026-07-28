@@ -3,7 +3,10 @@
  * @brief LISA PM WiFi 扩展能力实现
  */
 
-#include "lisa_pm.h"
+#define LOG_TAG "lisa_pm_wifi"
+#include <lisa_log.h>
+
+#include "lisa_pm_internal.h"
 
 #if CONFIG_LISA_PM_WIFI
 
@@ -12,12 +15,37 @@
 #include "task.h"
 #include "wifi_api.h"
 
+#if CONFIG_LWIP
+#include "net_al.h"
+#endif
+
 #define LISA_PM_WIFI_LISTEN_INTERVAL_MIN     1U
 #define LISA_PM_WIFI_LISTEN_INTERVAL_MAX     19U
 
 static lisa_pm_wifi_ps_mode_t s_wifi_ps_mode = LISA_PM_WIFI_PS_OFF;
 static int32_t s_wifi_lock_count;
 static SemaphoreHandle_t s_wifi_state_lock;
+
+#if CONFIG_LISA_PM_MANAGED_DEVICE && CONFIG_LWIP
+static void lisa_pm_wifi_wakeup_notify_cb(const struct net_wifi_wakeup_info *info,
+                                          void *arg)
+{
+    (void)arg;
+
+    if (info != NULL) {
+        LOGI("WiFi wake RX: len=%u ethertype=0x%04x",
+             (unsigned int)info->frame_len,
+             (unsigned int)info->ethertype);
+    }
+
+    (void)lisa_pm_internal_complete_wake(LISA_PM_WAKEUP_WIFI);
+}
+
+int32_t lisa_pm_wifi_wakeup_notify_init(void)
+{
+    return net_if_wifi_wakeup_cb_register(lisa_pm_wifi_wakeup_notify_cb, NULL);
+}
+#endif
 
 /**
  * @brief 初始化 WiFi 扩展内部状态锁

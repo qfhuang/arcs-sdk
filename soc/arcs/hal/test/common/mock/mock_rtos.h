@@ -16,6 +16,8 @@ DECLARE_FAKE_VOID_FUNC(rtos_semaphore_wait, rtos_semaphore, int);
 DECLARE_FAKE_VALUE_FUNC(int, rtos_mutex_create, rtos_mutex *);
 DECLARE_FAKE_VOID_FUNC(rtos_mutex_lock, rtos_mutex);
 DECLARE_FAKE_VOID_FUNC(rtos_mutex_unlock, rtos_mutex);
+DECLARE_FAKE_VALUE_FUNC(uint32_t, rtos_protect);
+DECLARE_FAKE_VOID_FUNC(rtos_unprotect, uint32_t);
 
 DECLARE_FAKE_VALUE_FUNC(void *, rtos_malloc, size_t);
 DECLARE_FAKE_VOID_FUNC(rtos_free, void *);

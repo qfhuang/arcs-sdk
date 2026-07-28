@@ -39,9 +39,22 @@ config LISA_PM_DUAL_CORE
 		the AP core participates in PM coordination instead of acting as a
 		single-core PM boot shim.
 
+config LISA_PM_MANAGED_DEVICE
+	bool "Enable LISA PM managed-device callbacks"
+	default y
+	help
+		Register LISA PM callbacks with the HAL through pm_device_register().
+		This enables lisa_device system PM dispatch, application sleep
+		callbacks, and WiFi first-packet deferred restoration.
+
+		Disable this for an AP algorithm core that does not use peripherals.
+		LISA PM will still initialize the HAL PM/VRTC path and apply the
+		system policy, but it will not add callbacks to the HAL sleep/wakeup
+		critical path. Disable LISA_PM_STATS separately when HAL PM hooks are
+		also unnecessary.
+
 config LISA_PM_STATS
 	bool "Enable sleep statistics collection"
-	default y
 	help
 		Collect sleep and wakeup statistics through PM hooks.
 

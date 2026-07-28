@@ -3,6 +3,9 @@
  * @brief LISA PM 核心能力实现
  */
 
+#define LOG_TAG "lisa_pm"
+#include <lisa_log.h>
+
 #include "lisa_pm_internal.h"
 #include "FreeRTOS.h"
 #include "queue.h"
@@ -27,17 +30,76 @@ static bool s_initialized;
 static lisa_pm_system_policy_t s_system_policy = LISA_PM_SYSTEM_POLICY_ACTIVE;
 static int32_t s_system_lock_count;
 static SemaphoreHandle_t s_state_lock;
+#if CONFIG_LISA_PM_MANAGED_DEVICE
 static lisa_pm_sleep_callback_t s_sleep_callback;
 static bool s_sleep_callback_registered;
 static QueueHandle_t s_after_wake_queue;
 static TaskHandle_t s_after_wake_task;
 static volatile bool s_after_wake_guard_acquired;
+static volatile uint32_t s_restore_pending;
+#if CONFIG_LISA_PM_WIFI && CONFIG_LWIP
+static bool s_wifi_wakeup_notify_registered;
+#endif
+#endif
 
 static int32_t lisa_pm_init_state_lock(void);
 static int32_t lisa_pm_state_lock_acquire(void);
 static void lisa_pm_state_lock_release(void);
+#if CONFIG_LISA_PM_MANAGED_DEVICE
 static int32_t lisa_pm_init_after_wake_task(void);
 static void lisa_pm_after_wake_task(void *arg);
+#endif
+
+#if CONFIG_LISA_PM_MANAGED_DEVICE
+#define LISA_PM_RESTORE_PENDING_IMMEDIATE (1U << 0)
+#define LISA_PM_RESTORE_PENDING_DEFERRED  (1U << 1)
+#define LISA_PM_RESTORE_PENDING_ALL       \
+    (LISA_PM_RESTORE_PENDING_IMMEDIATE | LISA_PM_RESTORE_PENDING_DEFERRED)
+
+static bool lisa_pm_restore_is_pending(uint32_t mask)
+{
+    bool pending;
+
+    taskENTER_CRITICAL();
+    pending = (s_restore_pending & mask) != 0U;
+    taskEXIT_CRITICAL();
+
+    return pending;
+}
+
+static void lisa_pm_restore_set_pending(uint32_t mask)
+{
+    taskENTER_CRITICAL();
+    s_restore_pending |= mask;
+    taskEXIT_CRITICAL();
+}
+
+static void lisa_pm_restore_clear_pending(uint32_t mask)
+{
+    taskENTER_CRITICAL();
+    s_restore_pending &= ~mask;
+    taskEXIT_CRITICAL();
+}
+
+static int32_t lisa_pm_restore_pending_devices(uint32_t pending_mask,
+                                               lisa_pm_device_scope_t scope)
+{
+    int32_t ret;
+
+    if (!lisa_pm_restore_is_pending(pending_mask)) {
+        return 0;
+    }
+
+    ret = lisa_pm_devices_resume_restore_scoped(scope);
+    if (ret == 0) {
+        lisa_pm_restore_clear_pending(pending_mask);
+    } else {
+        LOGE("resume_restore failed: scope=%d ret=%d", (int)scope, (int)ret);
+    }
+
+    return ret;
+}
+#endif
 
 lisa_pm_wakeup_cause_t lisa_pm_internal_update_wakeup_info(uint32_t cause)
 {
@@ -49,11 +111,13 @@ lisa_pm_wakeup_cause_t lisa_pm_internal_update_wakeup_info(uint32_t cause)
     return mapped_cause;
 }
 
+#if CONFIG_LISA_PM_MANAGED_DEVICE
 static bool lisa_pm_sleep_callback_is_valid(const lisa_pm_sleep_callback_t *callback)
 {
     return callback != NULL &&
            (callback->before_sleep != NULL || callback->after_wake != NULL);
 }
+#endif
 
 static int32_t lisa_pm_init_state_lock(void)
 {
@@ -86,52 +150,102 @@ static void lisa_pm_state_lock_release(void)
     }
 }
 
-int32_t lisa_pm_framework_hook_enter(uint32_t sleep_time_us, void *arg)
-{
-    (void)sleep_time_us;
-    (void)arg;
-
-    return 0;
-}
-
-int32_t lisa_pm_framework_hook_exit(uint32_t sleep_time_us, void *arg)
-{
-    (void)sleep_time_us;
-    (void)lisa_pm_internal_update_wakeup_info((uint32_t)(uintptr_t)arg);
-
-    return 0;
-}
-
+#if CONFIG_LISA_PM_MANAGED_DEVICE
 int32_t lisa_pm_framework_device_check_idle(pm_mode_t mode)
 {
     (void)mode;
+
+    if (lisa_pm_restore_is_pending(LISA_PM_RESTORE_PENDING_DEFERRED)) {
+        return lisa_pm_devices_check_idle_scoped(LISA_PM_DEVICE_SCOPE_IMMEDIATE);
+    }
 
     return lisa_pm_devices_check_idle();
 }
 
 int32_t lisa_pm_framework_device_on_enter(uint32_t sleep_time_us, void *arg)
 {
+    int32_t ret;
+
     (void)sleep_time_us;
     (void)arg;
 
+    if (lisa_pm_restore_is_pending(LISA_PM_RESTORE_PENDING_DEFERRED)) {
+        ret = lisa_pm_devices_prepare_suspend_scoped(LISA_PM_DEVICE_SCOPE_IMMEDIATE);
+        if (ret == 0) {
+            lisa_pm_restore_set_pending(LISA_PM_RESTORE_PENDING_IMMEDIATE);
+        }
+        return ret;
+    }
+
     lisa_pm_dispatch_app_before_sleep();
 
-    return lisa_pm_devices_prepare_suspend();
+    ret = lisa_pm_devices_prepare_suspend();
+    if (ret == 0) {
+        lisa_pm_restore_set_pending(LISA_PM_RESTORE_PENDING_ALL);
+    }
+
+    return ret;
+}
+
+static int32_t lisa_pm_complete_wake(lisa_pm_wakeup_cause_t cause,
+                                     uint32_t pending_mask,
+                                     lisa_pm_device_scope_t scope)
+{
+    bool did_restore = false;
+    int32_t ret = 0;
+
+    if (lisa_pm_restore_is_pending(LISA_PM_RESTORE_PENDING_IMMEDIATE)) {
+        did_restore = true;
+        ret = lisa_pm_restore_pending_devices(LISA_PM_RESTORE_PENDING_IMMEDIATE,
+                                              LISA_PM_DEVICE_SCOPE_IMMEDIATE);
+        if (ret != 0) {
+            return ret;
+        }
+    }
+
+    if (lisa_pm_restore_is_pending(pending_mask)) {
+        did_restore = true;
+        ret = lisa_pm_restore_pending_devices(pending_mask, scope);
+        if (ret != 0) {
+            return ret;
+        }
+    }
+
+    if (did_restore) {
+        lisa_pm_dispatch_app_after_wake(cause);
+    }
+
+    return ret;
+}
+
+int32_t lisa_pm_internal_complete_wake(lisa_pm_wakeup_cause_t cause)
+{
+    return lisa_pm_complete_wake(cause,
+                                 LISA_PM_RESTORE_PENDING_DEFERRED,
+                                 LISA_PM_DEVICE_SCOPE_DEFERRED);
 }
 
 int32_t lisa_pm_framework_device_on_wake(uint32_t sleep_time_us, void *arg)
 {
+    uint32_t raw_cause = (uint32_t)(uintptr_t)arg;
     lisa_pm_wakeup_cause_t cause;
-    int32_t ret;
 
     (void)sleep_time_us;
-    cause = lisa_pm_internal_update_wakeup_info((uint32_t)(uintptr_t)arg);
+    cause = lisa_pm_internal_update_wakeup_info(raw_cause);
 
-    ret = lisa_pm_devices_resume_restore();
-    lisa_pm_dispatch_app_after_wake(cause);
+#if CONFIG_LISA_PM_WIFI && CONFIG_LWIP
+    if (s_wifi_wakeup_notify_registered &&
+        lisa_pm_porting_is_wifi_only_wakeup(raw_cause)) {
+        return lisa_pm_restore_pending_devices(LISA_PM_RESTORE_PENDING_IMMEDIATE,
+                                               LISA_PM_DEVICE_SCOPE_IMMEDIATE);
+    }
+#endif
 
-    return ret;
+    return lisa_pm_complete_wake(cause,
+                                 LISA_PM_RESTORE_PENDING_ALL,
+                                 LISA_PM_DEVICE_SCOPE_ALL);
 }
+#endif
 
 int32_t lisa_pm_init(void)
 {
@@ -158,11 +272,13 @@ int32_t lisa_pm_init(void)
         return ret;
     }
 
+#if CONFIG_LISA_PM_MANAGED_DEVICE
     ret = lisa_pm_init_after_wake_task();
     if (ret != 0) {
         lisa_pm_state_lock_release();
         return ret;
     }
+#endif
 
 #if CONFIG_LISA_PM_STATS
     ret = lisa_pm_stats_init();
@@ -172,15 +288,9 @@ int32_t lisa_pm_init(void)
     }
 #endif
 
-    ret = lisa_pm_porting_register_sleep_hooks();
-    if (ret != 0 && ret != -2) {
-        lisa_pm_state_lock_release();
-        return ret;
-    }
-
+#if CONFIG_LISA_PM_MANAGED_DEVICE
     ret = lisa_pm_porting_register_managed_device();
     if (ret != 0 && ret != -2) {
-        (void)lisa_pm_porting_unregister_sleep_hooks();
         lisa_pm_state_lock_release();
         return ret;
     }
@@ -188,10 +298,19 @@ int32_t lisa_pm_init(void)
     ret = lisa_pm_register_discovered_devices();
     if (ret != 0 && ret != -2) {
         (void)lisa_pm_porting_unregister_managed_device();
-        (void)lisa_pm_porting_unregister_sleep_hooks();
         lisa_pm_state_lock_release();
         return ret;
     }
+
+#if CONFIG_LISA_PM_WIFI && CONFIG_LWIP
+    ret = lisa_pm_wifi_wakeup_notify_init();
+    if (ret != 0) {
+        lisa_pm_state_lock_release();
+        return ret;
+    }
+    s_wifi_wakeup_notify_registered = true;
+#endif
+#endif
 
     s_wakeup_cause = lisa_pm_porting_get_wakeup_cause();
     s_initialized = true;
@@ -310,6 +429,7 @@ bool lisa_pm_is_sleep_blocked(void)
     return lisa_pm_lock_get_count() > 0;
 }
 
+#if CONFIG_LISA_PM_MANAGED_DEVICE
 static int32_t lisa_pm_init_after_wake_task(void)
 {
     if (s_after_wake_queue != NULL && s_after_wake_task != NULL) {
@@ -362,9 +482,14 @@ static void lisa_pm_after_wake_task(void *arg)
         }
     }
 }
+#endif
 
 int32_t lisa_pm_sleep_callback_register(const lisa_pm_sleep_callback_t *callback)
 {
+#if !CONFIG_LISA_PM_MANAGED_DEVICE
+    (void)callback;
+    return -1;
+#else
     int32_t ret = 0;
 
     if (!lisa_pm_sleep_callback_is_valid(callback)) {
@@ -387,10 +512,14 @@ int32_t lisa_pm_sleep_callback_register(const lisa_pm_sleep_callback_t *callback
     lisa_pm_state_lock_release();
 
     return ret;
+#endif
 }
 
 int32_t lisa_pm_sleep_callback_unregister(void)
 {
+#if !CONFIG_LISA_PM_MANAGED_DEVICE
+    return -1;
+#else
     int32_t ret = 0;
 
     if (lisa_pm_state_lock_acquire() != 0) {
@@ -411,8 +540,10 @@ int32_t lisa_pm_sleep_callback_unregister(void)
     lisa_pm_state_lock_release();
 
     return ret;
+#endif
 }
 
+#if CONFIG_LISA_PM_MANAGED_DEVICE
 void lisa_pm_dispatch_app_before_sleep(void)
 {
     lisa_pm_sleep_callback_t callback = {0};
@@ -460,3 +591,4 @@ void lisa_pm_dispatch_app_after_wake_in_task(lisa_pm_wakeup_cause_t cause)
         callback.after_wake(callback.user_data, cause);
     }
 }
+#endif

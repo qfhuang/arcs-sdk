@@ -9,8 +9,7 @@
  * @brief LISA PM 双核 WiFi PS 示例（CP 核）
  *
  * AP 固件由 remote/ 子工程产出并负责冷启动/PM 唤醒时引导 CP；本文件运行在
- * CP 核，演示 WiFi 连接后通过 lisa_pm 进入 AUTO_LIGHT_SLEEP，并持续校验
- * CP 上下文在睡眠/唤醒后保持一致。
+ * CP 核，演示 WiFi 连接后通过 lisa_pm 进入 AUTO_LIGHT_SLEEP。
  */
 
 #define LOG_TAG "lisa_pm_wifi_ps"
@@ -39,9 +38,7 @@
 
 #define WIFI_PS_LISTEN_INTERVAL     10
 #define WIFI_WAIT_TIMEOUT_S         30
-#define CP_CONTEXT_LOG_MS           5000
-#define CP_CONTEXT_MAGIC            0x43504354U
-#define CP_CONTEXT_SEED             0x5A5A0000U
+#define MAIN_LOOP_DELAY_MS          5000
 
 #ifndef EXPECTED_CP_FLASH_BASE
 #define EXPECTED_CP_FLASH_BASE      0x30100000U
@@ -66,10 +63,6 @@ static mac_manager_t *g_mac_manager;
 static volatile bool g_wifi_connected;
 static volatile bool g_ip_ready;
 static bool g_low_power_enabled;
-static volatile uint32_t g_cp_magic;
-static volatile uint32_t g_cp_counter;
-static volatile uint32_t g_cp_checksum;
-static volatile uint32_t g_cp_failed;
 
 static const char *wakeup_cause_str(lisa_pm_wakeup_cause_t cause)
 {
@@ -83,45 +76,17 @@ static const char *wakeup_cause_str(lisa_pm_wakeup_cause_t cause)
     }
 }
 
-static uint32_t cp_checksum(uint32_t counter)
+static void cp_after_wake(void *user_data, lisa_pm_wakeup_cause_t cause)
 {
-    return CP_CONTEXT_SEED ^ (counter * 2246822519UL) ^ (counter << 5);
+    (void)user_data;
+    LOGI("CP after_wake cause=%s", wakeup_cause_str(cause));
 }
 
-static void cp_context_init(void)
-{
-    g_cp_magic = CP_CONTEXT_MAGIC;
-    g_cp_counter = 0;
-    g_cp_checksum = cp_checksum(0);
-    g_cp_failed = 0;
-}
-
-static void cp_context_step(void)
-{
-    uint32_t counter = g_cp_counter;
-    uint32_t expected = cp_checksum(counter);
-
-    if ((g_cp_magic != CP_CONTEXT_MAGIC) || (g_cp_checksum != expected)) {
-        g_cp_failed = 1;
-        LOGE("CP CTX CHECK FAILED: magic=0x%08lx counter=%lu checksum=0x%08lx expected=0x%08lx",
-             (unsigned long)g_cp_magic,
-             (unsigned long)counter,
-             (unsigned long)g_cp_checksum,
-             (unsigned long)expected);
-        return;
-    }
-
-    counter++;
-    g_cp_counter = counter;
-    g_cp_checksum = cp_checksum(counter);
-    LOGI("CP ctx alive: counter=%lu wifi=%d ip=%d lp=%d wake=%s checksum=0x%08lx",
-         (unsigned long)counter,
-         (int)g_wifi_connected,
-         (int)g_ip_ready,
-         (int)g_low_power_enabled,
-         wakeup_cause_str(lisa_pm_get_wakeup_cause()),
-         (unsigned long)g_cp_checksum);
-}
+static const lisa_pm_sleep_callback_t g_cp_sleep_callback = {
+    .before_sleep = NULL,
+    .after_wake = cp_after_wake,
+    .user_data = NULL,
+};
 
 static int enable_auto_light_sleep(void)
 {
@@ -309,7 +274,10 @@ int main(int argc, char **argv)
         return -1;
     }
 
-    cp_context_init();
+    if (lisa_pm_sleep_callback_register(&g_cp_sleep_callback) != 0) {
+        LOGE("register CP after_wake callback failed");
+        return -1;
+    }
 
     mac_manager_config_t mcfg = {
         .random_mac_if_mac_invalid = false,
@@ -342,8 +310,7 @@ int main(int argc, char **argv)
             enable_auto_light_sleep();
         }
 
-        cp_context_step();
-        vTaskDelay(pdMS_TO_TICKS(CP_CONTEXT_LOG_MS));
+        vTaskDelay(pdMS_TO_TICKS(MAIN_LOOP_DELAY_MS));
     }
 
     return 0;

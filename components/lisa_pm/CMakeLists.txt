@@ -20,8 +20,11 @@ endif()
 
 listenai_library_sources(
     src/lisa_pm_core.c
-    src/lisa_pm_device.c
     src/lisa_pm_porting.c
+)
+
+listenai_library_sources_ifdef(CONFIG_LISA_PM_MANAGED_DEVICE
+    src/lisa_pm_device.c
 )
 
 set(lisa_pm_porting_sources)

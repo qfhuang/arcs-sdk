@@ -455,7 +455,14 @@ int net_init(net_if_call_fun *net_cb)
     return 0;
 }
 
-int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len, net_buf_free_fn free_fn)
+int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len,
+                 net_buf_free_fn free_fn)
+{
+    return net_if_input_ext(buf, net_if, addr, len, free_fn, NULL);
+}
+
+int net_if_input_ext(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len,
+                     net_buf_free_fn free_fn, const struct net_rx_info *rx_info)
 {
     struct ipc_rxbuf_hdr *hdr;
     struct ipc_wifi_rxdesc entry;
@@ -468,6 +475,10 @@ int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len, 
     hdr->len	  = len;
     hdr->fvif_idx = net_if_to_idx(net_if);
     ASSERT_ERR(hdr->fvif_idx >= 0);
+    hdr->flags = 0;
+    if (rx_info &&
+        (rx_info->flags & NET_RX_FLAG_FIRST_AFTER_WIFI_WAKEUP))
+        hdr->flags |= IPC_WIFI_RXBUF_FLAG_FIRST_AFTER_WAKEUP;
     entry.data = (void*)buf;
     if ((ret = ipc_slave_wifi_rxdesc_push((void*)(&entry), sizeof(struct ipc_wifi_rxdesc))))
         free_fn(buf);

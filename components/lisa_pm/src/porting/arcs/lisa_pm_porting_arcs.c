@@ -85,8 +85,25 @@ static const struct {
     {1U << PMU_WAKEUP_BT,              LISA_PM_WAKEUP_BT},
 };
 
+static bool lisa_pm_porting_arcs_is_wifi_only_wakeup(uint32_t cause)
+{
+    const uint32_t hal_internal_mask = 1U << 31;
+    const uint32_t wifi_mask = 1U << PMU_WAKEUP_WIFI;
+
+    return (cause & ~hal_internal_mask) == wifi_mask;
+}
+
 static lisa_pm_wakeup_cause_t lisa_pm_porting_arcs_map_wakeup_cause(uint32_t cause)
 {
+    const uint32_t wifi_mask = 1U << PMU_WAKEUP_WIFI;
+
+    /* Mixed wakeups are completed directly from .on_exit. Do not label them
+     * as WiFi, which is reserved for the RX-notify completion path. */
+    if ((cause & wifi_mask) != 0U &&
+        !lisa_pm_porting_arcs_is_wifi_only_wakeup(cause)) {
+        cause &= ~wifi_mask;
+    }
+
     for (size_t i = 0; i < sizeof(s_arcs_wakeup_map) / sizeof(s_arcs_wakeup_map[0]); ++i) {
         if (cause & s_arcs_wakeup_map[i].mask) {
             return s_arcs_wakeup_map[i].cause;
@@ -172,18 +189,7 @@ static int32_t lisa_pm_porting_arcs_release_lock(void)
     return pm_lock_release(PM_LOCK_APP);
 }
 
-static int32_t lisa_pm_porting_arcs_register_sleep_hooks(void)
-{
-    return pm_hook_register(PM_HOOK_ID_1,
-                            lisa_pm_framework_hook_enter,
-                            lisa_pm_framework_hook_exit);
-}
-
-static int32_t lisa_pm_porting_arcs_unregister_sleep_hooks(void)
-{
-    return pm_hook_unregister(PM_HOOK_ID_1);
-}
-
+#if CONFIG_LISA_PM_MANAGED_DEVICE
 static int32_t lisa_pm_porting_arcs_register_managed_device(void)
 {
     pm_handler_ops_t ops = {
@@ -200,6 +206,7 @@ static int32_t lisa_pm_porting_arcs_unregister_managed_device(void)
 {
     return pm_device_unregister(PM_DEV_ID_UART);
 }
+#endif
 
 static lisa_pm_wakeup_cause_t lisa_pm_porting_arcs_get_wakeup_cause(void)
 {
@@ -211,12 +218,13 @@ const lisa_pm_porting_ops_t g_lisa_pm_porting_ops = {
     .apply_policy = lisa_pm_porting_arcs_apply_policy,
     .acquire_lock = lisa_pm_porting_arcs_acquire_lock,
     .release_lock = lisa_pm_porting_arcs_release_lock,
-    .register_sleep_hooks = lisa_pm_porting_arcs_register_sleep_hooks,
-    .unregister_sleep_hooks = lisa_pm_porting_arcs_unregister_sleep_hooks,
+#if CONFIG_LISA_PM_MANAGED_DEVICE
     .register_managed_device = lisa_pm_porting_arcs_register_managed_device,
     .unregister_managed_device = lisa_pm_porting_arcs_unregister_managed_device,
+#endif
     .get_wakeup_cause = lisa_pm_porting_arcs_get_wakeup_cause,
     .map_wakeup_cause = lisa_pm_porting_arcs_map_wakeup_cause,
+    .is_wifi_only_wakeup = lisa_pm_porting_arcs_is_wifi_only_wakeup,
     .map_wakeup_gpio_index = lisa_pm_porting_arcs_map_wakeup_gpio_index,
 #if CONFIG_LISA_PM_REMOTE_LOCK_CLIENT
     .remote_lock_acquire = lisa_pm_porting_arcs_remote_lock_acquire,

@@ -8,7 +8,7 @@
  * @brief `lisa_pm` SoC 移植层操作表
  *
  * 该结构由具体 SoC 的 porting 实现填写，用于向公共层暴露
- * PM 初始化、策略下发、锁管理、睡眠钩子注册以及唤醒原因映射等能力。
+ * PM 初始化、策略下发、锁管理、受管设备注册以及唤醒原因映射等能力。
  */
 typedef struct {
     /** 初始化底层 PM 能力。 */
@@ -19,18 +19,18 @@ typedef struct {
     int32_t (*acquire_lock)(void);
     /** 释放系统级 PM 锁。 */
     int32_t (*release_lock)(void);
-    /** 注册睡眠阶段回调。 */
-    int32_t (*register_sleep_hooks)(void);
-    /** 注销睡眠阶段回调。 */
-    int32_t (*unregister_sleep_hooks)(void);
+#if CONFIG_LISA_PM_MANAGED_DEVICE
     /** 注册受 `lisa_pm` 管理的 PM 设备。 */
     int32_t (*register_managed_device)(void);
     /** 注销受 `lisa_pm` 管理的 PM 设备。 */
     int32_t (*unregister_managed_device)(void);
+#endif
     /** 获取当前记录的归一化唤醒原因。 */
     lisa_pm_wakeup_cause_t (*get_wakeup_cause)(void);
     /** 将 SoC 原始唤醒原因转换为 `lisa_pm` 语义。 */
     lisa_pm_wakeup_cause_t (*map_wakeup_cause)(uint32_t cause);
+    /** 判断本次原始唤醒原因是否只有 WiFi。 */
+    bool (*is_wifi_only_wakeup)(uint32_t cause);
     /** 从 SoC 原始唤醒原因中提取 GPIO 引脚索引。 */
     int32_t (*map_wakeup_gpio_index)(uint32_t cause);
 #if CONFIG_LISA_PM_REMOTE_LOCK_CLIENT
@@ -77,22 +77,7 @@ int32_t lisa_pm_porting_acquire_lock(void);
  */
 int32_t lisa_pm_porting_release_lock(void);
 
-/**
- * @brief 注册睡眠阶段钩子。
- *
- * @retval 0 注册成功
- * @retval <0 注册失败
- */
-int32_t lisa_pm_porting_register_sleep_hooks(void);
-
-/**
- * @brief 注销睡眠阶段钩子。
- *
- * @retval 0 注销成功
- * @retval <0 注销失败
- */
-int32_t lisa_pm_porting_unregister_sleep_hooks(void);
-
+#if CONFIG_LISA_PM_MANAGED_DEVICE
 /**
  * @brief 注册受 `lisa_pm` 管理的 PM 设备。
  *
@@ -108,6 +93,7 @@ int32_t lisa_pm_porting_register_managed_device(void);
  * @retval <0 注销失败
  */
 int32_t lisa_pm_porting_unregister_managed_device(void);
+#endif
 
 /**
  * @brief 获取当前保存的归一化唤醒原因。
@@ -124,6 +110,8 @@ lisa_pm_wakeup_cause_t lisa_pm_porting_get_wakeup_cause(void);
  * @return 归一化后的唤醒原因；无法识别时返回 `LISA_PM_WAKEUP_UNKNOWN`
  */
 lisa_pm_wakeup_cause_t lisa_pm_porting_map_wakeup_cause(uint32_t cause);
+
+bool lisa_pm_porting_is_wifi_only_wakeup(uint32_t cause);
 
 /**
  * @brief 从 SoC 原始唤醒原因中提取 GPIO 引脚索引。

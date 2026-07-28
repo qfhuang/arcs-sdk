@@ -296,8 +296,18 @@ typedef enum
     EVENT_WIFI_STA_CONNECT_FAIL,
     EVENT_WIFI_STA_DHCP_FAIL,
 
+    /* Synchronous notice before the first L2 packet after a Wi-Fi light-sleep wakeup. */
+    EVENT_WIFI_WAKEUP_RX_DATA,
+
     EVENT_WIFI_MAX = 63,
 } wifi_event_id_e;
+
+/* EVENT_WIFI_WAKEUP_RX_DATA handlers must be short and must not wait for RX data. */
+typedef struct
+{
+    uint16_t frame_len;
+    uint16_t ethertype;
+} event_wifi_wakeup_rx_data_param_t;
 
 // parameters for EVENT_WIFI_AP_STA_ADD report
 typedef struct
