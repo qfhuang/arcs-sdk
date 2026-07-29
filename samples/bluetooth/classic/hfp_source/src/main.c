@@ -22,6 +22,8 @@
 #include "lisa_shell.h"
 #include "shell_passthrough.h"
 #include "lisa_bluetooth.h"
+#include "mac_manager.h"
+#include "mac_manager_ops.h"
 #include "lisa_audio.h"
 #include "fs/user_fs.h"
 #include "bt_audio_interface_virtual.h"
@@ -35,6 +37,49 @@
 #define BT_AUDIO_STOP_TIMEOUT_MS 2000U
 
 #define AUDIO_MODE_STR      "Encode (PCM → MSBC)"
+
+static int bt_config_local_addr(void)
+{
+    gap_bdaddr_t addr = {.addr_type = 0};
+    mac_manager_config_t config = {
+        .random_mac_if_mac_invalid = false,
+    };
+    mac_manager_ops_t *ops = mac_manager_ops_get();
+    mac_manager_t *manager;
+    int ret;
+
+    if (!ops || !ops->mem_ops || !ops->content_ops) {
+        LOGE("Invalid MAC manager operations");
+        return -1;
+    }
+
+    manager = mac_manager_init(ops->mem_ops, ops->content_ops, &config);
+    if (!manager) {
+        LOGE("Failed to initialize MAC manager");
+        return -1;
+    }
+
+    ret = mac_manager_get(manager, addr.addr, sizeof(addr.addr));
+    if (ret != 0) {
+        LOGE("Failed to get chip MAC address: %d", ret);
+        goto out;
+    }
+
+    addr.addr[5] += 1U;
+    ret = lisa_bluetooth_set_local_addr(&addr);
+    if (ret != 0) {
+        LOGE("Failed to set local bluetooth address: %d", ret);
+        goto out;
+    }
+
+    LOGI("Local bluetooth address: %02X:%02X:%02X:%02X:%02X:%02X",
+         addr.addr[0], addr.addr[1], addr.addr[2],
+         addr.addr[3], addr.addr[4], addr.addr[5]);
+
+out:
+    mac_manager_deinit(manager);
+    return ret;
+}
 
 // 音频任务相关
 static TaskHandle_t audio_task_handle = NULL;
@@ -614,6 +659,10 @@ int main(int argc, char **argv)
     /* Initialize filesystem for BT pairing info storage */
     user_fs_init();
     lisa_kv_init();
+
+    if (bt_config_local_addr() != 0) {
+        return -1;
+    }
 
     lisa_bluetooth_init(NULL);
 

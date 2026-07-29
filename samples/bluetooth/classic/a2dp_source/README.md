@@ -25,6 +25,13 @@
 - Lisa Shell
 - 预置音频数据资源
 
+## 配置本机蓝牙地址
+
+示例通过 `mac_manager_get()` 读取基于芯片 ID 生成的 MAC 地址，将最后一个字节
+加 `1` 后作为本机公共蓝牙地址。该地址会在 `lisa_bluetooth_init()` 前通过
+`lisa_bluetooth_set_local_addr()` 设置，因此每块开发板使用与自身芯片 ID 对应的
+蓝牙地址。
+
 ## 示例内容
 
 1. 初始化 Shell 与文件系统
