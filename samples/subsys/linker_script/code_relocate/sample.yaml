@@ -2,6 +2,7 @@ tests:
   samples.linker_script.code_relocate:
     platform:
       - arcs_evb
+      - venusa_rd_evb
     log_analyzer:
       type: "regex"
       pattern: "IRQ handler executed successfully from SRAM"

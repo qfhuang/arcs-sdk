@@ -2,6 +2,7 @@ tests:
   samples.cjson:
     platform:
       - arcs_evb
+      - venusa_rd_evb
     log_analyzer:
       type: "regex"
       pattern: "Zip Code: 12345"

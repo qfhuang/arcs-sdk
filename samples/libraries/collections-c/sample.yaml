@@ -2,6 +2,7 @@ tests:
   samples.collections_c:
     platform:
       - arcs_evb
+      - venusa_rd_evb
     log_analyzer:
       type: "regex"
       pattern: "collections-c sample done"

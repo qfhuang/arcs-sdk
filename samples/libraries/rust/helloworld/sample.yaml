@@ -2,6 +2,7 @@ tests:
   samples.libraries.rust.helloworld:
     platform:
       - arcs_evb
+      - venusa_rd_evb
     log_analyzer:
       type: "regex"
       pattern: "=== Rust Test PASSED ==="

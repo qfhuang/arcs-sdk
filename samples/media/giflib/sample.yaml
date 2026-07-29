@@ -2,6 +2,7 @@ tests:
   samples.giflib:
     platform:
       - arcs_evb
+      - venusa_rd_evb
     log_analyzer:
       type: "regex"
       pattern: "GifLib sample completed successfully"
