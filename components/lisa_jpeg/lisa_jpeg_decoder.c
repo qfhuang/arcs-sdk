@@ -682,8 +682,10 @@ static int32_t jpeg_decoder_parse_sos(lisa_jpeg_decoder_t *ctx,
 {
     uint32_t pos;
     uint32_t ecs_pos;
+    uint32_t ecs_end;
     uint32_t end;
     uint8_t color_num;
+    bool complete = false;
 
     if (*index + 3U >= len) {
         return -1;
@@ -706,9 +708,41 @@ static int32_t jpeg_decoder_parse_sos(lisa_jpeg_decoder_t *ctx,
     }
 
     ecs_pos = end;
-    if ((len - ecs_pos) > (ctx->ecs_cap - *ecs_index)) {
+    ecs_end = ecs_pos;
+    for (pos = ecs_pos; pos + 1U < len; pos++) {
+        uint32_t marker_pos;
+        uint8_t marker;
+
+        if (jpeg[pos] != 0xFFU) {
+            continue;
+        }
+        marker_pos = pos + 1U;
+        while (marker_pos < len && jpeg[marker_pos] == 0xFFU) {
+            marker_pos++;
+        }
+        if (marker_pos >= len) {
+            break;
+        }
+
+        marker = jpeg[marker_pos];
+        if (marker == 0x00U || (marker >= 0xD0U && marker <= 0xD7U)) {
+            pos = marker_pos;
+            continue;
+        }
+        if (marker == 0xD9U) {
+            ecs_end = marker_pos + 1U;
+            complete = true;
+        }
+        break;
+    }
+    if (!complete) {
+        LOGE("incomplete JPEG entropy data");
+        return -1;
+    }
+
+    if ((ecs_end - ecs_pos) > (ctx->ecs_cap - *ecs_index)) {
         LOGE("JPEG ECS buffer overflow: need=%u cap=%u",
-             (unsigned int)(*ecs_index + (len - ecs_pos)),
+             (unsigned int)(*ecs_index + (ecs_end - ecs_pos)),
              (unsigned int)ctx->ecs_cap);
         return -1;
     }
@@ -719,8 +753,8 @@ static int32_t jpeg_decoder_parse_sos(lisa_jpeg_decoder_t *ctx,
      * instead of scanning markers inside ECS. Rewriting 0xFF00 or stopping at
      * an apparent marker can truncate valid camera JPEG data.
      */
-    memcpy(ctx->ecs_buf + *ecs_index, jpeg + ecs_pos, len - ecs_pos);
-    *ecs_index += (len - ecs_pos);
+    memcpy(ctx->ecs_buf + *ecs_index, jpeg + ecs_pos, ecs_end - ecs_pos);
+    *ecs_index += (ecs_end - ecs_pos);
     *index = len;
     return 0;
 }

@@ -548,7 +548,11 @@ void av_render_mjpeg_close(av_render_t *r)
                 break;
             }
             if (pkt.jpeg) {
-                lisa_mem_free(pkt.jpeg);
+                if (pkt.free_fn) {
+                    pkt.free_fn(pkt.jpeg, pkt.free_user);
+                } else {
+                    lisa_mem_free(pkt.jpeg);
+                }
             }
         }
         lisa_queue_delete(r->video_codec_q);
