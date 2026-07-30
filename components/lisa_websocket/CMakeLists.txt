@@ -4,6 +4,7 @@ listenai_library_named(lisa_websocket)
 
 listenai_library_sources(
     lisa_websocket.c
+    lisa_websocket_heartbeat.c
 )
 
 listenai_include_directories(.)

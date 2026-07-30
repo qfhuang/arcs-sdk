@@ -1,6 +1,7 @@
 #define TAG "lisa-ws"
 
 #include "lisa_websocket.h"
+#include "lisa_websocket_heartbeat.h"
 
 #include "lisa_log.h"
 #include "lisa_mem.h"
@@ -40,7 +41,6 @@ struct lisa_ws {
     lisa_semaphore_t *pong_sem;
     lisa_semaphore_t *connect_sem;
     uint32_t pong_max_time_ms;
-    uint8_t ping_pong_lost_cnt;
     lisa_thread_t *thread;
     noPollCtx *nopoll_ctx;
     noPollConn *nopoll_conn;
@@ -603,11 +603,15 @@ err_exit:
 
 static int lisa_websocket_nopoll_send_recv_proc(lisa_ws_t *ins)
 {
-    uint32_t last_pong_time_ms = lisa_os_get_tick_ms();
+#if WS_PING_PONG
+    lisa_websocket_heartbeat_t heartbeat;
+
+    lisa_semaphore_reset(ins->pong_sem);
+    lisa_websocket_heartbeat_init(&heartbeat, (uint32_t)lisa_os_get_tick_ms(), ins->pong_max_time_ms,
+                                   WS_PINGPONG_RETRY_CNT);
+#endif
 
     while (1) {
-        int err;
-        int send_cost_time = 0;
         if (lisa_websocket_need_to_exit(ins)) {
             LISA_NLOGE("received exit sem, exiting send recv process");
             break;
@@ -618,35 +622,56 @@ static int lisa_websocket_nopoll_send_recv_proc(lisa_ws_t *ins)
             LISA_NLOGE("invalid nopoll conn");
             break;
         }
-        send_cost_time = lisa_os_get_tick_ms();
         /* min block time: 20ms */
         lisa_websocket_msg_send_proc(ins, ins->nopoll_conn);
-        send_cost_time = lisa_os_get_tick_ms() - send_cost_time;
         if (lisa_websocket_need_to_exit(ins)) {
             break;
         }
         lisa_websocket_msg_recv_proc(ins, ins->nopoll_conn);
 
-#if CONFIG_NOPOLL_DELIVER_PONG_FRAME_ENABLED
-        /* websocket ping pong check */
-        if ((lisa_os_get_tick_ms() - last_pong_time_ms) >= ins->pong_max_time_ms / 2) {
-            nopoll_conn_send_ping(ins->nopoll_conn);
+#if WS_PING_PONG
+        uint32_t now_ms = (uint32_t)lisa_os_get_tick_ms();
+        uint32_t pong_rtt_ms = 0U;
+        uint32_t ping_sent_at_ms;
+        uint32_t timed_out_lost_count;
+        lisa_websocket_heartbeat_event_t heartbeat_event;
+
+        /* Advance the deadline before consuming a Pong from this iteration,
+         * so a late Pong cannot hide a timeout. A late Pong still proves the
+         * peer is alive and cancels disconnect/retry for this iteration. */
+        heartbeat_event = lisa_websocket_heartbeat_poll(&heartbeat, now_ms);
+        ping_sent_at_ms = heartbeat.ping_sent_at_ms;
+        timed_out_lost_count = heartbeat.lost_count;
+
+        if (lisa_semaphore_take(ins->pong_sem, 0) == 0) {
+            bool matched = lisa_websocket_heartbeat_on_pong(&heartbeat, now_ms, &heartbeat_event, &pong_rtt_ms);
+
+            if (matched) {
+                LISA_NLOGD("websocket pong received, seq:%u, rtt:%u ms", heartbeat.ping_sequence, pong_rtt_ms);
+            } else {
+                LISA_NLOGD("late or unsolicited websocket pong received");
+            }
         }
-        err = lisa_semaphore_take(ins->pong_sem, 0);
-        if (err == 0) {
-            last_pong_time_ms = lisa_os_get_tick_ms();
-            ins->ping_pong_lost_cnt = 0;
-        } else {
-            if ((lisa_os_get_tick_ms() - last_pong_time_ms) >= (ins->pong_max_time_ms + send_cost_time)) {
-                LISA_NLOGE("recv websocket pong msg timeout, curr:%d, last:%d, "
-                           "timeout:%d, send cost time:%d, lost cnt:%d",
-                           lisa_os_get_tick_ms(), last_pong_time_ms, ins->pong_max_time_ms, send_cost_time,
-                           ins->ping_pong_lost_cnt);
-                last_pong_time_ms = lisa_os_get_tick_ms();
-                if (++ins->ping_pong_lost_cnt >= WS_PINGPONG_RETRY_CNT) {
-                    ins->ping_pong_lost_cnt = 0;
-                    break;
-                }
+
+        if ((heartbeat_event & LISA_WEBSOCKET_HEARTBEAT_PONG_TIMEOUT) != 0U) {
+            LISA_NLOGE("recv websocket pong msg timeout, curr:%u, sent:%u, timeout:%u, lost cnt:%u", now_ms,
+                       ping_sent_at_ms, heartbeat.timeout_ms, timed_out_lost_count);
+        }
+        if ((heartbeat_event & LISA_WEBSOCKET_HEARTBEAT_DISCONNECT) != 0U) {
+            break;
+        }
+        if ((heartbeat_event & LISA_WEBSOCKET_HEARTBEAT_SEND_PING) != 0U) {
+            bool sent = nopoll_conn_send_ping(ins->nopoll_conn) == nopoll_true;
+
+            heartbeat_event = lisa_websocket_heartbeat_on_ping_result(
+                &heartbeat, (uint32_t)lisa_os_get_tick_ms(), sent);
+            if (!sent) {
+                LISA_NLOGE("send websocket ping failed, retry later");
+            } else {
+                LISA_NLOGD("websocket ping sent, seq:%u", heartbeat.ping_sequence);
+            }
+            if ((heartbeat_event & LISA_WEBSOCKET_HEARTBEAT_DISCONNECT) != 0U) {
+                break;
             }
         }
 #endif

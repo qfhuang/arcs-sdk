@@ -4466,10 +4466,23 @@ int nopoll_conn_read_pending (noPollConn * conn) {
  */
 nopoll_bool      nopoll_conn_send_ping (noPollConn * conn)
 {
+	int frame_result;
+
 	/* check input parameter to allow role check */
-	if (conn == NULL)
+	if (conn == NULL || nopoll_conn_pending_write_bytes (conn) > 0)
 		return nopoll_false;
-	return nopoll_conn_send_frame (conn, nopoll_true, conn->role == NOPOLL_ROLE_CLIENT, NOPOLL_PING_FRAME, 0, NULL, 0) >= 0;
+
+	frame_result = nopoll_conn_send_frame (conn, nopoll_true, conn->role == NOPOLL_ROLE_CLIENT,
+					       NOPOLL_PING_FRAME, 0, NULL, 0);
+
+	/* A zero-length Ping reports zero payload bytes after its frame header
+	 * is completely written. A stale EWOULDBLOCK may turn that result into
+	 * -2 even though no bytes remain pending. Keep a partial frame or real
+	 * backpressure as a temporary send failure. */
+	if (nopoll_conn_pending_write_bytes (conn) > 0)
+		return nopoll_false;
+
+	return frame_result >= 0 || frame_result == -2;
 }
 
 /**
