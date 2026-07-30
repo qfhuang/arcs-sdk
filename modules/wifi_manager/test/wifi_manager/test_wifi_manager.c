@@ -886,6 +886,16 @@ static void test_disconnect_callback(wifi_mgr_connection_info_t *connection_info
     }
 }
 
+static int custom_wifi_sta_disable_emit_disconnect(void)
+{
+    wifi_mgr_wifi_event_cb_t *registered_cb =
+        (wifi_mgr_wifi_event_cb_t *)mock_wifi_add_callback_fake.arg0_val;
+
+    registered_cb->handler(WIFI_MGR_WIFI_EVT_STA_DISCONNECTED, NULL, 0,
+                           registered_cb->arg);
+    return 0;
+}
+
 static void test_connection_cb_modify(wifi_mgr_connection_info_t *connection_info, void *arg)
 {
     (void)arg;
@@ -1008,6 +1018,36 @@ void test_wifi_manager_sta_disable_then_disconnect_event_should_trigger_callback
 
     TEST_ASSERT_EQUAL(1, disconnect_callback_call_count);
     TEST_ASSERT_EQUAL(WIFI_MGR_STA_DISCONNECTED, last_connection_info.status);
+
+    wifi_mgr_sta_remove_connection_cb(test_disconnect_callback);
+}
+
+void test_wifi_manager_sta_disable_sync_event_should_not_leave_pending(void)
+{
+    wifi_mgr_sta_config_t connected_ap = {
+        .ssid = "test_ssid",
+        .bssid = "aa:bb:cc:dd:ee:ff",
+        .pwd = "test_pwd"
+    };
+    wifi_mgr_wifi_event_cb_t *registered_cb =
+        (wifi_mgr_wifi_event_cb_t *)mock_wifi_add_callback_fake.arg0_val;
+
+    disconnect_callback_call_count = 0;
+    wifi_mgr_sta_add_connection_cb(test_disconnect_callback, NULL);
+    TEST_ASSERT_NOT_NULL(registered_cb);
+    TEST_ASSERT_NOT_NULL(registered_cb->handler);
+
+    registered_cb->handler(WIFI_MGR_WIFI_EVT_STA_CONNECTED, &connected_ap,
+                           sizeof(connected_ap), registered_cb->arg);
+    disconnect_callback_call_count = 0;
+    mock_wifi_sta_disable_fake.custom_fake = custom_wifi_sta_disable_emit_disconnect;
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_sta_disable());
+    TEST_ASSERT_EQUAL(1, disconnect_callback_call_count);
+
+    registered_cb->handler(WIFI_MGR_WIFI_EVT_STA_DISCONNECTED, NULL, 0,
+                           registered_cb->arg);
+    TEST_ASSERT_EQUAL(1, disconnect_callback_call_count);
 
     wifi_mgr_sta_remove_connection_cb(test_disconnect_callback);
 }
@@ -2228,6 +2268,7 @@ int main(void)
     // disconnect callback test cases
     RUN_TEST(test_wifi_manager_disconnect_callback_when_connected_should_trigger);
     RUN_TEST(test_wifi_manager_sta_disable_then_disconnect_event_should_trigger_callback);
+    RUN_TEST(test_wifi_manager_sta_disable_sync_event_should_not_leave_pending);
     RUN_TEST(test_wifi_manager_disconnect_callback_when_not_connected_should_not_trigger);
     RUN_TEST(test_wifi_mgr_sta_disconnect_should_block_autoconnect_to_same_ap);
     RUN_TEST(test_autoconnect_should_skip_empty_ssid_candidates);

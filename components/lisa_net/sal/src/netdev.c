@@ -133,7 +133,7 @@ static int netdev_apply_default(struct netdev *target)
     callback = netdev_default_callback;
     netdev_core_unlock();
 
-    NETDEV_LOG_I("Default network device: %s -> %s",
+    NETDEV_LOG_I("Default network device-----: %s -> %s",
                  old_netdev != NULL ? old_netdev->name : "none",
                  target != NULL ? target->name : "none");
     if (callback != NULL) {

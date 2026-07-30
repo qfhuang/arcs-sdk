@@ -41,6 +41,10 @@
 #define CONFIG_WIFI_MGR_CONNECT_TIMEOUT (15000)
 #endif
 
+#ifndef CONFIG_WIFI_MGR_DISCONNECT_TIMEOUT
+#define CONFIG_WIFI_MGR_DISCONNECT_TIMEOUT (3000)
+#endif
+
 #ifndef CONFIG_WIFI_MGR_AP_START_TIMEOUT
 #define CONFIG_WIFI_MGR_AP_START_TIMEOUT (10000)
 #endif
@@ -1076,26 +1080,33 @@ static int wifi_mgr_enable_sta_only(void)
 static int wifi_mgr_disable_sta_only(void)
 {
     bool was_connected = (s_wifi_mgr_obj->sta_device.sta_status == WIFI_MGR_STA_CONNECTED);
+    int ret;
 
     if (s_wifi_mgr_obj->auto_connect_obj != NULL &&
         s_wifi_mgr_obj->auto_connect_obj->enable) {
-        int ret = wifi_mgr_auto_connect_stop_sync();
+        ret = wifi_mgr_auto_connect_stop_sync();
         if (ret != 0) {
             return ret;
         }
     }
 
-    int ret = s_wifi_mgr_obj->wifi_ops.sta_disable();
-    if (ret == 0) {
+    if (was_connected) {
         WIFI_MGR_MUTEX_LOCK();
-        if (was_connected) {
-            s_wifi_mgr_obj->sta_device.disconnect_event_pending = true;
-        } else {
+        s_wifi_mgr_obj->sta_device.disconnect_event_pending = true;
+        WIFI_MGR_MUTEX_UNLOCK();
+    }
+
+    ret = s_wifi_mgr_obj->wifi_ops.sta_disable();
+    WIFI_MGR_MUTEX_LOCK();
+    if (ret == 0) {
+        if (!was_connected) {
             s_wifi_mgr_obj->sta_device.sta_status = WIFI_MGR_STA_DISCONNECTED;
         }
         s_wifi_mgr_obj->sta_device.enabled = false;
-        WIFI_MGR_MUTEX_UNLOCK();
+    } else if (was_connected) {
+        s_wifi_mgr_obj->sta_device.disconnect_event_pending = false;
     }
+    WIFI_MGR_MUTEX_UNLOCK();
 
     return ret;
 }
@@ -1299,8 +1310,8 @@ int wifi_mgr_sta_remove_connection_cb(wifi_mgr_connection_cb_t connection_cb)
 int wifi_mgr_sta_disconnect(bool asynchronous)
 {
     WIFI_MGR_CHECK(s_wifi_mgr_obj != NULL, -EIO);
-    uint32_t wait = asynchronous ? LISA_NO_WAIT : LISA_WAIT_FOREVER;
-    LISA_LOGD(TAG, "start to disconnect, wait: %lu", wait);
+    uint32_t wait = asynchronous ? LISA_NO_WAIT : CONFIG_WIFI_MGR_DISCONNECT_TIMEOUT;
+    LISA_LOGD(TAG, "start to disconnect, wait: %u", (unsigned int)wait);
     bool was_connected = (s_wifi_mgr_obj->sta_device.sta_status == WIFI_MGR_STA_CONNECTED);
     wifi_mgr_sta_config_t last_connected_cfg = {0};
     if (was_connected) {

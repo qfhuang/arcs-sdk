@@ -20,10 +20,15 @@
 #define WIFI_SCAN_MAX_NUMBER (32)
 #define WIFI_CONNECT_RETRY_TIMES    3           //wifi lib连接失败后重试次数
 
+#ifndef CONFIG_WIFI_MGR_DISCONNECT_TIMEOUT
+#define CONFIG_WIFI_MGR_DISCONNECT_TIMEOUT (3000)
+#endif
+
 #define GROUP_EVENTS_WIFI_STA_CONNECT_FINISH  (1<<0)
 #define GROUP_EVENTS_WIFI_STA_CONNECT_FAILED  (1<<1)
 #define GROUP_EVENTS_WIFI_AP_START_FINISH     (1<<2)
 #define GROUP_EVENTS_WIFI_AP_STOP_FINISH      (1<<3)
+#define GROUP_EVENTS_WIFI_STA_DISCONNECT_FINISH (1<<4)
 
 static wifi_mgr_wifi_sta_config_t s_sta_config;
 static wifi_mgr_wifi_sta_config_t s_connected_config;
@@ -32,6 +37,7 @@ static EventGroupHandle_t wifi_events;
 static int32_t connect_retry = WIFI_CONNECT_RETRY_TIMES;  //连上网的重试次数
 static sys_dlist_t wifi_callback_list;
 static bool s_sta_connected;
+static bool s_disconnect_event_synthesized;
 static bool s_ap_started;
 static wifi_mgr_wifi_ap_sta_info_t s_ap_sta_cache[CFG_STA_MAX];
 
@@ -46,6 +52,7 @@ static void arcs_wifi_fill_ap_info(wifi_mgr_wifi_ap_info_t *dst, const wifi_ap_i
 static void arcs_wifi_complete_ap_info_from_cache(wifi_mgr_wifi_ap_info_t *ap_info);
 static int arcs_wifi_cache_ap_config(const wifi_mgr_wifi_ap_config_t *ap_config);
 static void arcs_wifi_clear_ap_config_cache(void);
+wifi_mgr_wifi_status_t arcs_wifi_sta_get_status(void);
 
 void dispatch_callbacks(wifi_mgr_wifi_event_t events, void *event_data, uint32_t event_data_len)
 {
@@ -57,6 +64,84 @@ void dispatch_callbacks(wifi_mgr_wifi_event_t events, void *event_data, uint32_t
         }
     }
 }
+
+static void arcs_wifi_fill_fail_info(wifi_mgr_connect_fail_info_t *fail_info,
+                                     const event_connect_fail_param_t *event)
+{
+    if (event == NULL) {
+        fail_info->error_code = -1;
+        fail_info->status_code = -1;
+        fail_info->reason_code = -1;
+        return;
+    }
+
+    fail_info->error_code = event->erro_code;
+    fail_info->status_code = event->status_code;
+    fail_info->reason_code = event->reason_code;
+}
+
+static void arcs_wifi_dispatch_sta_disconnected(const wifi_mgr_connect_fail_info_t *fail_info,
+                                                bool synthesized)
+{
+    wifi_mgr_disconnect_event_info_t disconnect_info = {0};
+
+    if (!s_sta_connected) {
+        return;
+    }
+
+    s_sta_connected = false;
+    s_disconnect_event_synthesized = synthesized;
+    memcpy(&disconnect_info.sta_config, &s_connected_config,
+           sizeof(disconnect_info.sta_config));
+    memcpy(&disconnect_info.fail_info, fail_info, sizeof(disconnect_info.fail_info));
+
+    if (synthesized) {
+        LISA_LOGW(TAG, "[WIFI-RECOVERY] missing disconnect event, synthesized");
+    } else {
+        LISA_LOGI(TAG, "wifi disconnected, error_code:%d, status_code:%d, reason_code:%d",
+                  fail_info->error_code, fail_info->status_code,
+                  fail_info->reason_code);
+    }
+
+    dispatch_callbacks(WIFI_MGR_WIFI_EVT_STA_DISCONNECTED, &disconnect_info,
+                       sizeof(disconnect_info));
+    xEventGroupSetBits(wifi_events, GROUP_EVENTS_WIFI_STA_DISCONNECT_FINISH);
+}
+
+static int arcs_wifi_wait_sta_disconnected(bool was_connected, uint32_t timeout_ms)
+{
+    wifi_mgr_connect_fail_info_t fail_info = {
+        .error_code = -1,
+        .status_code = -1,
+        .reason_code = -1,
+    };
+    EventBits_t bits;
+    wifi_mgr_wifi_status_t status;
+
+    if (!was_connected || timeout_ms == 0U) {
+        return 0;
+    }
+
+    bits = xEventGroupWaitBits(wifi_events,
+                               GROUP_EVENTS_WIFI_STA_DISCONNECT_FINISH,
+                               true, false, pdMS_TO_TICKS(timeout_ms));
+    if (bits & GROUP_EVENTS_WIFI_STA_DISCONNECT_FINISH) {
+        return 0;
+    }
+
+    status = arcs_wifi_sta_get_status();
+    if (status == WIFI_MGR_WIFI_STATUS_STA_CONNECTED ||
+        status == WIFI_MGR_WIFI_STATUS_STA_CONNECTING) {
+        LISA_LOGE(TAG,
+                  "[WIFI-RECOVERY] disconnect event timeout, link still active: %d",
+                  status);
+        return -ETIMEDOUT;
+    }
+
+    arcs_wifi_dispatch_sta_disconnected(&fail_info, true);
+    return 0;
+}
+
 static int _wifi_event_wrap(void *arg, event_module_t event_module, int event_id, void *event_data)
 {
     event_connect_fail_param_t *conn_fail_evt;
@@ -67,29 +152,31 @@ static int _wifi_event_wrap(void *arg, event_module_t event_module, int event_id
         arcs_wifi_update_connected_info(&s_sta_config);
         memcpy(&s_connected_config, &s_sta_config, sizeof(s_connected_config));
         s_sta_connected = true;
+        s_disconnect_event_synthesized = false;
         dispatch_callbacks(WIFI_MGR_WIFI_EVT_STA_CONNECTED, &s_connected_config, sizeof(s_connected_config));
         xEventGroupSetBits(wifi_events, GROUP_EVENTS_WIFI_STA_CONNECT_FINISH);
         break;
     case EVENT_WIFI_DISCONNECT:
+        conn_fail_evt = (event_connect_fail_param_t *)event_data;
+        arcs_wifi_fill_fail_info(&fail_info, conn_fail_evt);
+        if (s_sta_connected) {
+            arcs_wifi_dispatch_sta_disconnected(&fail_info, false);
+        } else if (s_disconnect_event_synthesized) {
+            xEventGroupSetBits(wifi_events, GROUP_EVENTS_WIFI_STA_DISCONNECT_FINISH);
+        } else {
+            LISA_LOGI(TAG, "[%s %d], err:%d, status:%d, reason:%d",__FUNCTION__,__LINE__,
+                     fail_info.error_code, fail_info.status_code, fail_info.reason_code);
+            dispatch_callbacks(WIFI_MGR_WIFI_EVT_STA_CONNECTION_FAILED, &fail_info, sizeof(fail_info));
+            xEventGroupSetBits(wifi_events, GROUP_EVENTS_WIFI_STA_CONNECT_FAILED);
+        }
+        break;
     case EVENT_WIFI_STA_CONNECT_FAIL:
         conn_fail_evt = (event_connect_fail_param_t *)event_data;
-        if (conn_fail_evt == NULL) {
-            fail_info.error_code = -1;
-            fail_info.status_code = -1;
-            fail_info.reason_code = -1;
-        } else {
-            fail_info.error_code = conn_fail_evt->erro_code;
-            fail_info.status_code = conn_fail_evt->status_code;
-            fail_info.reason_code = conn_fail_evt->reason_code;
-        }
+        arcs_wifi_fill_fail_info(&fail_info, conn_fail_evt);
         if (s_sta_connected) {
-            s_sta_connected = false;
-            wifi_mgr_disconnect_event_info_t disconnect_info = {0};
-            memcpy(&disconnect_info.sta_config, &s_connected_config, sizeof(disconnect_info.sta_config));
-            memcpy(&disconnect_info.fail_info, &fail_info, sizeof(disconnect_info.fail_info));
-            LOGI("wifi disconnected, error_code:%d, status_code:%d, reason_code:%d",
-                 fail_info.error_code, fail_info.status_code, fail_info.reason_code);
-            dispatch_callbacks(WIFI_MGR_WIFI_EVT_STA_DISCONNECTED, &disconnect_info, sizeof(disconnect_info));
+            arcs_wifi_dispatch_sta_disconnected(&fail_info, false);
+        } else if (s_disconnect_event_synthesized) {
+            xEventGroupSetBits(wifi_events, GROUP_EVENTS_WIFI_STA_DISCONNECT_FINISH);
         } else {
             LISA_LOGI(TAG, "[%s %d], err:%d, status:%d, reason:%d",__FUNCTION__,__LINE__,
                      fail_info.error_code, fail_info.status_code, fail_info.reason_code);
@@ -189,6 +276,7 @@ int arcs_wifi_init(void)
 {
     wifi_events = xEventGroupCreate();
     s_sta_connected = false;
+    s_disconnect_event_synthesized = false;
     s_ap_started = false;
     arcs_wifi_clear_ap_config_cache();
     memset(s_ap_sta_cache, 0, sizeof(s_ap_sta_cache));
@@ -252,7 +340,17 @@ int arcs_wifi_sta_enable(void)
 
 int arcs_wifi_sta_disable(void)
 {
-    return wifi_sta_mode_disable();
+    bool was_connected = s_sta_connected;
+    int ret;
+
+    xEventGroupClearBits(wifi_events, GROUP_EVENTS_WIFI_STA_DISCONNECT_FINISH);
+    ret = wifi_sta_mode_disable();
+    if (ret != LS_OK) {
+        return ret;
+    }
+
+    return arcs_wifi_wait_sta_disconnected(was_connected,
+                                           CONFIG_WIFI_MGR_DISCONNECT_TIMEOUT);
 }
 
 bool arcs_wifi_sta_is_enable(void)
@@ -371,6 +469,7 @@ int arcs_wifi_sta_connect(wifi_mgr_wifi_sta_config_t *sta_config, uint32_t timeo
         }
     }
 
+    s_disconnect_event_synthesized = false;
     xEventGroupClearBits(wifi_events, GROUP_EVENTS_WIFI_STA_CONNECT_FINISH | GROUP_EVENTS_WIFI_STA_CONNECT_FAILED);
 
     LISA_LOGD(TAG, "Calling wifi_sta_connect...");
@@ -410,16 +509,17 @@ _cleanup:
 
 int arcs_wifi_sta_disconnect(uint32_t timeout_ms)
 {
-
+    bool was_connected = s_sta_connected;
     int ret;
 
+    xEventGroupClearBits(wifi_events, GROUP_EVENTS_WIFI_STA_DISCONNECT_FINISH);
     ret = wifi_sta_disconnect();
     if (ret != LS_OK) {
         LISA_LOGE(TAG, "WIFI disconnect failed,err%d \r\n", ret);
         return -EIO;
     }
 
-    return 0;
+    return arcs_wifi_wait_sta_disconnected(was_connected, timeout_ms);
 }
 
 
@@ -439,7 +539,7 @@ wifi_mgr_wifi_status_t arcs_wifi_sta_get_status(void)
 
     if (ret) {
         LISA_LOGE(TAG,"WIFI get link status failed,ret:%d\r\n", ret);
-        return WIFI_MGR_WIFI_STATUS_STA_UNKNOWN;
+        state = WIFI_MGR_WIFI_STATUS_STA_UNKNOWN;
     } else {
         LISA_LOGI(TAG,"WIFI get link status:%d\r\n", p_link_status->state);
         switch (p_link_status->state) {
@@ -461,9 +561,7 @@ wifi_mgr_wifi_status_t arcs_wifi_sta_get_status(void)
         }
     }
 
-    if(p_link_status != NULL){
-        PLATFORM_MEM_FREE(p_link_status);
-    }
+    PLATFORM_MEM_FREE(p_link_status);
 
     return state;
 }

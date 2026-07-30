@@ -385,6 +385,118 @@ void test_wifi_disconnect_event_propagates_fail_info(void)
     wifi_manager_arcs_wifi_ops_get()->remove_callback(&cb);
 }
 
+void test_wifi_disconnect_timeout_synthesizes_event_when_link_is_gone(void)
+{
+    wifi_mgr_sta_config_t cfg = {
+        .ssid = "LostEventAP",
+        .pwd = "password",
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+    wifi_link_status_t connected_status = {
+        .bssid = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66},
+        .channel = 6,
+        .state = STA_CONNECTED,
+    };
+
+    (void)wifi_mgr_sta_connect(&cfg, true);
+    mock_wifi_api_set_link_status(&connected_status);
+    mock_ls_event_trigger(EVENT_WIFI, EVENT_WIFI_CONNECTED, NULL);
+
+    s_cb_called = false;
+    s_last_status = WIFI_MGR_STA_MAX;
+    mock_wifi_api_set_link_status(NULL); /* VIF was removed before the event was posted. */
+    mock_event_group_set_wait_return(0);
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_sta_disconnect(false));
+    TEST_ASSERT_TRUE(s_cb_called);
+    TEST_ASSERT_EQUAL(WIFI_MGR_STA_DISCONNECTED, s_last_status);
+
+    s_cb_called = false;
+    mock_ls_event_trigger(EVENT_WIFI, EVENT_WIFI_DISCONNECT, NULL);
+    TEST_ASSERT_FALSE(s_cb_called);
+}
+
+void test_wifi_disconnect_timeout_does_not_synthesize_while_link_is_active(void)
+{
+    wifi_mgr_sta_config_t cfg = {
+        .ssid = "ActiveAP",
+        .pwd = "password",
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+    wifi_link_status_t connected_status = {
+        .bssid = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
+        .channel = 11,
+        .state = STA_CONNECTED,
+    };
+
+    (void)wifi_mgr_sta_connect(&cfg, true);
+    mock_wifi_api_set_link_status(&connected_status);
+    mock_ls_event_trigger(EVENT_WIFI, EVENT_WIFI_CONNECTED, NULL);
+
+    s_cb_called = false;
+    s_last_status = WIFI_MGR_STA_MAX;
+    mock_event_group_set_wait_return(0);
+
+    TEST_ASSERT_EQUAL(-ETIMEDOUT, wifi_mgr_sta_disconnect(false));
+    TEST_ASSERT_FALSE(s_cb_called);
+}
+
+void test_wifi_sta_disable_timeout_synthesizes_event_when_link_is_gone(void)
+{
+    wifi_mgr_sta_config_t cfg = {
+        .ssid = "DisableLostEventAP",
+        .pwd = "password",
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+    wifi_link_status_t connected_status = {
+        .bssid = {0x12, 0x23, 0x34, 0x45, 0x56, 0x67},
+        .channel = 6,
+        .state = STA_CONNECTED,
+    };
+
+    (void)wifi_mgr_sta_connect(&cfg, true);
+    mock_wifi_api_set_link_status(&connected_status);
+    mock_ls_event_trigger(EVENT_WIFI, EVENT_WIFI_CONNECTED, NULL);
+
+    s_cb_called = false;
+    s_last_status = WIFI_MGR_STA_MAX;
+    mock_wifi_api_set_link_status(NULL);
+    mock_event_group_set_wait_return(0);
+
+    TEST_ASSERT_EQUAL(0, wifi_mgr_sta_disable());
+    TEST_ASSERT_TRUE(s_cb_called);
+    TEST_ASSERT_EQUAL(WIFI_MGR_STA_DISCONNECTED, s_last_status);
+
+    s_cb_called = false;
+    mock_ls_event_trigger(EVENT_WIFI, EVENT_WIFI_DISCONNECT, NULL);
+    TEST_ASSERT_FALSE(s_cb_called);
+}
+
+void test_wifi_sta_disable_timeout_does_not_synthesize_while_link_is_active(void)
+{
+    wifi_mgr_sta_config_t cfg = {
+        .ssid = "DisableActiveAP",
+        .pwd = "password",
+        .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
+    };
+    wifi_link_status_t connected_status = {
+        .bssid = {0x21, 0x32, 0x43, 0x54, 0x65, 0x76},
+        .channel = 11,
+        .state = STA_CONNECTED,
+    };
+
+    (void)wifi_mgr_sta_connect(&cfg, true);
+    mock_wifi_api_set_link_status(&connected_status);
+    mock_ls_event_trigger(EVENT_WIFI, EVENT_WIFI_CONNECTED, NULL);
+
+    s_cb_called = false;
+    s_last_status = WIFI_MGR_STA_MAX;
+    mock_event_group_set_wait_return(0);
+
+    TEST_ASSERT_EQUAL(-ETIMEDOUT, wifi_mgr_sta_disable());
+    TEST_ASSERT_FALSE(s_cb_called);
+}
+
 void test_wifi_connection_fail_propagates_fail_info(void)
 {
     wifi_mgr_wifi_event_cb_t cb = {
@@ -630,6 +742,10 @@ int main(void)
     RUN_TEST(test_wifi_disconnect_after_connected_reports_disconnected);
     RUN_TEST(test_wifi_disconnect_while_switching_ap_reports_previous_connection);
     RUN_TEST(test_wifi_disconnect_event_propagates_fail_info);
+    RUN_TEST(test_wifi_disconnect_timeout_synthesizes_event_when_link_is_gone);
+    RUN_TEST(test_wifi_disconnect_timeout_does_not_synthesize_while_link_is_active);
+    RUN_TEST(test_wifi_sta_disable_timeout_synthesizes_event_when_link_is_gone);
+    RUN_TEST(test_wifi_sta_disable_timeout_does_not_synthesize_while_link_is_active);
     RUN_TEST(test_wifi_connection_fail_propagates_fail_info);
     RUN_TEST(test_wifi_connect_then_immediate_disconnect_returns_econnreset);
     RUN_TEST(test_wifi_ap_start_maps_config_to_arcs_hal);
