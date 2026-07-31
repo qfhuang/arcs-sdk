@@ -22,6 +22,8 @@
 #if CONFIG_LISA_PM
 #include "lisa_pm.h"
 #include "pm.h"
+#include "PowerManager.h"
+#include "IOMuxManager.h"
 #endif
 
 #define LOG_TAG "lisa_gpio_arcs"
@@ -567,9 +569,12 @@ static const lisa_pm_system_ops_t arcs_gpio_pm_ops = {
  * configure / clear 只更新 cache；set_enabled 时一次性下发 HAL：
  * - gpio_mask 表示启用哪些 GPIOB wakeup pin
  * - gpio_level bit=1 表示对应 pin high-active，bit=0 表示 low-active
+ * - AON 上下拉跟随 lisa_gpio_configure() 的当前 pin 配置
  */
 #define ARCS_GPIOB_WAKEUP_PINS              10
+#define ARCS_GPIOB7_WAKEUP_PIN              7U
 #define ARCS_GPIOB_WAKEUP_NOT_CONFIGURED    ((int8_t)-1)
+#define ARCS_GPIOB_WAKEUP_DB_COUNT           100U
 
 static int8_t s_gpiob_wakeup_trigger_cache[ARCS_GPIOB_WAKEUP_PINS] = {
     ARCS_GPIOB_WAKEUP_NOT_CONFIGURED, ARCS_GPIOB_WAKEUP_NOT_CONFIGURED,
@@ -581,6 +586,16 @@ static int8_t s_gpiob_wakeup_trigger_cache[ARCS_GPIOB_WAKEUP_PINS] = {
 
 static uint32_t              s_gpiob_wakeup_active_mask = 0;
 static bool                  s_gpiob_wakeup_enabled = false;
+
+static void arcs_gpiob_wakeup_disable_hw(uint32_t mask)
+{
+    for (uint32_t i = 0; i < ARCS_GPIOB_WAKEUP_PINS; ++i) {
+        if ((mask & (1U << i)) != 0U) {
+            HAL_PMU_DisableWakeUpSrc(
+                (pmu_wakeupsrc_t)(PMU_WAKEUP_GPIOB_00 + i));
+        }
+    }
+}
 
 static int32_t arcs_gpiob_wakeup_configure(lisa_device_t *dev, uint32_t sub_idx,
                                             uint32_t trigger)
@@ -611,8 +626,6 @@ static int32_t arcs_gpiob_wakeup_clear(lisa_device_t *dev, uint32_t sub_idx)
 
 static int32_t arcs_gpiob_wakeup_set_enabled(lisa_device_t *dev, bool enable)
 {
-    (void)dev;
-
     if (enable) {
         if (s_gpiob_wakeup_enabled) {
             return 0;
@@ -634,8 +647,59 @@ static int32_t arcs_gpiob_wakeup_set_enabled(lisa_device_t *dev, bool enable)
             s_gpiob_wakeup_enabled = true;
             return 0;  /* cache 全空，幂等空启用 */
         }
+
+        /* A GPIO wakeup is accepted after GPIO_DB_CNT + 1 consecutive 32 KHz
+         * active-level samples. Program the hardware default before enabling
+         * any source so a previous light-sleep configuration cannot shorten
+         * this filter. */
+        IP_AON_CTRL->REG_GPIO_WAKEUP_CTRL.bit.GPIO_DB_CNT =
+            ARCS_GPIOB_WAKEUP_DB_COUNT;
+
+        for (uint32_t i = 0; i < ARCS_GPIOB_WAKEUP_PINS; ++i) {
+            if ((mask & (1U << i)) == 0U) {
+                continue;
+            }
+            int8_t trig = s_gpiob_wakeup_trigger_cache[i];
+            uint32_t aon_cfg = (i == ARCS_GPIOB7_WAKEUP_PIN) ?
+                CSK_AON_IOMUX_FUNC_DEFAULT : CSK_AON_IOMUX_FUNC_ALTER1;
+            lisa_gpio_flags_t flags;
+            int32_t config_ret = arcs_gpio_get_config(dev, i, &flags);
+            if (config_ret != LISA_DEVICE_OK) {
+                arcs_gpiob_wakeup_disable_hw(mask);
+                return config_ret;
+            }
+
+            uint8_t aon_mode = HAL_IOMUX_NONE_MODE;
+            if ((flags & LISA_GPIO_PULL_UP) != 0U) {
+                aon_mode = HAL_IOMUX_PULLUP_MODE;
+            } else if ((flags & LISA_GPIO_PULL_DOWN) != 0U) {
+                aon_mode = HAL_IOMUX_PULLDOWN_MODE;
+            }
+
+            /* Direct deep sleep owns the complete AON GPIO wakeup setup.
+             * Pull mode follows the normal GPIO configuration; the AON wakeup
+             * route uses cfg 0 for PB7 and cfg 1 for the other supported pins. */
+            int32_t mode_ret = AON_IOMuxManager_ModeConfigure(
+                CSK_IOMUX_PAD_B, (uint8_t)i, aon_mode);
+            if (mode_ret != 0) {
+                arcs_gpiob_wakeup_disable_hw(mask);
+                return mode_ret;
+            }
+            int32_t mux_ret = AON_IOMuxManager_PinConfigure(
+                CSK_IOMUX_PAD_B, (uint8_t)i, aon_cfg);
+            if (mux_ret != 0) {
+                arcs_gpiob_wakeup_disable_hw(mask);
+                return mux_ret;
+            }
+            HAL_PMU_GPIOPolaritySelect(
+                (pmu_gpio_src_t)(PMU_WAKEUP_GPIOB_00 + i),
+                (trig == (int8_t)LISA_GPIO_WAKEUP_LEVEL_LOW) ? 1U : 0U);
+            HAL_PMU_EnableWakeUpSrc((pmu_wakeupsrc_t)(PMU_WAKEUP_GPIOB_00 + i));
+        }
+
         int32_t ret = pm_enable_gpio_wakeup(mask, level_mask);
         if (ret != 0) {
+            arcs_gpiob_wakeup_disable_hw(mask);
             return ret;
         }
         s_gpiob_wakeup_active_mask = mask;
@@ -650,6 +714,7 @@ static int32_t arcs_gpiob_wakeup_set_enabled(lisa_device_t *dev, bool enable)
             if (ret != 0) {
                 return ret;
             }
+            arcs_gpiob_wakeup_disable_hw(s_gpiob_wakeup_active_mask);
         }
         s_gpiob_wakeup_active_mask = 0;
         s_gpiob_wakeup_enabled = false;

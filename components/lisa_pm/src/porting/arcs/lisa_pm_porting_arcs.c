@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "PowerManager.h"
+#include "log_print.h"
 #include "vrtc.h"
 #include "../../lisa_pm_internal.h"
 #include "../../lisa_pm_porting.h"
@@ -85,6 +86,8 @@ static const struct {
     {1U << PMU_WAKEUP_BT,              LISA_PM_WAKEUP_BT},
 };
 
+static int32_t s_boot_wakeup_gpio_index = -1;
+
 static bool lisa_pm_porting_arcs_is_wifi_only_wakeup(uint32_t cause)
 {
     const uint32_t hal_internal_mask = 1U << 31;
@@ -124,6 +127,36 @@ static int32_t lisa_pm_porting_arcs_map_wakeup_gpio_index(uint32_t cause)
     return -1;
 }
 
+static int32_t lisa_pm_porting_arcs_get_wakeup_gpio_index(void)
+{
+    return s_boot_wakeup_gpio_index;
+}
+
+static lisa_pm_wakeup_cause_t lisa_pm_porting_arcs_get_wakeup_cause(void)
+{
+    uint32_t raw_cause = IP_AON_CTRL->REG_WAKEUP_ISR.all;
+    lisa_pm_wakeup_cause_t cause = lisa_pm_porting_arcs_map_wakeup_cause(raw_cause);
+
+    s_boot_wakeup_gpio_index = lisa_pm_porting_arcs_map_wakeup_gpio_index(raw_cause);
+    HAL_PMU_ClearWakeUpCause();
+    return cause;
+}
+
+static int32_t lisa_pm_porting_arcs_enter_deep_sleep(void)
+{
+#if CONFIG_ARCS_AP_CORE
+    HAL_PMU_PreConfigSleepTrigger(PMU_SLEEP_CMD_BY_AP);
+#else
+    HAL_PMU_PreConfigSleepTrigger(PMU_SLEEP_CMD_BY_CP);
+#endif
+
+    log_flush();
+    HAL_PMU_EnterDeepSleepMode(PMU_SLEEPMODE_MODE2, PMU_DEEPSLEEPENTRY_WFI);
+
+    /* HAL_PMU_EnterDeepSleepMode() should only return on a failed entry. */
+    return -1;
+}
+
 static int32_t lisa_pm_porting_arcs_apply_policy(lisa_pm_system_policy_t policy)
 {
     pm_config_t config = {
@@ -137,6 +170,8 @@ static int32_t lisa_pm_porting_arcs_apply_policy(lisa_pm_system_policy_t policy)
     case LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP:
         config.mode = PM_MODE_LIGHT_SLEEP;
         break;
+    case LISA_PM_SYSTEM_POLICY_DEEP_SLEEP:
+        return lisa_pm_porting_arcs_enter_deep_sleep();
     default:
         return -1;
     }
@@ -208,11 +243,6 @@ static int32_t lisa_pm_porting_arcs_unregister_managed_device(void)
 }
 #endif
 
-static lisa_pm_wakeup_cause_t lisa_pm_porting_arcs_get_wakeup_cause(void)
-{
-    return LISA_PM_WAKEUP_UNKNOWN;
-}
-
 const lisa_pm_porting_ops_t g_lisa_pm_porting_ops = {
     .init = lisa_pm_porting_arcs_init,
     .apply_policy = lisa_pm_porting_arcs_apply_policy,
@@ -223,6 +253,7 @@ const lisa_pm_porting_ops_t g_lisa_pm_porting_ops = {
     .unregister_managed_device = lisa_pm_porting_arcs_unregister_managed_device,
 #endif
     .get_wakeup_cause = lisa_pm_porting_arcs_get_wakeup_cause,
+    .get_wakeup_gpio_index = lisa_pm_porting_arcs_get_wakeup_gpio_index,
     .map_wakeup_cause = lisa_pm_porting_arcs_map_wakeup_cause,
     .is_wifi_only_wakeup = lisa_pm_porting_arcs_is_wifi_only_wakeup,
     .map_wakeup_gpio_index = lisa_pm_porting_arcs_map_wakeup_gpio_index,

@@ -217,6 +217,44 @@ static inline int lisa_rtc_enable_alarm(lisa_device_t *dev, uint8_t alarm_id, bo
     return api->enable_alarm ? api->enable_alarm(dev, alarm_id, enable) : LISA_DEVICE_ERR_NOT_SUPPORT;
 }
 
+#if CONFIG_LISA_PM
+/**
+ * @brief 配置 RTC 闹钟作为系统唤醒源
+ *
+ * 该接口只更新设备 PM 的唤醒配置缓存，不会改变闹钟时间或闹钟使能状态。
+ * 调用方应先通过 `lisa_rtc_set_alarm()` 和 `lisa_rtc_enable_alarm()` 配置
+ * 一次性闹钟，再调用 `lisa_device_wakeup_enable(dev, true)` 下发到 PMU。
+ *
+ * @param dev RTC 设备指针
+ * @param alarm_id 闹钟 ID，目前 ARCS RTC 支持 0
+ * @return 0 成功，或设备 PM 能力返回的错误码
+ */
+static inline int lisa_rtc_configure_wakeup(lisa_device_t *dev, uint8_t alarm_id)
+{
+    if (!dev) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    if (!dev->pm || !dev->pm->wakeup_ops || !dev->pm->wakeup_ops->configure) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+    return dev->pm->wakeup_ops->configure(dev, alarm_id, 0U);
+}
+
+/**
+ * @brief 清除 RTC 闹钟唤醒源配置缓存
+ */
+static inline int lisa_rtc_clear_wakeup(lisa_device_t *dev, uint8_t alarm_id)
+{
+    if (!dev) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    if (!dev->pm || !dev->pm->wakeup_ops || !dev->pm->wakeup_ops->clear) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+    return dev->pm->wakeup_ops->clear(dev, alarm_id);
+}
+#endif /* CONFIG_LISA_PM */
+
 /**
  * @brief 设置周期性中断
  *

@@ -4,6 +4,7 @@
 menuconfig LISA_PM
 	bool "Enable LISA PM Framework"
 	select ARCS_HAL_PM
+	select RTOS_AL
 	# pm_impl light_sleep 路径硬依赖 vrtc（vrtc_get_time_us / vrtc_is_allow_sleep）；
 	# lisa_pm_init 内部会自动调用 vrtc_init()，因此 vrtc.c 必须随 lisa_pm 一起编进来。
 	select ARCS_HAL_VRTC

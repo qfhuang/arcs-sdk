@@ -15,6 +15,7 @@
 
 #include "lisa_rtc.h"
 #include "Driver_CALENDAR.h"
+#include "PowerManager.h"
 #include <stddef.h>
 #include <string.h>
 #include <lisa_mutex.h>
@@ -54,6 +55,12 @@ typedef struct {
 
 /* ===== RTC 设备静态实例 ===== */
 static lisa_rtc_priv_t rtc0_priv;
+
+#if CONFIG_LISA_PM
+#define RTC_WAKEUP_NOT_CONFIGURED UINT8_MAX
+static uint8_t s_rtc_wakeup_alarm_id = RTC_WAKEUP_NOT_CONFIGURED;
+static bool s_rtc_wakeup_enabled;
+#endif
 
 /* ===== 内部辅助函数 ===== */
 
@@ -583,6 +590,63 @@ static const lisa_pm_system_ops_t arcs_rtc_pm_ops = {
     .prepare_suspend = NULL,
     .resume_restore  = NULL,
 };
+
+static int32_t arcs_rtc_wakeup_configure(lisa_device_t *dev,
+                                         uint32_t sub_idx,
+                                         uint32_t trigger)
+{
+    (void)dev;
+    (void)trigger;
+
+    if (sub_idx >= 1U) {
+        return LISA_DEVICE_ERR_RANGE;
+    }
+
+    s_rtc_wakeup_alarm_id = (uint8_t)sub_idx;
+    return LISA_DEVICE_OK;
+}
+
+static int32_t arcs_rtc_wakeup_clear(lisa_device_t *dev, uint32_t sub_idx)
+{
+    (void)dev;
+
+    if (sub_idx >= 1U) {
+        return LISA_DEVICE_ERR_RANGE;
+    }
+
+    if (s_rtc_wakeup_alarm_id == (uint8_t)sub_idx) {
+        s_rtc_wakeup_alarm_id = RTC_WAKEUP_NOT_CONFIGURED;
+    }
+    return LISA_DEVICE_OK;
+}
+
+static int32_t arcs_rtc_wakeup_set_enabled(lisa_device_t *dev, bool enable)
+{
+    (void)dev;
+
+    if (enable) {
+        if (s_rtc_wakeup_alarm_id == RTC_WAKEUP_NOT_CONFIGURED) {
+            return LISA_DEVICE_ERR_INVALID;
+        }
+        if (!s_rtc_wakeup_enabled) {
+            HAL_PMU_EnableWakeUpSrc(PMU_WAKEUP_RTC);
+            s_rtc_wakeup_enabled = true;
+        }
+        return LISA_DEVICE_OK;
+    }
+
+    if (s_rtc_wakeup_enabled) {
+        HAL_PMU_DisableWakeUpSrc(PMU_WAKEUP_RTC);
+        s_rtc_wakeup_enabled = false;
+    }
+    return LISA_DEVICE_OK;
+}
+
+static const lisa_pm_wakeup_ops_t arcs_rtc_wakeup_ops = {
+    .configure   = arcs_rtc_wakeup_configure,
+    .clear       = arcs_rtc_wakeup_clear,
+    .set_enabled = arcs_rtc_wakeup_set_enabled,
+};
 #endif /* CONFIG_LISA_PM */
 
 
@@ -590,5 +654,5 @@ static const lisa_pm_system_ops_t arcs_rtc_pm_ops = {
 LISA_DEVICE_REGISTER_DEINIT(rtc0, &arcs_rtc_api, &rtc0_priv, NULL, arcs_rtc0_init,
                             arcs_rtc0_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
 #if CONFIG_LISA_PM
-LISA_DEVICE_PM_ATTACH(rtc0, &arcs_rtc_pm_ops, NULL, &rtc0_priv);
+LISA_DEVICE_PM_ATTACH(rtc0, &arcs_rtc_pm_ops, &arcs_rtc_wakeup_ops, &rtc0_priv);
 #endif

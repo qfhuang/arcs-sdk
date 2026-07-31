@@ -41,7 +41,7 @@ CONFIG_LISA_PM=y
 
 | 配置 | 说明 |
 |---|---|
-| `CONFIG_LISA_PM` | 启用 LISA PM；自动选择 `CONFIG_ARCS_HAL_PM` 和 `CONFIG_ARCS_HAL_VRTC` |
+| `CONFIG_LISA_PM` | 启用 LISA PM；自动选择 `CONFIG_RTOS_AL`、`CONFIG_ARCS_HAL_PM` 和 `CONFIG_ARCS_HAL_VRTC` |
 | `CONFIG_LISA_PM_CORE_PRIMARY` | 指定本固件在 HAL PM 中是否是 primary 核；CP 默认 `y`，AP 默认 `n` |
 | `CONFIG_LISA_PM_DUAL_CORE` | CP 侧声明 AP 是运行中的 PM 对端核心；打开后不会选择 `CONFIG_ARCS_HAL_PM_CLOSE_AP` |
 | `CONFIG_LISA_PM_MANAGED_DEVICE` | 注册 LISA PM 的 HAL managed-device 回调，默认 `y`；无外设的 AP 算法核可关闭 |
@@ -121,6 +121,7 @@ int32_t lisa_pm_init(void);
 typedef enum {
     LISA_PM_SYSTEM_POLICY_ACTIVE = 0,
     LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP,
+    LISA_PM_SYSTEM_POLICY_DEEP_SLEEP,
 } lisa_pm_system_policy_t;
 
 int32_t lisa_pm_set_system_policy(lisa_pm_system_policy_t policy);
@@ -133,6 +134,7 @@ lisa_pm_system_policy_t lisa_pm_get_system_policy(void);
 |---|---|
 | `LISA_PM_SYSTEM_POLICY_ACTIVE` | `PM_MODE_ACTIVE` |
 | `LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP` | `PM_MODE_LIGHT_SLEEP` + `PM_CLOCK_LEVEL0` |
+| `LISA_PM_SYSTEM_POLICY_DEEP_SLEEP` | PMU `PMU_SLEEPMODE_MODE2`，同步进入深度睡眠 |
 
 当前 HAL `PM_MODE_LIGHT_SLEEP` 使用深睡恢复路径承载自动轻睡语义。除 AON/保留域和 snapshot 覆盖区域外，外设寄存器和普通内存状态需要通过 driver 的 `resume_restore()` 或应用重配置恢复。
 
@@ -145,6 +147,15 @@ lisa_pm_system_policy_t lisa_pm_get_system_policy(void);
 | 已调用 `lisa_wifi_init()` 并连接热点 | 连接前配置 LISTEN interval，连接完成后启用 WiFi PS，再设置系统策略 |
 
 这是当前版本的进入低功耗约束。只要工程调用了 `lisa_wifi_init()`，即使没有发起连接，也不能跳过 `lisa_pm_wifi_set_ps_mode()`。
+
+`LISA_PM_SYSTEM_POLICY_DEEP_SLEEP` 是一次性同步策略。应用必须先调用
+`lisa_pm_init()`，再配置并启用至少一个 AON 唤醒源（例如 GPIOB 或 RTC 闹钟），
+最后调用
+`lisa_pm_set_system_policy(LISA_PM_SYSTEM_POLICY_DEEP_SLEEP)`。函数成功进入
+`PMU_SLEEPMODE_MODE2` 后不会返回，唤醒动作会使整芯片复位；应用应在下一次
+启动时调用 `lisa_pm_init()`，再通过 `lisa_pm_get_wakeup_cause()` 和
+`lisa_pm_get_wakeup_gpio_index()` 查询上次唤醒原因。该路径不执行应用
+`before_sleep` / `after_wake` 回调，也不参与自动轻睡眠和 FreeRTOS tick 补偿。
 
 ### 系统睡眠锁
 
@@ -355,12 +366,20 @@ typedef struct {
 
 ```c
 lisa_device_t *gpiob = lisa_device_get("gpiob");
-lisa_gpio_configure(gpiob, 7, LISA_GPIO_INPUT | LISA_GPIO_PULL_UP);
-lisa_gpio_configure_wakeup(gpiob, 7, LISA_GPIO_WAKEUP_LEVEL_LOW);
+lisa_gpio_configure(gpiob, 7, LISA_GPIO_INPUT | LISA_GPIO_PULL_DOWN);
+lisa_gpio_configure_wakeup(gpiob, 7, LISA_GPIO_WAKEUP_LEVEL_HIGH);
 lisa_device_wakeup_enable(gpiob, true);
 ```
 
 ARCS PMU GPIO 唤醒仅支持 GPIOB_00..GPIOB_09。
+驱动会将 `lisa_gpio_configure()` 配置的上拉、下拉或无上下拉状态
+同步到 `AON_IOMuxManager_ModeConfigure()`，避免 MODE2 期间的唤醒引脚
+因浮空或空闲电平不稳定而误唤醒。
+下发 AON 唤醒复用时，PB07 的 `AON_IOMuxManager_PinConfigure()`
+使用 `cfg=0`，其余受支持的 GPIOB 引脚使用 `cfg=1`。
+驱动下发唤醒配置时会将 AON `GPIO_DB_CNT` 设为硬件默认值
+`100`；因此有效唤醒电平需要连续保持 `101` 个 32 KHz 时钟周期，
+约 `3.08 ms`。
 
 ## HAL PM 睡眠和唤醒流程
 

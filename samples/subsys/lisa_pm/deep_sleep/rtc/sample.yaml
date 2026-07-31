@@ -1,0 +1,3 @@
+tests:
+  samples.subsys.lisa_pm.deep_sleep.rtc:
+    build_only: true

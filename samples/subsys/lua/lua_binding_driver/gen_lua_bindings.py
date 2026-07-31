@@ -356,6 +356,8 @@ SKIP_FUNCTIONS = {
     "lisa_gpio_clear_wakeup",
     "lisa_hwtimer_configure_wakeup",
     "lisa_hwtimer_clear_wakeup",
+    "lisa_rtc_configure_wakeup",
+    "lisa_rtc_clear_wakeup",
 }
 
 # Enum typedefs guarded by optional config; skip emitting their constants

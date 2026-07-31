@@ -27,6 +27,8 @@ typedef struct {
 #endif
     /** 获取当前记录的归一化唤醒原因。 */
     lisa_pm_wakeup_cause_t (*get_wakeup_cause)(void);
+    /** 获取启动阶段捕获的 GPIO 唤醒引脚索引。 */
+    int32_t (*get_wakeup_gpio_index)(void);
     /** 将 SoC 原始唤醒原因转换为 `lisa_pm` 语义。 */
     lisa_pm_wakeup_cause_t (*map_wakeup_cause)(uint32_t cause);
     /** 判断本次原始唤醒原因是否只有 WiFi。 */
@@ -101,6 +103,17 @@ int32_t lisa_pm_porting_unregister_managed_device(void);
  * @return `lisa_pm` 语义下的唤醒原因
  */
 lisa_pm_wakeup_cause_t lisa_pm_porting_get_wakeup_cause(void);
+
+/**
+ * @brief 获取启动阶段捕获的 GPIO 唤醒引脚索引。
+ *
+ * 深度睡眠唤醒会导致整芯片重启，启动时由 SoC porting 层先捕获 AON
+ * 唤醒状态；该接口返回对应的 GPIOB 引脚索引。
+ *
+ * @return >=0 GPIO 引脚索引
+ * @return -1 最近一次不是 GPIO 唤醒，或尚未记录有效引脚
+ */
+int32_t lisa_pm_porting_get_wakeup_gpio_index(void);
 
 /**
  * @brief 将 SoC 原始唤醒原因转换为 `lisa_pm` 统一语义。

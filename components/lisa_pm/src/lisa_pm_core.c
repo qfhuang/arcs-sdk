@@ -313,6 +313,7 @@ int32_t lisa_pm_init(void)
 #endif
 
     s_wakeup_cause = lisa_pm_porting_get_wakeup_cause();
+    s_wakeup_gpio_index = lisa_pm_porting_get_wakeup_gpio_index();
     s_initialized = true;
     lisa_pm_state_lock_release();
     return 0;
@@ -341,7 +342,21 @@ int32_t lisa_pm_set_system_policy(lisa_pm_system_policy_t policy)
         return 0;
     }
 
+    if (policy == LISA_PM_SYSTEM_POLICY_DEEP_SLEEP && !s_initialized) {
+        lisa_pm_state_lock_release();
+        return -1;
+    }
+
     ret = lisa_pm_porting_apply_policy(policy);
+
+    /* Deep sleep is a synchronous, one-shot transition. A successful call
+     * resets the whole chip and never reaches this branch; returning from the
+     * HAL is therefore an entry failure rather than a new persistent policy. */
+    if (policy == LISA_PM_SYSTEM_POLICY_DEEP_SLEEP) {
+        lisa_pm_state_lock_release();
+        return ret;
+    }
+
     if (ret != 0) {
         lisa_pm_state_lock_release();
         return ret;

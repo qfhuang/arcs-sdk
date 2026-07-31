@@ -20,8 +20,8 @@ extern "C" {
 /**
  * @brief 系统级电源策略
  *
- * 用于区分“系统始终保持活跃”和“允许系统在满足条件时自动进入轻睡眠”
- * 两类核心行为。
+ * 用于区分“系统始终保持活跃”、“允许系统在满足条件时自动进入轻睡眠”
+ * 和“一次性同步进入深度睡眠”三类核心行为。
  *
  * @note 在 ARCS SoC 当前实现中，`LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP`
  *       对应用暴露自动轻睡眠语义，但底层通过深度睡眠流程模拟；
@@ -33,6 +33,8 @@ typedef enum {
     LISA_PM_SYSTEM_POLICY_ACTIVE = 0,
     /** 自动轻睡策略：空闲且无阻塞条件时允许进入轻睡眠 */
     LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP,
+    /** 深度睡眠策略：同步进入 PMU MODE2，唤醒后芯片复位重启 */
+    LISA_PM_SYSTEM_POLICY_DEEP_SLEEP,
 } lisa_pm_system_policy_t;
 
 /**
@@ -46,6 +48,12 @@ typedef enum {
  *       WiFi PS，取决于应用是否调用了 `lisa_wifi_init()`：未调用时可直接
  *       设置系统策略；调用后必须先等待 WiFi 初始化完成，并通过
  *       `lisa_pm_wifi_set_ps_mode()` 完成 WiFi PS 模式配置。
+ *
+ *       `LISA_PM_SYSTEM_POLICY_DEEP_SLEEP` 是一次性同步操作，调用前必须先
+ *       完成 `lisa_pm_init()`。调用成功后
+ *       CPU 不会返回到调用方；PMU 由 RTC/GPIO 等已启用的 AON 唤醒源触发
+ *       芯片复位，应用应在下一次启动时通过 `lisa_pm_init()` 读取唤醒原因。
+ *       该策略不执行 `before_sleep` / `after_wake` 应用回调。
  *
  * @param policy 目标系统电源策略
  *

@@ -48,6 +48,15 @@ lisa_pm_wakeup_cause_t lisa_pm_porting_get_wakeup_cause(void)
     return CALL_PORTING_OP(get_wakeup_cause);
 }
 
+int32_t lisa_pm_porting_get_wakeup_gpio_index(void)
+{
+    if (lisa_pm_porting_get_ops()->get_wakeup_gpio_index == NULL) {
+        return -1;
+    }
+
+    return CALL_PORTING_OP(get_wakeup_gpio_index);
+}
+
 lisa_pm_wakeup_cause_t lisa_pm_porting_map_wakeup_cause(uint32_t cause)
 {
     return CALL_PORTING_OP(map_wakeup_cause, cause);
