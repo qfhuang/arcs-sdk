@@ -648,12 +648,16 @@ endmacro()
 #   listenai_code_relocate(LIBRARY <lib_name> LOCATION <location> [EXCLUDE_OBJECTS <obj1> ...])
 #   listenai_code_relocate(FILES <file1> [file2 ...] LOCATION <location>)
 #   listenai_code_relocate(SECTIONS <sec1> [sec2 ...] LOCATION <location>)
+#   listenai_code_relocate(FILES <file1> [file2 ...] SECTIONS <sec1> [sec2 ...]
+#                           LOCATION <location>)
 #
 # LIBRARY:  library name as passed to listenai_library_named() (without lib prefix)
-# FILES:    source file names (basename only, e.g. "dsp_core.c")
+# FILES:    source/object file names (basename only, e.g. "dsp_core.c", "rxu_cntrl.o")
 # SECTIONS: input section names (e.g. ".pm.ramcode", "._wf_critical")
 #           Each name auto-expands to: <name> <name>.*
-#           SECTIONS mode requires a granular LOCATION (not aggregate).
+#           SECTIONS alone relocates matching sections globally. FILES + SECTIONS
+#           relocates only those sections from the named files.
+#           Both forms require a granular LOCATION (not aggregate).
 # LOCATION: one of PSRAM, PSRAM_TEXT, PSRAM_RODATA, PSRAM_DATA, PSRAM_BSS,
 #           SRAM, SRAM_TEXT, SRAM_RODATA, SRAM_DATA, SRAM_BSS,
 #           ITCM, DTCM
@@ -672,8 +676,8 @@ function(listenai_code_relocate)
 
     # --- SECTIONS mode: collect named sections into a target ---
     if(_CR_SECTIONS)
-        if(_CR_LIBRARY OR _CR_FILES OR _CR_EXCLUDE_OBJECTS)
-            message(FATAL_ERROR "listenai_code_relocate: SECTIONS cannot be combined with LIBRARY, FILES, or EXCLUDE_OBJECTS")
+        if(_CR_LIBRARY OR _CR_EXCLUDE_OBJECTS)
+            message(FATAL_ERROR "listenai_code_relocate: SECTIONS cannot be combined with LIBRARY or EXCLUDE_OBJECTS")
         endif()
         # Map LOCATION to the single relocate target property
         string(TOLOWER "${_CR_LOCATION}" _loc_lower)
@@ -696,8 +700,17 @@ function(listenai_code_relocate)
             string(APPEND _patterns "${_sec} ${_sec}.* ")
         endforeach()
         string(STRIP "${_patterns}" _patterns)
-        set_property(GLOBAL APPEND PROPERTY
-            LISTENAI_RELOCATE_${_target} "* (${_patterns})")
+        if(_CR_FILES)
+            foreach(_file ${_CR_FILES})
+                get_filename_component(_basename "${_file}" NAME)
+                set(_file_pattern "*${_basename}*")
+                set_property(GLOBAL APPEND PROPERTY
+                    LISTENAI_RELOCATE_${_target} "${_file_pattern}(${_patterns})")
+            endforeach()
+        else()
+            set_property(GLOBAL APPEND PROPERTY
+                LISTENAI_RELOCATE_${_target} "* (${_patterns})")
+        endif()
         return()
     endif()
 

@@ -175,15 +175,8 @@ SECTIONS {
 
     ////////////////////////////////////////////////////////////////////////////
     // ROM/RAM => FAST/RAM
-    .fast.text : ALIGN(4) {
-        . = ALIGN(4);
-        PROVIDE(_ram_code_start = .);
-        * (.ramcode)
-        * (.fast_text .fast_text.* .fast.text .fast.text.*)
-        #include "generated/snippets-relocate-sram-text.ld"
-        PROVIDE(_ram_code_end = .);
-        . = ALIGN(4);
-    } >SRAM AT>ROM
+    // ITCM must precede the SRAM fallback collector: targeted relocation rules
+    // claim their input sections first, then .fast.text collects the remainder.
 #if CONFIG_MEM_ILM_SIZE > 0
     .itcm : ALIGN(4) {
         . = ALIGN(4);
@@ -193,7 +186,19 @@ SECTIONS {
         PROVIDE(_itcm_code_end = .);
         . = ALIGN(4);
     } >ITCM AT>ROM
+#endif
 
+    .fast.text : ALIGN(4) {
+        . = ALIGN(4);
+        PROVIDE(_ram_code_start = .);
+        * (.ramcode .ramcode.*)
+        * (.fast_text .fast_text.* .fast.text .fast.text.*)
+        #include "generated/snippets-relocate-sram-text.ld"
+        PROVIDE(_ram_code_end = .);
+        . = ALIGN(4);
+    } >SRAM AT>ROM
+
+#if CONFIG_MEM_ILM_SIZE > 0
     .dtcm : ALIGN(4) {
         . = ALIGN(4);
         PROVIDE(_dtcm_data_start = .);
