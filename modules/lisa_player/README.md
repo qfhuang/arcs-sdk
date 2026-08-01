@@ -113,9 +113,10 @@ modules/lisa_player/avformat/libavformat.a
 - 已合入 MP3 解码依赖。
 - 对外只依赖 SDK 提供的 OS、日志、内存、HTTP、mempool 等符号。
 
-当前交付的 `libavformat.a` 不包含 AAC/M4A 解码能力；HLS/TS 场景仅覆盖 MP3
-音频子流。OGG 源码仍保留在私有 avformat 仓库中，但当前 SDK 构建不编译或启用
-OGG 能力。
+当前交付使用 `libavformat.a` 提供 WAV/MP3/HLS/TS/AMR-NB 能力，并通过
+`libavformat_aac.a` 补充 AAC/M4A 解码。两个库由统一格式注册表组合，避免旧版
+AAC/M4A 库覆盖新版 AMR-NB 实现。HLS/TS 场景仍仅覆盖 MP3 音频子流；OGG 源码
+仍保留在私有 avformat 仓库中，但当前 SDK 构建不编译或启用 OGG 能力。
 
 内部开发者也可以启用源码构建配置，使用提交锁定的 `avformat/source` 重新生成
 `libavformat.a`。

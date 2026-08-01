@@ -10,8 +10,8 @@ typedef enum AVCodecFormat {
 	AVCodec_PCM = 0,
 	AVCodec_WAV = 1,
 	AVCodec_MP3 = 2,
-	AVCodec_RESERVED_3 = 3,
-	AVCodec_RESERVED_4 = 4,
+	AVCodec_M4A_AAC = 3,
+	AVCodec_AAC = 4,
 	AVCodec_HLS = 5,
 	AVCodec_TS = 6,
 	AVCodec_OGG = 7,
@@ -55,6 +55,8 @@ const DemuxContext *getDemuxContext(int format);
 const DecodeContext *getDecodeContext(int format);
 
 int32_t probe_mp3(const uint8_t *buffer, uint16_t size);
+int32_t probe_m4a(const uint8_t *buffer, uint16_t size);
+int32_t probe_aac(const uint8_t *buffer, uint16_t size);
 int32_t probe_ogg(const uint8_t *buffer, uint16_t size);
 int32_t probe_hls(const uint8_t *buffer, uint16_t size);
 int32_t probe_ts(const uint8_t *buffer, uint16_t size);
@@ -73,6 +75,14 @@ typedef struct PCMFormat {
 typedef struct MP3Format {
 	AudioFormatContext audioFormatContext;
 } MP3Format;
+
+typedef struct AACFormat {
+	AudioFormatContext audioFormatContext;
+} AACFormat;
+
+typedef struct M4AFormat {
+	AudioFormatContext audioFormatContext;
+} M4AFormat;
 
 typedef struct HLSFormat {
 	AudioFormatContext audioFormatContext;

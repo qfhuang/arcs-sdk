@@ -4,6 +4,9 @@ project(lisa_player)
 set(LISA_PLAYER_AVFORMAT_LIB
     "${CMAKE_CURRENT_SOURCE_DIR}/avformat/libavformat.a")
 
+set(LISA_PLAYER_AVFORMAT_AAC_LIB
+    "${CMAKE_CURRENT_SOURCE_DIR}/avformat/libavformat_aac.a")
+
 set(LISA_PLAYER_AVFORMAT_SOURCE_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/avformat/source")
 
@@ -81,6 +84,11 @@ if(COMMAND listenai_library_named)
     file(GLOB_RECURSE SCHEDULE_SRC "./schedule/*.c")
     file(GLOB_RECURSE UTILS_SRC "./utils/*.c")
 
+    if(NOT LISA_PLAYER_BUILD_AVFORMAT_FROM_SOURCE)
+        list(APPEND SCHEDULE_SRC "./avformat/avformat_registry.c")
+        target_compile_definitions(lisa_player PRIVATE _LISA_PLAYER_AAC_ENABLE_)
+    endif()
+
     listenai_include_directories(
         ./
         ./avformat
@@ -141,15 +149,25 @@ if(COMMAND listenai_library_named)
 
         target_link_libraries(lisa_player PUBLIC lisa_player_avformat)
     else()
-        if(NOT EXISTS "${LISA_PLAYER_AVFORMAT_LIB}")
+        if(NOT EXISTS "${LISA_PLAYER_AVFORMAT_LIB}" OR
+           NOT EXISTS "${LISA_PLAYER_AVFORMAT_AAC_LIB}")
             message(FATAL_ERROR
-                "Missing prebuilt avformat library: ${LISA_PLAYER_AVFORMAT_LIB}.")
+                "Missing prebuilt avformat libraries: ${LISA_PLAYER_AVFORMAT_LIB}, ${LISA_PLAYER_AVFORMAT_AAC_LIB}.")
         endif()
 
         add_library(lisa_player_avformat_prebuilt STATIC IMPORTED)
         set_target_properties(lisa_player_avformat_prebuilt PROPERTIES
             IMPORTED_LOCATION "${LISA_PLAYER_AVFORMAT_LIB}")
-        target_link_libraries(lisa_player PUBLIC lisa_player_avformat_prebuilt)
+
+        add_library(lisa_player_avformat_aac_prebuilt STATIC IMPORTED)
+        set_target_properties(lisa_player_avformat_aac_prebuilt PROPERTIES
+            IMPORTED_LOCATION "${LISA_PLAYER_AVFORMAT_AAC_LIB}")
+
+        target_link_libraries(lisa_player PUBLIC
+            "-Wl,--start-group"
+            lisa_player_avformat_prebuilt
+            lisa_player_avformat_aac_prebuilt
+            "-Wl,--end-group")
     endif()
 
     listenai_link_libraries(m)

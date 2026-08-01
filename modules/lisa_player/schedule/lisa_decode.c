@@ -228,7 +228,9 @@ int _decode_handle_init(lisa_decode_t *handle)
 #define PRINT_AUDIO_FORMAT(fmt)                \
 	((fmt == AVCodec_PCM)              ? "PCM" \
 			: (fmt == AVCodec_WAV)     ? "WAV" \
+			: (fmt == AVCodec_AAC)     ? "AAC" \
 			: (fmt == AVCodec_MP3)     ? "MP3" \
+			: (fmt == AVCodec_M4A_AAC) ? "M4A" \
 			: (fmt == AVCodec_HLS)     ? "HLS" \
 			: (fmt == AVCodec_TS)      ? "TS"  \
 			: (fmt == AVCodec_PCM)     ? "PCM" \
@@ -256,8 +258,20 @@ int _parser_data_format(lisa_decode_t *h)
 			h->channel = fmt->channel;
 			h->bits = fmt->bits;
 		} break;
+		case AVCodec_AAC: {
+			AACFormat *fmt = (AACFormat *)(ctx->format);
+			h->sample_rate = fmt->audioFormatContext.fmt_dest.samplerate;
+			h->channel = fmt->audioFormatContext.fmt_dest.channel;
+			h->bits = fmt->audioFormatContext.fmt_dest.bits;
+		} break;
 		case AVCodec_MP3: {
 			MP3Format *fmt = (MP3Format *)(ctx->format);
+			h->sample_rate = fmt->audioFormatContext.fmt_dest.samplerate;
+			h->channel = fmt->audioFormatContext.fmt_dest.channel;
+			h->bits = fmt->audioFormatContext.fmt_dest.bits;
+		} break;
+		case AVCodec_M4A_AAC: {
+			M4AFormat *fmt = (M4AFormat *)(ctx->format);
 			h->sample_rate = fmt->audioFormatContext.fmt_dest.samplerate;
 			h->channel = fmt->audioFormatContext.fmt_dest.channel;
 			h->bits = fmt->audioFormatContext.fmt_dest.bits;

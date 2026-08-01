@@ -1220,6 +1220,12 @@ PlayerErr _player_prepare(PLAYER_HANDLE h)
 		#endif
 			if (probe_wav((const uint8_t *)buf, read_len) == 0) {
 				probe_fmt = AVCodec_WAV;
+		#ifdef _LISA_PLAYER_AAC_ENABLE_
+			} else if (probe_m4a((const uint8_t *)buf, read_len) == 0) {
+				probe_fmt = AVCodec_M4A_AAC;
+			} else if (probe_aac((const uint8_t *)buf, read_len) == 0) {
+				probe_fmt = AVCodec_AAC;
+		#endif
 		#ifdef _LISA_PLAYER_HLS_ENABLE_
 			} else if (probe_hls((const uint8_t *)buf, read_len) == 0) {
 				probe_fmt = AVCodec_HLS;
