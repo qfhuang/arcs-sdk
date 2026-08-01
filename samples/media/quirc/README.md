@@ -137,7 +137,7 @@ samples/media/quirc/
 | 板型 | 板级配置 | 用途 |
 |------|----------|------|
 | `arcs_evb` | `CONFIG_MEM_SRAM_SIZE=0x00038000`<br>`CONFIG_MAIN_TASK_STACK_SIZE=20480`<br>`CONFIG_HEAP_SIZE=0x30000`<br>`CONFIG_PSRAM_HEAP_SIZE=0x100000` | 保留原有 SRAM、主任务栈和堆大小 |
-| `venusa_rd_evb` | `CONFIG_MAIN_TASK_STACK_SIZE=8192`<br>`CONFIG_HEAP_SIZE=0x2000`<br>`CONFIG_PSRAM_HEAP_SIZE=0x500000` | 使用默认 SRAM 布局，将 QR 图像缓冲等大块内存放入 PSRAM |
+| `venusa_rd_evb` | `CONFIG_MAIN_TASK_STACK_SIZE=16384`<br>`CONFIG_HEAP_SIZE=0x2000`<br>`CONFIG_PSRAM_HEAP_SIZE=0x100000` | 使用默认 SRAM 布局，为识别/解码路径保留足够主任务栈，并将 QR 图像缓冲等大块内存放入 PSRAM |
 
 这些配置主要用于平衡不同内存布局下的主任务栈、内部堆和 QR 图像缓冲占用。
 

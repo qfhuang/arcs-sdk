@@ -49,6 +49,14 @@
 #define LOG_E(fmt, ...) LISA_LOGE(TAG, fmt, ##__VA_ARGS__)
 
 #define VALID_PROTOCOL(protocol) ((protocol) >= 0 && (protocol) <= IPPROTO_RAW)
+#define SAL_SOCKET_CLOSE_WAIT_MS 6000U
+
+enum sal_socket_close_state
+{
+    SAL_SOCKET_OPEN = 0,
+    SAL_SOCKET_CLOSING,
+    SAL_SOCKET_CLOSE_PENDING,
+};
 #define VALID_COMBO(domain, type, protocol)                                                                                         \
     (                                                                                                                               \
         (((domain) == AF_INET || (domain) == AF_INET6) &&                                                                           \
@@ -95,6 +103,59 @@ static lisa_mutex_t *sal_core_lock = NULL;
 static bool init_ok = false;
 static struct sal_netdev_res_table sal_dev_res_tbl[SAL_SOCKETS_NUM];
 
+static void sal_lock(void);
+static void sal_unlock(void);
+
+static void sal_socket_ref_cleanup(struct sal_socket **sock)
+{
+    if (sock == NULL || *sock == NULL) {
+        return;
+    }
+
+    sal_lock();
+    if ((*sock)->active_ops > 0U) {
+        (*sock)->active_ops--;
+    }
+    sal_unlock();
+    *sock = NULL;
+}
+
+static bool sal_socket_wait_idle(struct sal_socket *sock, uint32_t timeout_ms)
+{
+    uint32_t waited_ms = 0U;
+
+    if (sock == NULL) {
+        return true;
+    }
+
+    while (waited_ms < timeout_ms) {
+        uint16_t active_ops;
+
+        sal_lock();
+        active_ops = sock->active_ops;
+        sal_unlock();
+        if (active_ops == 0U) {
+            return true;
+        }
+        lisa_thread_mdelay(1);
+        waited_ms++;
+    }
+
+    return false;
+}
+
+static int sal_socket_close_pending(int socket, struct sal_socket *sock)
+{
+    sal_lock();
+    if (sal_get_socket(socket) == sock && sock->closing == SAL_SOCKET_CLOSING) {
+        sock->closing = SAL_SOCKET_CLOSE_PENDING;
+    }
+    sal_unlock();
+    errno = ETIMEDOUT;
+    LOG_E("Timed out waiting for active operations on socket %d", socket);
+    return -1;
+}
+
 #define IS_SOCKET_PROTO_TLS(sock) (((sock)->protocol == PROTOCOL_TLS) || \
                                    ((sock)->protocol == PROTOCOL_DTLS))
 #define SAL_SOCKOPS_PROTO_TLS_VALID(sock, name) (proto_tls && (proto_tls->ops->name) && IS_SOCKET_PROTO_TLS(sock))
@@ -111,11 +172,22 @@ static struct sal_netdev_res_table sal_dev_res_tbl[SAL_SOCKETS_NUM];
 #define SAL_SOCKET_OBJ_GET(sock, socket) \
     do                                   \
     {                                    \
+        sal_lock();                       \
         (sock) = sal_get_socket(socket); \
         if ((sock) == NULL)           \
         {                                \
+            sal_unlock();                \
             return -1;                   \
         }                                \
+        if ((sock)->closing != SAL_SOCKET_OPEN) \
+        {                                \
+            (sock) = NULL;                \
+            sal_unlock();                \
+            errno = EBADF;                \
+            return -1;                   \
+        }                                \
+        (sock)->active_ops++;             \
+        sal_unlock();                     \
     } while (0)
 
 /* Removed netdev_is_up check - allow operations during initialization */
@@ -622,6 +694,7 @@ static int socket_new(void)
     sock->magic = SAL_SOCKET_MAGIC;
     sock->netdev = NULL;
     sock->user_data = NULL;
+    sock->closing = SAL_SOCKET_OPEN;
 #ifdef SAL_USING_TLS
     sock->user_data_tls = NULL;
 #endif
@@ -659,7 +732,7 @@ static void socket_delete(int socket)
 int sal_accept(int socket, struct sockaddr *addr, socklen_t *addrlen)
 {
     int new_socket;
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
     /* get the socket object by socket descriptor */
@@ -737,7 +810,7 @@ static bool sal_sockaddr_is_any_v4(const struct sockaddr *name)
 
 int sal_bind(int socket, const struct sockaddr *name, socklen_t namelen)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     netdev_ip_addr_t input_ipaddr;
     bool bind_any_addr = false;
@@ -813,7 +886,7 @@ int sal_bind(int socket, const struct sockaddr *name, socklen_t namelen)
 
 int sal_shutdown(int socket, int how)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     int error = 0;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
@@ -848,7 +921,7 @@ int sal_shutdown(int socket, int how)
 
 int sal_getpeername(int socket, struct sockaddr *name, socklen_t *namelen)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
     /* get the socket object by socket descriptor */
@@ -862,7 +935,7 @@ int sal_getpeername(int socket, struct sockaddr *name, socklen_t *namelen)
 
 int sal_getsockname(int socket, struct sockaddr *name, socklen_t *namelen)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
     /* get socket object by socket descriptor */
@@ -876,7 +949,7 @@ int sal_getsockname(int socket, struct sockaddr *name, socklen_t *namelen)
 
 int sal_getsockopt(int socket, int level, int optname, void *optval, socklen_t *optlen)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
     /* get the socket object by socket descriptor */
@@ -890,7 +963,7 @@ int sal_getsockopt(int socket, int level, int optname, void *optval, socklen_t *
 
 int sal_setsockopt(int socket, int level, int optname, const void *optval, socklen_t optlen)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
 
     /* get the socket object by socket descriptor */
@@ -937,7 +1010,7 @@ int sal_setsockopt(int socket, int level, int optname, const void *optval, sockl
 
 int sal_connect(int socket, const struct sockaddr *name, socklen_t namelen)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     int ret;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
@@ -967,7 +1040,7 @@ int sal_connect(int socket, const struct sockaddr *name, socklen_t namelen)
 
 int sal_listen(int socket, int backlog)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
     /* get the socket object by socket descriptor */
@@ -981,7 +1054,7 @@ int sal_listen(int socket, int backlog)
 
 int sal_sendmsg(int socket, const struct msghdr *message, int flags)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
     /* get the socket object by socket descriptor */
@@ -1014,7 +1087,7 @@ int sal_sendmsg(int socket, const struct msghdr *message, int flags)
 
 int sal_recvmsg(int socket, struct msghdr *message, int flags)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
     /* get the socket object by socket descriptor */
@@ -1048,7 +1121,7 @@ int sal_recvmsg(int socket, struct msghdr *message, int flags)
 int sal_recvfrom(int socket, void *mem, size_t len, int flags,
                  struct sockaddr *from, socklen_t *fromlen)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
     /* get the socket object by socket descriptor */
@@ -1082,7 +1155,7 @@ int sal_recvfrom(int socket, void *mem, size_t len, int flags,
 int sal_sendto(int socket, const void *dataptr, size_t size, int flags,
                const struct sockaddr *to, socklen_t tolen)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
     /* get the socket object by socket descriptor */
@@ -1175,8 +1248,8 @@ int sal_socket(int domain, int type, int protocol)
 int sal_socketpair(int domain, int type, int protocol, int *fds)
 {
     int unix_fd[2];
-    struct sal_socket *socka;
-    struct sal_socket *sockb;
+    struct sal_socket *socka __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
+    struct sal_socket *sockb __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
     if (domain == AF_UNIX)
@@ -1206,6 +1279,11 @@ int sal_closesocket(int socket)
 {
     struct sal_socket *sock;
     struct sal_proto_family *pf;
+    struct netdev *netdev;
+    void *user_data;
+#ifdef SAL_USING_TLS
+    void *user_data_tls;
+#endif
     int error = 0;
     // LOG_I("%d, %s---\r\n", __LINE__, __func__);
 
@@ -1215,23 +1293,80 @@ int sal_closesocket(int socket)
         return -1;
     }
 
-    /* get the socket object by socket descriptor */
+    /* Claim the SAL descriptor before calling into the backend.  lwIP is
+     * built without LWIP_NETCONN_FULLDUPLEX, so two concurrent close calls
+     * on the same descriptor can both free the same TCP PCB. */
+    sal_lock();
     sock = sal_get_socket(socket);
     if (sock == NULL) {
+        sal_unlock();
         LOG_W("Socket %d already closed or invalid", socket);
         return -1;
     }
+    if (sock->closing == SAL_SOCKET_CLOSING) {
+        sal_unlock();
+        LOG_W("Socket %d close already in progress", socket);
+        errno = EALREADY;
+        return -1;
+    }
+
+    /* OPEN starts a close; CLOSE_PENDING resumes one that previously timed
+     * out.  Both states reject new operations through SAL_SOCKET_OBJ_GET. */
+    sock->closing = SAL_SOCKET_CLOSING;
 
     /* clsoesocket operation not need to vaild network interface status */
     /* valid the network interface socket opreation */
-    SAL_NETDEV_SOCKETOPS_VALID(sock->netdev, pf, closesocket);
+    netdev = sock->netdev;
+    if (netdev == NULL || netdev->sal_user_data == NULL) {
+        sal_unlock();
+        /* The SAL descriptor was claimed above, but there is no backend left
+         * to close.  Reclaim the descriptor so a transiently invalid netdev
+         * cannot exhaust the global socket table. */
+        if (!sal_socket_wait_idle(sock, SAL_SOCKET_CLOSE_WAIT_MS)) {
+            return sal_socket_close_pending(socket, sock);
+        }
+        socket_delete(socket);
+        return -1;
+    }
+    pf = (struct sal_proto_family *)netdev->sal_user_data;
+    if (pf->skt_ops == NULL || pf->skt_ops->closesocket == NULL) {
+        sal_unlock();
+        /* No protocol close callback is available; still release the SAL
+         * handle because its backend cannot be closed through this layer. */
+        if (!sal_socket_wait_idle(sock, SAL_SOCKET_CLOSE_WAIT_MS)) {
+            return sal_socket_close_pending(socket, sock);
+        }
+        socket_delete(socket);
+        return -1;
+    }
+    user_data = sock->user_data;
+#ifdef SAL_USING_TLS
+    user_data_tls = sock->user_data_tls;
+#endif
+    sal_unlock();
 
-    if (pf->skt_ops->closesocket((int)(size_t)sock->user_data) == 0)
+    /* Wake backend calls that acquired a reference before closing was
+     * claimed.  In particular, lwIP recv/accept may otherwise wait forever
+     * for close while close waits for active_ops. */
+    if (pf->skt_ops->shutdown != NULL &&
+        pf->skt_ops->shutdown((int)(size_t)user_data, SHUT_RDWR) != 0) {
+        LOG_W("Protocol shutdown could not wake socket %d", socket);
+    }
+
+    /* A backend without shutdown support (currently the AT netdev) must let
+     * its bounded I/O call return naturally.  Never free the SAL entry while
+     * such a call still owns a reference. */
+    if (!sal_socket_wait_idle(sock, SAL_SOCKET_CLOSE_WAIT_MS)) {
+        return sal_socket_close_pending(socket, sock);
+    }
+
+    if (pf->skt_ops->closesocket((int)(size_t)user_data) == 0)
     {
 #ifdef SAL_USING_TLS
-        if (SAL_SOCKOPS_PROTO_TLS_VALID(sock, closesocket))
+        if (proto_tls && proto_tls->ops->closesocket &&
+            IS_SOCKET_PROTO_TLS(sock))
         {
-            if (proto_tls->ops->closesocket(sock->user_data_tls) < 0)
+            if (proto_tls->ops->closesocket(user_data_tls) < 0)
             {
                 LOG_E("TLS closesocket failed for socket %d", socket);
                 error = -1;
@@ -1265,7 +1400,7 @@ int sal_ioctlsocket(int socket, long cmd, void *arg)
 {
     struct netdev *netdev = NULL;
     struct netdev *cur_netdev_list = netdev_list;
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     struct sockaddr_in *addr_in = NULL;
     struct sockaddr *addr = NULL;
@@ -1590,7 +1725,7 @@ int sal_ioctlsocket(int socket, long cmd, void *arg)
 #ifdef SAL_USING_POSIX
 int sal_poll(struct dfs_file *file, struct rt_pollreq *req)
 {
-    struct sal_socket *sock;
+    struct sal_socket *sock __attribute__((cleanup(sal_socket_ref_cleanup))) = NULL;
     struct sal_proto_family *pf;
     int socket = (int)(size_t)file->vnode->data;
 

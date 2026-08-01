@@ -147,8 +147,15 @@ typedef struct {
                            uint32_t pts_ms,
                            void *user);
 
-    /* 可选：renderer 关闭时调用 */
+    /* 可选：音频工作线程退出后调用，用于 renderer 资源收尾。 */
     void (*stop)(av_render_t *render, void *user);
+
+    /* 可选：关闭时唤醒可能阻塞在设备写入上的音频线程，并让关闭后
+     * 才进入的 write_pcm_s16le 立即返回。
+     * 追加在结构体末尾，保持旧版按位置初始化的 stop 成员兼容。
+     * 自定义 renderer 若实现 abort，必须同时实现 stop；未实现 abort 时
+     * close 不会提前调用 stop，阻塞中的 write 必须自行有界返回。 */
+    void (*abort)(av_render_t *render, void *user);
 } av_render_audio_renderer_ops_t;
 
 typedef struct {

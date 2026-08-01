@@ -329,8 +329,17 @@ int HTTPC_read(HTTPParameters *ClientParams,VOID *pBuffer, UINT32 toRead, UINT32
 int HTTPC_close(HTTPParameters *ClientParams)
 {
 	UINT32 nRetCode = 0 ;
-	HTTP_SESSION_HANDLE pSession = ClientParams->pHTTP;
-	nRetCode = HTTPClientCloseRequest(&pSession);
+	if (ClientParams == NULL) {
+		return HTTP_CLIENT_ERROR_INVALID_HANDLE;
+	}
+	if (ClientParams->pHTTP == 0U) {
+		HTTPC_remove_callback_func(ClientParams);
+		return HTTP_CLIENT_SUCCESS;
+	}
+
+	/* Pass the owning handle to HTTPClientCloseRequest so it is cleared
+	 * atomically with the session free.  This makes repeated cleanup safe. */
+	nRetCode = HTTPClientCloseRequest(&ClientParams->pHTTP);
 
 	HTTPC_remove_callback_func(ClientParams);
 	return nRetCode;

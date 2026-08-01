@@ -1,4 +1,6 @@
 #include <stdio.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "acomp_stream_ipc.h"
@@ -8,34 +10,61 @@
 #include "lisa_log.h"
 
 #define CACHE_LINE_SIZE (32)
-                                                                   
-static void stream_notify(struct virtqueue *vqa){
 
-    struct acomp_device* dev;
+static bool stream_update_layout(uint32_t mem_size,
+                                 uint32_t *update_offset,
+                                 uint32_t *alloc_size)
+{
+    uint32_t offset;
+
+    if (update_offset == NULL ||
+        mem_size > UINT32_MAX - (CACHE_LINE_SIZE - 1U)) {
+        return false;
+    }
+
+    offset = (mem_size + CACHE_LINE_SIZE - 1U) & ~(CACHE_LINE_SIZE - 1U);
+    if (offset > UINT32_MAX - (uint32_t)sizeof(acomp_ipc_stream_update_t)) {
+        return false;
+    }
+
+    *update_offset = offset;
+    if (alloc_size != NULL) {
+        *alloc_size = offset + (uint32_t)sizeof(acomp_ipc_stream_update_t);
+    }
+    return true;
+}
+
+static void stream_notify(struct virtqueue *vqa)
+{
     acomp_stream_t *stream;
-    acomp_stream_channel_t* channel;
+    acomp_stream_channel_t *channel;
     acomp_ipc_stream_update_t *ipc_desc;
-    int ret;
+    uint32_t update_offset;
 
     channel = vqa->priv;
     stream = channel->priv;
-
-    ipc_desc = psram_malloc_align(CACHE_LINE_SIZE, sizeof(acomp_ipc_stream_update_t));
-    if(ipc_desc == NULL){
-        LISA_LOGE(TAG,"[%s %d] psram_malloc_align failed",__FUNCTION__,__LINE__);
+    if (channel->shared_mem_ptr == NULL || channel->shared_mem_size == 0U) {
+        LISA_LOGE(TAG, "stream update descriptor is unavailable");
         return;
     }
+    if (!stream_update_layout(channel->shared_mem_size, &update_offset, NULL)) {
+        LISA_LOGE(TAG, "invalid stream update descriptor layout");
+        return;
+    }
+    ipc_desc = (acomp_ipc_stream_update_t *)
+        ((uint8_t *)channel->shared_mem_ptr + update_offset);
+
     ipc_desc->index = channel->idx;
 
-    ret = acomp_ipc_build_frame_send_sync( stream->dev_index,
-                                    ACOMP_CONTEXT_IPC_GLB_CONTROL| IPC_HEADER_REQ_REPALY,
-                                    ACOMP_IPC_CMD_STREAM_UPDATE,
-                                    0,
-                                    ipc_desc,
-                                    sizeof(acomp_ipc_stream_update_t));   
-
-    psram_free(ipc_desc);
-    // LISA_LOGI(TAG,"[%s %d]ret:%d",__FUNCTION__,__LINE__,ret);  
+    /* send_sync flushes the descriptor cache range before publishing its
+     * address to the peer. */
+    (void)acomp_ipc_build_frame_send_sync(stream->dev_index,
+                                          ACOMP_CONTEXT_IPC_GLB_CONTROL |
+                                              IPC_HEADER_REQ_REPALY,
+                                          ACOMP_IPC_CMD_STREAM_UPDATE,
+                                          0,
+                                          ipc_desc,
+                                          sizeof(*ipc_desc));
 }
 
 acomp_stream_channel_t* acomp_stream_ipc_channel_create(acomp_stream_t* stream,uint32_t chn,uint32_t dev_index,acomp_stream_chn_create_desc_t *desc){
@@ -68,7 +97,20 @@ acomp_stream_channel_t* acomp_stream_ipc_channel_create(acomp_stream_t* stream,u
         return NULL;
     }
 
-    mem_ptr = psram_malloc_align(chn_desc.ring.align, mem_size);
+    uint32_t update_offset;
+    uint32_t alloc_size;
+    if (!stream_update_layout(mem_size, &update_offset, &alloc_size)) {
+        LISA_LOGE(TAG, "Stream memory layout overflow: %u", mem_size);
+        return NULL;
+    }
+    /* The update descriptor starts at a cache-line-aligned offset from the
+     * shared ring.  Keep the base at least cache-line aligned even if the
+     * ring implementation later requests a smaller alignment. */
+    uint32_t shared_mem_align = chn_desc.ring.align;
+    if (shared_mem_align < CACHE_LINE_SIZE) {
+        shared_mem_align = CACHE_LINE_SIZE;
+    }
+    mem_ptr = psram_malloc_align(shared_mem_align, alloc_size);
     if (mem_ptr == NULL) {
         LISA_LOGE(TAG, "Failed to allocate stream memory");
         return NULL;
@@ -86,6 +128,12 @@ acomp_stream_channel_t* acomp_stream_ipc_channel_create(acomp_stream_t* stream,u
     }
     channel->shared_mem_ptr = mem_ptr;
     channel->shared_mem_size = mem_size;
+
+    /* The IPC peer dereferences this address after the request is sent, so
+     * keep the update descriptor in shared PSRAM for the channel lifetime. */
+    acomp_ipc_stream_update_t *update_desc = (acomp_ipc_stream_update_t *)
+        (mem_ptr + update_offset);
+    memset(update_desc, 0, sizeof(*update_desc));
 
     ipc_desc = psram_malloc_align(chn_desc.ring.align, sizeof(acomp_ipc_stream_create_desc_t));
     if (ipc_desc == NULL) {

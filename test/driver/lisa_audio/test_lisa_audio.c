@@ -282,7 +282,32 @@ void test_audio_invalid_parameters(void)
 {
     TEST_ASSERT_EQUAL_INT(LISA_DEVICE_ERR_INVALID, lisa_audio_record_config(g_audio_dev, NULL));
     TEST_ASSERT_EQUAL_INT(LISA_DEVICE_ERR_INVALID, lisa_audio_play_config(g_audio_dev, NULL));
+    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_ERR_INVALID, lisa_audio_play_get_buffer(g_audio_dev, NULL, 0));
     TEST_ASSERT_EQUAL_INT(LISA_DEVICE_ERR_INVALID, lisa_audio_set_phase_compensation(g_audio_dev, NULL));
+}
+
+void test_audio_stop_without_start_is_idempotent(void)
+{
+    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK, audio_configure_record());
+    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK, lisa_audio_record_stop(g_audio_dev));
+    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK, lisa_audio_record_stop(g_audio_dev));
+
+    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK, audio_configure_play());
+    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK, lisa_audio_play_stop(g_audio_dev));
+    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK, lisa_audio_play_stop(g_audio_dev));
+}
+
+void test_audio_play_prefill_after_stop(void)
+{
+    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK, audio_configure_play());
+    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK, lisa_audio_play_stop(g_audio_dev));
+
+    fill_play_buffer();
+    TEST_ASSERT_EQUAL_INT(PLAY_TEST_SAMPLES,
+                          lisa_audio_play_write(g_audio_dev, g_play_buffer,
+                                                PLAY_TEST_SAMPLES));
+    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK, lisa_audio_play_start(g_audio_dev));
+    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK, lisa_audio_play_stop(g_audio_dev));
 }
 
 void test_audio_unregister_callback(void)
@@ -551,6 +576,8 @@ int main(void)
     RUN_TEST(test_audio_play_reconfig, __LINE__);
     RUN_TEST(test_audio_phase_compensation, __LINE__);
     RUN_TEST(test_audio_invalid_parameters, __LINE__);
+    RUN_TEST(test_audio_stop_without_start_is_idempotent, __LINE__);
+    RUN_TEST(test_audio_play_prefill_after_stop, __LINE__);
 
     /* 8K 采样率测试 */
     RUN_TEST(test_audio_record_8k_sample_rate, __LINE__);

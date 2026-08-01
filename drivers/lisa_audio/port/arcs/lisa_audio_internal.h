@@ -46,6 +46,9 @@ typedef struct {
     int current_index;
 
     bool is_running;
+    volatile bool callback_enabled;
+    volatile bool dma_active;
+    volatile uint32_t callback_inflight;
     bool initialized;
     bool adc_initialized;
 } lisa_audio_record_priv_t;
@@ -86,6 +89,14 @@ typedef struct {
     /* 状态机 */
     play_state_t state;
     EventGroupHandle_t event;
+    volatile bool callback_enabled;
+    volatile bool abort_requested;
+    volatile bool closing;
+    volatile uint32_t write_generation;
+    volatile uint32_t active_writers;
+    volatile bool dma_active;
+    volatile uint32_t callback_inflight;
+    bool dac_initialized;
 
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
     /* Echo feature fields */
@@ -113,4 +124,5 @@ int arcs_audio_play_deinit(lisa_audio_play_priv_t *priv);
 int arcs_audio_play_config(lisa_audio_play_priv_t *priv, const lisa_audio_play_config_t *config);
 int arcs_audio_play_write(lisa_audio_play_priv_t *priv, const void *buffer, uint32_t samples);
 int arcs_audio_play_get_buffer(lisa_audio_play_priv_t *priv, void **buffer, uint32_t timeout_ms);
+int arcs_audio_play_release_buffer(lisa_audio_play_priv_t *priv, void *buffer);
 int arcs_audio_play_control(lisa_audio_play_priv_t *priv, uint32_t cmd, void *arg);

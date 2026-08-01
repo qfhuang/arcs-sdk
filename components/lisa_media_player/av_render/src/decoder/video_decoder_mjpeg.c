@@ -5,6 +5,8 @@
 #include "av_render_internal.h"
 
 #include <errno.h>
+#include <limits.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -39,14 +41,25 @@ typedef struct {
     void *free_user;
 } mjpeg_pkt_t;
 
+#if AV_RENDER_HAVE_JPEGLIB
+typedef struct {
+    struct jpeg_error_mgr pub;
+    jmp_buf jump_buffer;
+} mjpeg_jpeg_error_t;
+
+static void mjpeg_jpeg_error_exit(j_common_ptr cinfo)
+{
+    mjpeg_jpeg_error_t *err = (mjpeg_jpeg_error_t *)cinfo->err;
+
+    longjmp(err->jump_buffer, 1);
+}
+#endif
+
 static void rgb565_pool_release(void *data, void *user)
 {
     av_render_t *r = (av_render_t *)user;
-    if (!data) {
-        return;
-    }
-    if (!r || !r->video_rgb_pool_q || r->should_stop) {
-        /* 池化内存：如果缓存池已释放（closing），直接丢弃 */
+
+    if (!data || !r || !r->video_rgb_pool_q || r->should_stop) {
         return;
     }
 
@@ -87,7 +100,12 @@ static int rgb565_pool_init_if_needed(av_render_t *r, uint16_t w, uint16_t h)
             slots = (uint16_t)want;
         }
     }
-    const uint32_t slot_size = (uint32_t)w * (uint32_t)h * 2U;
+    size_t required_slot_size = (size_t)w * (size_t)h * 2U;
+    if (required_slot_size > UINT32_MAX ||
+        required_slot_size > UINT32_MAX / slots) {
+        return -EMSGSIZE;
+    }
+    const uint32_t slot_size = (uint32_t)required_slot_size;
     const uint32_t pool_size = (uint32_t)slots * slot_size;
 
     uint8_t *mem = (uint8_t *)lisa_mem_alloc(pool_size);
@@ -180,15 +198,34 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
     return -ENOTSUP;
 #else
     struct jpeg_decompress_struct cinfo;
-    struct jpeg_error_mgr jerr;
+    mjpeg_jpeg_error_t jerr;
     JSAMPROW row_pointer[1];
+    uint8_t *volatile rgb = NULL;
+    bool volatile from_pool = false;
+    bool volatile decompressor_created = false;
 
     if (out_from_pool) {
         *out_from_pool = false;
     }
 
-    cinfo.err = jpeg_std_error(&jerr);
+    memset(&cinfo, 0, sizeof(cinfo));
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = mjpeg_jpeg_error_exit;
+    if (setjmp(jerr.jump_buffer) != 0) {
+        if (decompressor_created) {
+            jpeg_destroy_decompress(&cinfo);
+        }
+        if (rgb) {
+            if (from_pool) {
+                rgb565_pool_release((uint8_t *)rgb, r);
+            } else {
+                lisa_mem_free((uint8_t *)rgb);
+            }
+        }
+        return -EBADMSG;
+    }
     jpeg_create_decompress(&cinfo);
+    decompressor_created = true;
     jpeg_mem_src(&cinfo, jpeg_data, jpeg_size);
 
     if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
@@ -207,16 +244,21 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
     /* 在开始解压前先计算输出尺寸 */
     jpeg_calc_output_dimensions(&cinfo);
 
+    if (cinfo.output_width == 0U || cinfo.output_height == 0U ||
+        cinfo.output_width > UINT16_MAX || cinfo.output_height > UINT16_MAX ||
+        (size_t)cinfo.output_width >
+            SIZE_MAX / (size_t)cinfo.output_height / 2U) {
+        jpeg_destroy_decompress(&cinfo);
+        return -EMSGSIZE;
+    }
     uint16_t w = (uint16_t)cinfo.output_width;
     uint16_t h = (uint16_t)cinfo.output_height;
     size_t out_size = (size_t)w * (size_t)h * 2;
 
-    uint8_t *rgb = NULL;
-    bool from_pool = false;
-
     /* 优先使用缓存池 buffer，避免每帧分配/释放 */
-    if (r && r->cfg.display_dev && r->video_stream_set && r->video_info.width == w && r->video_info.height == h) {
-        if (rgb565_pool_init_if_needed(r, w, h) == 0 && r->video_rgb_pool_q) {
+    if (r && r->video_stream_set && r->video_info.width == w && r->video_info.height == h) {
+        int pool_ret = rgb565_pool_init_if_needed(r, w, h);
+        if (pool_ret == 0 && r->video_rgb_pool_q) {
             rgb = (uint8_t *)rgb565_pool_take(r);
             if (rgb) {
                 from_pool = true;
@@ -224,12 +266,12 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
         }
     }
 
+    /* A temporarily exhausted pool must not drop an otherwise decodable frame. */
     if (!rgb) {
         rgb = (uint8_t *)lisa_mem_alloc(out_size);
     }
 
     if (!rgb) {
-        jpeg_finish_decompress(&cinfo);
         jpeg_destroy_decompress(&cinfo);
         return -ENOMEM;
     }
@@ -245,7 +287,7 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
     jpeg_finish_decompress(&cinfo);
     jpeg_destroy_decompress(&cinfo);
 
-    *out_rgb = rgb;
+    *out_rgb = (uint8_t *)rgb;
     *out_w = w;
     *out_h = h;
     if (out_from_pool) {
@@ -407,12 +449,13 @@ static void vdec_thread_entry(void *arg)
     }
 
     if (r) {
-        r->video_codec_thread_exited = true;
         if (r->state_lock) {
             lisa_mutex_lock(r->state_lock, LISA_WAIT_FOREVER);
+            r->video_codec_thread_exited = true;
             r->video_codec_thread = NULL;
             lisa_mutex_unlock(r->state_lock);
         } else {
+            r->video_codec_thread_exited = true;
             r->video_codec_thread = NULL;
         }
     }
@@ -535,11 +578,6 @@ void av_render_mjpeg_close(av_render_t *r)
 {
     if (!r) {
         return;
-    }
-    /* 线程通过 av_render_close() 设置 r->should_stop 的方式停止 */
-    if (r->video_codec_thread) {
-        lisa_thread_delete(r->video_codec_thread);
-        r->video_codec_thread = NULL;
     }
     if (r->video_codec_q) {
         while (lisa_queue_waiting(r->video_codec_q) > 0) {

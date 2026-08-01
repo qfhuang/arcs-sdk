@@ -336,8 +336,10 @@ static int netdev_at_setsockopt(int socket, int level, int optname,
 
 static int netdev_at_shutdown(int socket, int how)
 {
-    
-    return 0;
+    (void)socket;
+    (void)how;
+    errno = EOPNOTSUPP;
+    return -1;
 }
 
 static int netdev_at_getpeername(int socket, struct sockaddr *name, socklen_t *namelen)

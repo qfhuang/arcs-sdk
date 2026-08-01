@@ -52,6 +52,85 @@ typedef struct {
     uint64_t decoded_frames_total; /* 以“每声道采样帧”为单位累计 */
 } mp3_state_t;
 
+#define MP3_FRAME_HEADER_SIZE 4U
+
+static void mp3_consume_bytes(mp3_state_t *st, size_t count)
+{
+    if (!st || count == 0U) {
+        return;
+    }
+    if (count >= st->bs_len) {
+        st->bs_len = 0U;
+        return;
+    }
+    memmove(st->bs, &st->bs[count], st->bs_len - count);
+    st->bs_len -= count;
+}
+
+static int mp3_get_frame_length(const uint8_t *data, size_t length,
+                                size_t *frame_length)
+{
+    static const uint16_t mpeg1_l3_bitrates[] = {
+        0U, 32U, 40U, 48U, 56U, 64U, 80U, 96U,
+        112U, 128U, 160U, 192U, 224U, 256U, 320U,
+    };
+    static const uint16_t mpeg2_l3_bitrates[] = {
+        0U, 8U, 16U, 24U, 32U, 40U, 48U, 56U,
+        64U, 80U, 96U, 112U, 128U, 144U, 160U,
+    };
+    static const uint32_t mpeg1_sample_rates[] = {44100U, 48000U, 32000U};
+    uint32_t header;
+    uint32_t version;
+    uint32_t layer;
+    uint32_t bitrate_index;
+    uint32_t sample_rate_index;
+    uint32_t bitrate_kbps;
+    uint32_t sample_rate;
+    uint32_t coefficient;
+    uint32_t padding;
+
+    if (!data || !frame_length) {
+        return -EINVAL;
+    }
+    if (length < MP3_FRAME_HEADER_SIZE) {
+        return -EAGAIN;
+    }
+
+    header = ((uint32_t)data[0] << 24U) | ((uint32_t)data[1] << 16U) |
+             ((uint32_t)data[2] << 8U) | (uint32_t)data[3];
+    version = (header >> 19U) & 0x03U;
+    layer = (header >> 17U) & 0x03U;
+    bitrate_index = (header >> 12U) & 0x0FU;
+    sample_rate_index = (header >> 10U) & 0x03U;
+    padding = (header >> 9U) & 0x01U;
+
+    /* Free-format Layer III (bitrate index 0) has no derivable frame length
+     * and is intentionally unsupported by this streaming decoder. */
+    if ((header & 0xFFE00000U) != 0xFFE00000U || version == 1U ||
+        layer != 1U || bitrate_index == 0U || bitrate_index == 15U ||
+        sample_rate_index == 3U) {
+        return -EINVAL;
+    }
+
+    if (version == 3U) {
+        bitrate_kbps = mpeg1_l3_bitrates[bitrate_index];
+        sample_rate = mpeg1_sample_rates[sample_rate_index];
+        coefficient = 144000U;
+    } else {
+        bitrate_kbps = mpeg2_l3_bitrates[bitrate_index];
+        sample_rate = mpeg1_sample_rates[sample_rate_index] /
+                      (version == 2U ? 2U : 4U);
+        coefficient = 72000U;
+    }
+    if (bitrate_kbps == 0U || sample_rate == 0U) {
+        return -EINVAL;
+    }
+
+    *frame_length = ((size_t)coefficient * bitrate_kbps) / sample_rate +
+                    padding;
+    return *frame_length >= MP3_FRAME_HEADER_SIZE ? 0 : -EINVAL;
+}
+
 static void mp3_state_reset_pts(mp3_state_t *st)
 {
     if (!st) {
@@ -157,12 +236,13 @@ static void adec_thread_entry(void *arg)
     int init_ret = mp3_state_init(&st);
     if (init_ret != 0) {
         LISA_LOGE(LOG_TAG, "mp3 state init failed: %d", init_ret);
-        r->audio_codec_thread_exited = true;
         if (r->state_lock) {
             lisa_mutex_lock(r->state_lock, LISA_WAIT_FOREVER);
+            r->audio_codec_thread_exited = true;
             r->audio_codec_thread = NULL;
             lisa_mutex_unlock(r->state_lock);
         } else {
+            r->audio_codec_thread_exited = true;
             r->audio_codec_thread = NULL;
         }
         return;
@@ -229,48 +309,83 @@ static void adec_thread_entry(void *arg)
 
         /* 尽可能多地解码输出 */
         while (!r->should_stop && st.bs_len > 0) {
+            int sync_offset = MP3FindSyncWord((unsigned char *)st.bs,
+                                              (int)st.bs_len);
+            if (sync_offset < 0) {
+                /* Keep enough tail bytes for a header split across packets. */
+                if (st.bs_len > MP3_FRAME_HEADER_SIZE - 1U) {
+                    size_t keep = MP3_FRAME_HEADER_SIZE - 1U;
+
+                    memmove(st.bs, &st.bs[st.bs_len - keep], keep);
+                    st.bs_len = keep;
+                }
+                break;
+            }
+            if (sync_offset > 0) {
+                mp3_consume_bytes(&st, (size_t)sync_offset);
+            }
+
+            size_t frame_length = 0U;
+            int header_ret = mp3_get_frame_length(st.bs, st.bs_len,
+                                                  &frame_length);
+            if (header_ret == -EAGAIN ||
+                (header_ret == 0 && st.bs_len < frame_length)) {
+                break;
+            }
+            if (header_ret != 0) {
+                mp3_consume_bytes(&st, 1U);
+                continue;
+            }
+
             unsigned char *inbuf = (unsigned char *)st.bs;
-            int bytes_left = (int)st.bs_len;
+            int bytes_left = (int)frame_length;
 
             /* 最坏情况下的输出采样数：MAX_NSAMP * MAX_NGRAN * MAX_NCHAN */
             int16_t pcm[MAX_NSAMP * MAX_NGRAN * MAX_NCHAN];
             int dec_ret = MP3Decode(st.dec, &inbuf, &bytes_left, pcm, 0);
 
-            if (dec_ret == ERR_MP3_INDATA_UNDERFLOW || dec_ret == ERR_MP3_MAINDATA_UNDERFLOW) {
-                /* 数据不够：需要更多字节 */
-                break;
+            if (dec_ret == ERR_MP3_INDATA_UNDERFLOW) {
+                if (should_log_every(&last_err_log_ms, 1000)) {
+                    LISA_LOGW(LOG_TAG,
+                              "mp3 frame underflow len=%u left=%d",
+                              (unsigned)frame_length, bytes_left);
+                }
+                /* A complete frame was supplied, so waiting for more bytes
+                 * would retry the same invalid header forever. Resynchronize
+                 * from the next byte instead. */
+                mp3_consume_bytes(&st, 1U);
+                continue;
+            }
+            if (dec_ret == ERR_MP3_MAINDATA_UNDERFLOW) {
+                /* A complete frame can still lack reservoir data at stream start. */
+                mp3_consume_bytes(&st, frame_length);
+                if (should_log_every(&last_err_log_ms, 1000)) {
+                    LISA_LOGW(LOG_TAG,
+                              "mp3 reservoir underflow, skipped frame len=%u",
+                              (unsigned)frame_length);
+                }
+                continue;
             }
 
             if (dec_ret != ERR_MP3_NONE) {
-                /* 解码失败：尝试重同步（寻找下一处 sync word） */
-                int off = MP3FindSyncWord((unsigned char *)st.bs, (int)st.bs_len);
-
                 if (should_log_every(&last_err_log_ms, 1000)) {
-                    LISA_LOGW(LOG_TAG, "mp3 decode err=%d bs_len=%u sync_off=%d", dec_ret, (unsigned)st.bs_len, off);
+                    LISA_LOGW(LOG_TAG,
+                              "mp3 decode err=%d frame_len=%u bs_len=%u",
+                              dec_ret, (unsigned)frame_length,
+                              (unsigned)st.bs_len);
                 }
-
-                if (off > 0 && (size_t)off < st.bs_len) {
-                    memmove(st.bs, &st.bs[off], st.bs_len - (size_t)off);
-                    st.bs_len -= (size_t)off;
-                    continue;
-                }
-                if (off == 0 && st.bs_len > 1) {
-                    /* sync word 在开头但仍失败：丢 1 字节继续找，避免卡死在同一位置。 */
-                    memmove(st.bs, &st.bs[1], st.bs_len - 1);
-                    st.bs_len -= 1;
-                    continue;
-                }
-                /* 无法重同步：清空缓存 */
-                st.bs_len = 0;
-                break;
+                mp3_consume_bytes(&st, frame_length);
+                continue;
             }
 
             MP3FrameInfo fi;
             MP3GetLastFrameInfo(st.dec, &fi);
 
             if (fi.outputSamps <= 0) {
-                /* 没有产生输出：避免死循环 */
-                break;
+                /* The decoder accepted this complete frame but produced no
+                 * PCM.  Consume it so the next packet cannot retry forever. */
+                mp3_consume_bytes(&st, frame_length);
+                continue;
             }
 
             /* 若缺少流信息，尝试从解码出的帧信息中补全 */
@@ -281,24 +396,7 @@ static void adec_thread_entry(void *arg)
                 r->audio_info.channels = (uint16_t)fi.nChans;
             }
 
-            /* 消耗输入字节：inbuf 已前移，bytes_left 表示剩余字节数 */
-            size_t consumed = (size_t)((uint8_t *)inbuf - st.bs);
-            if (consumed > st.bs_len) {
-                consumed = st.bs_len;
-            }
-            if (bytes_left < 0) {
-                bytes_left = 0;
-            }
-            if ((size_t)bytes_left > st.bs_len) {
-                bytes_left = (int)st.bs_len;
-            }
-
-            if (bytes_left > 0 && (size_t)bytes_left <= st.bs_len) {
-                memmove(st.bs, &st.bs[consumed], (size_t)bytes_left);
-                st.bs_len = (size_t)bytes_left;
-            } else {
-                st.bs_len = 0;
-            }
+            mp3_consume_bytes(&st, frame_length);
 
             /* 计算本次输出 PCM chunk 的 PTS */
             uint32_t pcm_pts = calc_pcm_pts_ms(r, &st);
@@ -310,7 +408,6 @@ static void adec_thread_entry(void *arg)
             }
             uint32_t frames = (uint32_t)fi.outputSamps / (uint32_t)ch;
             st.decoded_frames_total += (uint64_t)frames;
-
             /* 把 PCM 推给音频渲染线程 */
             (void)push_pcm_to_audio_q(r, pcm, (uint32_t)fi.outputSamps, pcm_pts);
 
@@ -324,12 +421,13 @@ static void adec_thread_entry(void *arg)
     mp3_state_free(&st);
 
     if (r) {
-        r->audio_codec_thread_exited = true;
         if (r->state_lock) {
             lisa_mutex_lock(r->state_lock, LISA_WAIT_FOREVER);
+            r->audio_codec_thread_exited = true;
             r->audio_codec_thread = NULL;
             lisa_mutex_unlock(r->state_lock);
         } else {
+            r->audio_codec_thread_exited = true;
             r->audio_codec_thread = NULL;
         }
     }
@@ -435,11 +533,6 @@ void av_render_mp3_close(av_render_t *render)
     }
 
 #if defined(CONFIG_AVI_PLAYER_AUDIO_MP3)
-    if (render->audio_codec_thread) {
-        lisa_thread_delete(render->audio_codec_thread);
-        render->audio_codec_thread = NULL;
-    }
-
     if (render->audio_codec_q) {
         while (lisa_queue_waiting(render->audio_codec_q) > 0) {
             mp3_pkt_t pkt = {0};

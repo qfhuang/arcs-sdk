@@ -71,6 +71,8 @@ struct sal_socket
     struct netdev *netdev;             /* SAL network interface device */
 
     void *user_data;                   /* user-specific data */
+    uint8_t closing;                   /* open, closing, or waiting for close retry */
+    uint16_t active_ops;               /* operations holding this entry */
 #ifdef SAL_USING_TLS
     void *user_data_tls;               /* user-specific TLS data */
 #endif

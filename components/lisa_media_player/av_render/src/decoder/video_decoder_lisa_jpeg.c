@@ -5,6 +5,8 @@
 #include "av_render_internal.h"
 
 #include <errno.h>
+#include <limits.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -37,6 +39,21 @@
 
 #if defined(CONFIG_AVI_PLAYER_VIDEO_DECODER_LISA_JPEG)
 
+#if defined(CONFIG_AVI_PLAYER_LISA_JPEG_SOFT_FALLBACK) && AV_RENDER_HW_FALLBACK_HAVE_JPEGLIB
+typedef struct {
+    struct jpeg_error_mgr pub;
+    jmp_buf jump_buffer;
+} lisa_jpeg_fallback_error_t;
+
+static void lisa_jpeg_fallback_error_exit(j_common_ptr cinfo)
+{
+    lisa_jpeg_fallback_error_t *err =
+        (lisa_jpeg_fallback_error_t *)cinfo->err;
+
+    longjmp(err->jump_buffer, 1);
+}
+#endif
+
 #if defined(CONFIG_LISA_JPEG_DECODE_GPDMA_IN_CH)
 #define AV_RENDER_LISA_JPEG_DECODE_GPDMA_IN_CH ((csk_gpdma_ch_t)CONFIG_LISA_JPEG_DECODE_GPDMA_IN_CH)
 #else
@@ -63,6 +80,27 @@ typedef struct {
     av_render_free_fn_t free_fn;
     void *free_user;
 } lisa_jpeg_pkt_t;
+
+static int rgb565_layout(uint16_t w, uint16_t h, uint16_t slots,
+                         uint32_t *slot_size, uint32_t *pool_size)
+{
+    uint64_t one_slot;
+
+    if (w == 0U || h == 0U || slots == 0U || slot_size == NULL) {
+        return -EINVAL;
+    }
+
+    one_slot = (uint64_t)w * (uint64_t)h * 2U;
+    if (one_slot > UINT32_MAX || one_slot > UINT32_MAX / slots) {
+        return -EMSGSIZE;
+    }
+
+    *slot_size = (uint32_t)one_slot;
+    if (pool_size != NULL) {
+        *pool_size = (uint32_t)one_slot * slots;
+    }
+    return 0;
+}
 
 static inline void free_lisa_jpeg_pkt(lisa_jpeg_pkt_t *pkt)
 {
@@ -108,7 +146,10 @@ static int rgb565_pool_init_if_needed(av_render_t *r, uint16_t w, uint16_t h)
     }
 
     if (r->video_rgb_pool_q && r->video_rgb_pool_mem) {
-        uint32_t need = (uint32_t)w * (uint32_t)h * 2U;
+        uint32_t need;
+        if (rgb565_layout(w, h, 1U, &need, NULL) != 0) {
+            return -EMSGSIZE;
+        }
         return (need == r->video_rgb_pool_slot_size) ? 0 : -ENOTSUP;
     }
 
@@ -123,8 +164,12 @@ static int rgb565_pool_init_if_needed(av_render_t *r, uint16_t w, uint16_t h)
         }
     }
 
-    const uint32_t slot_size = (uint32_t)w * (uint32_t)h * 2U;
-    const uint32_t pool_size = (uint32_t)slots * slot_size;
+    uint32_t slot_size;
+    uint32_t pool_size;
+    int layout_ret = rgb565_layout(w, h, slots, &slot_size, &pool_size);
+    if (layout_ret != 0) {
+        return layout_ret;
+    }
 
     uint8_t *mem = (uint8_t *)lisa_mem_alloc(pool_size);
     if (!mem) {
@@ -181,7 +226,11 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
 
     uint16_t exp_w = r->video_info.width;
     uint16_t exp_h = r->video_info.height;
-    uint32_t out_size = (uint32_t)exp_w * (uint32_t)exp_h * 2U;
+    uint32_t out_size;
+    int layout_ret = rgb565_layout(exp_w, exp_h, 1U, &out_size, NULL);
+    if (layout_ret != 0) {
+        return layout_ret;
+    }
 
     uint8_t *rgb = NULL;
     bool from_pool = false;
@@ -213,9 +262,10 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
     };
 
 #if defined(CONFIG_AVI_PLAYER_LISA_JPEG_SOFT_FALLBACK) && AV_RENDER_HW_FALLBACK_HAVE_JPEGLIB
-    int sw_fallback_ok = 0;
+    int volatile sw_fallback_ok = 0;
+    bool volatile decompressor_created = false;
     struct jpeg_decompress_struct cinfo;
-    struct jpeg_error_mgr jerr;
+    lisa_jpeg_fallback_error_t jerr;
     JSAMPROW row_pointer[1];
 #endif
 
@@ -239,32 +289,41 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
     if (ret != 0 || dec_w == 0 || dec_h == 0) {
 #if defined(CONFIG_AVI_PLAYER_LISA_JPEG_SOFT_FALLBACK) && AV_RENDER_HW_FALLBACK_HAVE_JPEGLIB
         if (allow_sw_fallback) {
-            cinfo.err = jpeg_std_error(&jerr);
-            jpeg_create_decompress(&cinfo);
-            jpeg_mem_src(&cinfo, jpeg_data, jpeg_size);
+            memset(&cinfo, 0, sizeof(cinfo));
+            cinfo.err = jpeg_std_error(&jerr.pub);
+            jerr.pub.error_exit = lisa_jpeg_fallback_error_exit;
+            if (setjmp(jerr.jump_buffer) == 0) {
+                jpeg_create_decompress(&cinfo);
+                decompressor_created = true;
+                jpeg_mem_src(&cinfo, jpeg_data, jpeg_size);
 
-            if (jpeg_read_header(&cinfo, TRUE) == JPEG_HEADER_OK) {
-                cinfo.out_color_space = JCS_RGB565;
-                cinfo.dither_mode = JDITHER_NONE;
-                cinfo.do_fancy_upsampling = FALSE;
-                cinfo.do_block_smoothing = FALSE;
-                cinfo.two_pass_quantize = FALSE;
-                cinfo.dct_method = JDCT_IFAST;
+                if (jpeg_read_header(&cinfo, TRUE) == JPEG_HEADER_OK) {
+                    cinfo.out_color_space = JCS_RGB565;
+                    cinfo.dither_mode = JDITHER_NONE;
+                    cinfo.do_fancy_upsampling = FALSE;
+                    cinfo.do_block_smoothing = FALSE;
+                    cinfo.two_pass_quantize = FALSE;
+                    cinfo.dct_method = JDCT_IFAST;
 
-                jpeg_calc_output_dimensions(&cinfo);
-                if ((uint16_t)cinfo.output_width == exp_w && (uint16_t)cinfo.output_height == exp_h) {
-                    jpeg_start_decompress(&cinfo);
-                    while (cinfo.output_scanline < cinfo.output_height) {
-                        row_pointer[0] = &rgb[cinfo.output_scanline * ((uint32_t)exp_w * 2U)];
-                        (void)jpeg_read_scanlines(&cinfo, row_pointer, 1);
+                    jpeg_calc_output_dimensions(&cinfo);
+                    if (cinfo.output_width == (JDIMENSION)exp_w &&
+                        cinfo.output_height == (JDIMENSION)exp_h) {
+                        jpeg_start_decompress(&cinfo);
+                        while (cinfo.output_scanline < cinfo.output_height) {
+                            row_pointer[0] =
+                                &rgb[cinfo.output_scanline * ((uint32_t)exp_w * 2U)];
+                            (void)jpeg_read_scanlines(&cinfo, row_pointer, 1);
+                        }
+                        jpeg_finish_decompress(&cinfo);
+                        sw_fallback_ok = 1;
+                        dec_w = exp_w;
+                        dec_h = exp_h;
                     }
-                    jpeg_finish_decompress(&cinfo);
-                    sw_fallback_ok = 1;
-                    dec_w = exp_w;
-                    dec_h = exp_h;
                 }
             }
-            jpeg_destroy_decompress(&cinfo);
+            if (decompressor_created) {
+                jpeg_destroy_decompress(&cinfo);
+            }
 
             if (sw_fallback_ok) {
                 LISA_LOGW(LOG_TAG, "hw jpeg decode failed(ret=%d), fallback to sw decoder", ret);
@@ -401,12 +460,13 @@ static void vdec_thread_entry(void *arg)
     }
 
     if (r) {
-        r->video_codec_thread_exited = true;
         if (r->state_lock) {
             lisa_mutex_lock(r->state_lock, LISA_WAIT_FOREVER);
+            r->video_codec_thread_exited = true;
             r->video_codec_thread = NULL;
             lisa_mutex_unlock(r->state_lock);
         } else {
+            r->video_codec_thread_exited = true;
             r->video_codec_thread = NULL;
         }
     }
@@ -470,11 +530,6 @@ void av_render_lisa_jpeg_close(av_render_t *r)
 {
     if (!r) {
         return;
-    }
-
-    if (r->video_codec_thread) {
-        lisa_thread_delete(r->video_codec_thread);
-        r->video_codec_thread = NULL;
     }
 
     if (r->video_codec_q) {

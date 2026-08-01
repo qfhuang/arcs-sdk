@@ -45,8 +45,15 @@ static void lisa_audio_ops_stop(av_render_t *render, void *user)
     audio_render_stop(render);
 }
 
+static void lisa_audio_ops_abort(av_render_t *render, void *user)
+{
+    (void)user;
+    audio_render_abort(render);
+}
+
 const av_render_audio_renderer_ops_t av_render_lisa_audio_renderer_ops = {
     .write_pcm_s16le = lisa_audio_ops_write_pcm_s16le,
+    .abort = lisa_audio_ops_abort,
     .stop = lisa_audio_ops_stop,
 };
 
@@ -101,8 +108,11 @@ static uint32_t get_audio_write_chunk_samples(const av_render_t *r)
     return (uint32_t)r->audio_out_buffer_samples * get_audio_input_channels(r);
 }
 
-static int ensure_audio_started(av_render_t *r)
+static int ensure_audio_started_locked(av_render_t *r)
 {
+    if (r->should_stop) {
+        return -ECANCELED;
+    }
     if (!r->cfg.audio_dev) {
         return -ENODEV;
     }
@@ -184,15 +194,41 @@ static int ensure_audio_started(av_render_t *r)
     return 0;
 }
 
+static int ensure_audio_started(av_render_t *r)
+{
+    int ret;
+
+    if (!r) {
+        return -EINVAL;
+    }
+
+    if (!r->state_lock) {
+        return ensure_audio_started_locked(r);
+    }
+
+    /* Serialize device config/start with av_render_close() publishing
+     * should_stop.  Once close owns the lock, no stale frame can restart DAC. */
+    lisa_mutex_lock(r->state_lock, LISA_WAIT_FOREVER);
+    ret = ensure_audio_started_locked(r);
+    lisa_mutex_unlock(r->state_lock);
+    return ret;
+}
+
 int audio_render_write_pcm_s16le(av_render_t *render, const av_render_audio_frame_t *frame)
 {
     if (!render || !frame || !frame->data || frame->size == 0) {
         return -EINVAL;
     }
+    if (render->should_stop) {
+        return -ECANCELED;
+    }
 
     int ret = ensure_audio_started(render);
     if (ret != 0) {
         return ret;
+    }
+    if (render->should_stop) {
+        return -ECANCELED;
     }
     if (!render->audio_started) {
         return -EIO;
@@ -212,6 +248,10 @@ int audio_render_write_pcm_s16le(av_render_t *render, const av_render_audio_fram
 
     /* 把输入 samples 追加到 staging 缓冲 */
     while (sample_count > 0) {
+        if (render->should_stop) {
+            return -ECANCELED;
+        }
+
         uint32_t cap_left = render->audio_staging_cap_samples - render->audio_staging_len_samples;
         if (cap_left == 0) {
             /* staging 溢出：丢弃最旧的数据以保证继续推进（理论上应较少发生） */
@@ -236,6 +276,10 @@ int audio_render_write_pcm_s16le(av_render_t *render, const av_render_audio_fram
 
         /* 仅按“完整设备 buffer”写入，避免因为 padding 造成可闻间隙 */
         while (render->audio_staging_len_samples >= write_chunk_samples) {
+            if (render->should_stop) {
+                return -ECANCELED;
+            }
+
             uint32_t req = write_chunk_samples;
 
             uint64_t t0 = lisa_os_get_tick_ms();
@@ -326,8 +370,9 @@ void audio_render_stop(av_render_t *render)
         return;
     }
 
-    /* 尽力 flush 剩余 staging：不足一个整 buffer 时用 0 补齐 */
-    if (render->audio_started && render->audio_staging && render->audio_out_buffer_samples) {
+    /* Closing must discard queued audio instead of waiting for a stalled DAC. */
+    if (!render->should_stop && render->audio_started && render->audio_staging &&
+        render->audio_out_buffer_samples) {
         uint32_t write_chunk_samples = get_audio_write_chunk_samples(render);
         if (write_chunk_samples == 0U) {
             write_chunk_samples = render->audio_out_buffer_samples;
@@ -350,7 +395,9 @@ void audio_render_stop(av_render_t *render)
     }
 
     if (render->audio_started) {
-        lisa_audio_play_flush((lisa_device_t *)render->cfg.audio_dev);
+        if (!render->should_stop) {
+            lisa_audio_play_flush((lisa_device_t *)render->cfg.audio_dev);
+        }
         lisa_audio_play_stop((lisa_device_t *)render->cfg.audio_dev);
         render->audio_started = false;
     }
@@ -361,5 +408,17 @@ void audio_render_stop(av_render_t *render)
         render->audio_staging_cap_samples = 0;
         render->audio_staging_len_samples = 0;
         render->audio_out_buffer_samples = 0;
+    }
+}
+
+void audio_render_abort(av_render_t *render)
+{
+    if (!render || !render->cfg.audio_dev) {
+        return;
+    }
+
+    int ret = lisa_audio_play_stop((lisa_device_t *)render->cfg.audio_dev);
+    if (ret != LISA_DEVICE_OK) {
+        LISA_LOGW(LOG_TAG, "Audio play abort failed: %d", ret);
     }
 }

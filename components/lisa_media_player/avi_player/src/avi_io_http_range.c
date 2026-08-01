@@ -39,6 +39,17 @@ typedef struct {
 /* httpclient header callback 不带参数：用一个全局指针指向“当前活跃实例”。 */
 static avi_http_range_ctx_t *s_active_ctx;
 
+static const char *http_url_scheme(const char *url)
+{
+    if (url != NULL && strncmp(url, "https://", 8U) == 0) {
+        return "https";
+    }
+    if (url != NULL && strncmp(url, "http://", 7U) == 0) {
+        return "http";
+    }
+    return "other";
+}
+
 static void *http_range_get_header(void)
 {
     if (!s_active_ctx) {
@@ -81,20 +92,24 @@ static int http_open_at(avi_http_range_ctx_t *ctx, int64_t offset)
 
     int ret = HTTPC_open(&ctx->params);
     if (ret != 0) {
-        LISA_LOGE(LOG_TAG, "HTTPC_open failed ret=%d url=%s", ret, ctx->params.Uri);
+        LISA_LOGE(LOG_TAG,
+                  "HTTPC_open failed ret=%d scheme=%s url_len=%u",
+                  ret, http_url_scheme(ctx->params.Uri),
+                  (unsigned int)strlen(ctx->params.Uri));
         return -EIO;
     }
 
     /* 构造本次请求的自定义 header */
     ctx->hdr_buf[0] = '\0';
     if (offset > 0) {
-        /* 禁用 gzip/deflate，确保拿到原始字节流。 */
+        /* HTTPC 用 '&' 分隔自定义头，并在发送时序列化为 CRLF。 */
         (void)snprintf(ctx->hdr_buf,
                        sizeof(ctx->hdr_buf),
-                       "Range: bytes=%lld-\r\nAccept-Encoding: identity\r\n",
+                       "Range:bytes=%lld-&Accept-Encoding:identity",
                        (long long)offset);
     } else {
-        (void)snprintf(ctx->hdr_buf, sizeof(ctx->hdr_buf), "Accept-Encoding: identity\r\n");
+        (void)snprintf(ctx->hdr_buf, sizeof(ctx->hdr_buf),
+                       "Accept-Encoding:identity");
     }
 
     s_active_ctx = ctx;
@@ -102,10 +117,9 @@ static int http_open_at(avi_http_range_ctx_t *ctx, int64_t offset)
     s_active_ctx = NULL;
     if (ret != 0) {
         LISA_LOGE(LOG_TAG,
-                  "HTTPC_request failed ret=%d url=%s hdr=\"%s\"",
-                  ret,
-                  ctx->params.Uri,
-                  ctx->hdr_buf);
+                  "HTTPC_request failed ret=%d scheme=%s url_len=%u offset=%lld",
+                  ret, http_url_scheme(ctx->params.Uri),
+                  (unsigned int)strlen(ctx->params.Uri), (long long)offset);
         (void)HTTPC_close(&ctx->params);
         ctx->opened = 0;
         return -EIO;
@@ -173,7 +187,8 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
         return 0;
     }
 
-    if (!ctx->opened) {
+    if (!ctx->opened &&
+        (!ctx->cache || ctx->cache_off >= ctx->cache_len)) {
         int ret = http_open_at(ctx, io->pos);
         if (ret != 0) {
             return ret;
@@ -220,12 +235,14 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
         const int max_retry = 3;
         bool got_any = false;
         for (int attempt = 0; attempt < max_retry; attempt++) {
+            int64_t read_pos = io->pos + (int64_t)(size - remain);
+
             if (!ctx->opened) {
-                int oret = http_open_at(ctx, io->pos);
+                int oret = http_open_at(ctx, read_pos);
                 if (oret != 0) {
                     return oret;
                 }
-                if (ctx->eof && io->pos >= ctx->eof_pos) {
+                if (ctx->eof && read_pos >= ctx->eof_pos) {
                     break;
                 }
             }
@@ -255,7 +272,7 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
                           ret,
                           (unsigned long)recvd,
                           (unsigned long)req,
-                          (long long)io->pos);
+                          (long long)read_pos);
 
                 (void)HTTPC_close(&ctx->params);
                 ctx->opened = 0;
@@ -264,7 +281,7 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
 
             if (ret == 0 && recvd == 0) {
                 ctx->eof = 1;
-                ctx->eof_pos = io->pos;
+                ctx->eof_pos = read_pos;
                 (void)HTTPC_close(&ctx->params);
                 ctx->opened = 0;
                 break;
@@ -276,7 +293,7 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
                       ret,
                       (unsigned long)recvd,
                       (unsigned long)req,
-                      (long long)io->pos);
+                      (long long)read_pos);
 
             /* Close and retry from the same position */
             (void)HTTPC_close(&ctx->params);

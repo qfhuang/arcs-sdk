@@ -63,7 +63,7 @@ struct av_render {
     lisa_thread_t *video_codec_thread;
     lisa_thread_t *audio_codec_thread;
 
-    /* 线程生命周期：lisa_thread_delete() 是 no-op；线程会自退出并自清理 */
+    /* Thread entries publish exited, clear their handles, then self-delete. */
     volatile bool video_thread_exited;
     volatile bool audio_thread_exited;
     volatile bool video_codec_thread_exited;
@@ -93,6 +93,7 @@ struct av_render {
     uint64_t audio_start_tick_ms;
     bool audio_started;
     bool audio_cfg_done;
+    bool audio_renderer_stop_called;
 
     /* Audio staging：把零散小块 PCM 合并为更大的写入，减少短写/间隙 */
     int16_t *audio_staging;
@@ -113,6 +114,7 @@ extern const av_render_audio_renderer_ops_t av_render_lisa_audio_renderer_ops;
 extern const av_render_video_renderer_ops_t av_render_lisa_video_renderer_ops;
 
 int audio_render_write_pcm_s16le(av_render_t *render, const av_render_audio_frame_t *frame);
+void audio_render_abort(av_render_t *render);
 void audio_render_stop(av_render_t *render);
 
 int video_render_init(av_render_t *render);

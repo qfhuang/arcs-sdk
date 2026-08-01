@@ -179,6 +179,12 @@ static int wait_for_threads_exit(av_render_t *render, bool wait_video, bool wait
 
         uint64_t now = lisa_os_get_tick_ms();
         if (timeout_ms > 0 && (now - start) >= timeout_ms) {
+            LISA_LOGE(LOG_TAG,
+                      "thread exit timeout: video=%u audio=%u vdec=%u adec=%u",
+                      (unsigned)render->video_thread_exited,
+                      (unsigned)render->audio_thread_exited,
+                      (unsigned)render->video_codec_thread_exited,
+                      (unsigned)render->audio_codec_thread_exited);
             return -ETIMEDOUT;
         }
         lisa_thread_mdelay(10);
@@ -232,6 +238,10 @@ static void video_thread_entry(void *arg)
                 prof_pop_timeout++;
 #endif
                 continue;
+            }
+            if (r->should_stop) {
+                free_video_frame(&pending);
+                break;
             }
 
 #if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
@@ -434,14 +444,52 @@ static void video_thread_entry(void *arg)
     }
 
     if (r) {
-        r->video_thread_exited = true;
         if (r->state_lock) {
             lisa_mutex_lock(r->state_lock, LISA_WAIT_FOREVER);
+            r->video_thread_exited = true;
             r->video_thread = NULL;
             lisa_mutex_unlock(r->state_lock);
         } else {
+            r->video_thread_exited = true;
             r->video_thread = NULL;
         }
+    }
+}
+
+static void audio_renderer_stop_once(av_render_t *r)
+{
+    const av_render_audio_renderer_ops_t *aops = NULL;
+    void *auser = NULL;
+
+    if (!r) {
+        return;
+    }
+
+    if (r->state_lock) {
+        lisa_mutex_lock(r->state_lock, LISA_WAIT_FOREVER);
+        if (r->audio_renderer_stop_called) {
+            lisa_mutex_unlock(r->state_lock);
+            return;
+        }
+        r->audio_renderer_stop_called = true;
+        aops = r->audio_renderer_ops;
+        auser = r->audio_renderer_user;
+        lisa_mutex_unlock(r->state_lock);
+    } else {
+        if (r->audio_renderer_stop_called) {
+            return;
+        }
+        r->audio_renderer_stop_called = true;
+        aops = r->audio_renderer_ops;
+        auser = r->audio_renderer_user;
+    }
+
+    if (aops && aops->stop) {
+        aops->stop(r, auser);
+    } else if (!aops) {
+        audio_render_stop(r);
+    } else {
+        LISA_LOGW(LOG_TAG, "custom audio renderer has no stop callback");
     }
 }
 
@@ -475,6 +523,10 @@ static void audio_thread_entry(void *arg)
             }
             continue;
         }
+        if (r->should_stop) {
+            free_audio_frame(&frame);
+            break;
+        }
 
         pop_ok++;
         if (stat_last_ms == 0) {
@@ -503,11 +555,19 @@ static void audio_thread_entry(void *arg)
         /* 每帧快照 ops：支持运行期动态注册/替换 */
         const av_render_audio_renderer_ops_t *aops = NULL;
         void *auser = NULL;
+        bool stopping = r->should_stop;
         if (r->state_lock) {
             lisa_mutex_lock(r->state_lock, LISA_WAIT_FOREVER);
-            aops = r->audio_renderer_ops;
-            auser = r->audio_renderer_user;
+            stopping = r->should_stop;
+            if (!stopping) {
+                aops = r->audio_renderer_ops;
+                auser = r->audio_renderer_user;
+            }
             lisa_mutex_unlock(r->state_lock);
+        }
+        if (stopping) {
+            free_audio_frame(&frame);
+            break;
         }
 
         if (aops && aops->write_pcm_s16le) {
@@ -529,28 +589,14 @@ static void audio_thread_entry(void *arg)
         free_audio_frame(&frame);
     }
 
-    /* 停止 renderer */
-    const av_render_audio_renderer_ops_t *aops = NULL;
-    void *auser = NULL;
-    if (r->state_lock) {
-        lisa_mutex_lock(r->state_lock, LISA_WAIT_FOREVER);
-        aops = r->audio_renderer_ops;
-        auser = r->audio_renderer_user;
-        lisa_mutex_unlock(r->state_lock);
-    }
-    if (aops && aops->stop) {
-        aops->stop(r, auser);
-    } else {
-        audio_render_stop(r);
-    }
-
     if (r) {
-        r->audio_thread_exited = true;
         if (r->state_lock) {
             lisa_mutex_lock(r->state_lock, LISA_WAIT_FOREVER);
+            r->audio_thread_exited = true;
             r->audio_thread = NULL;
             lisa_mutex_unlock(r->state_lock);
         } else {
+            r->audio_thread_exited = true;
             r->audio_thread = NULL;
         }
     }
@@ -636,17 +682,55 @@ int av_render_close(av_render_t *render)
         return 0;
     }
 
-    bool wait_video = (render->video_thread != NULL);
-    bool wait_audio = (render->audio_thread != NULL);
-    bool wait_vdec = (render->video_codec_thread != NULL);
-    bool wait_adec = (render->audio_codec_thread != NULL);
+    bool wait_video;
+    bool wait_audio;
+    bool wait_vdec;
+    bool wait_adec;
 
-    render->running = false;
-    render->should_stop = true;
+    /* Publish closing under the same lock used by the built-in audio
+     * config/start path.  After this point a stale frame cannot restart DAC. */
+    if (render->state_lock) {
+        lisa_mutex_lock(render->state_lock, LISA_WAIT_FOREVER);
+        wait_video = (render->video_thread != NULL);
+        wait_audio = (render->audio_thread != NULL);
+        wait_vdec = (render->video_codec_thread != NULL);
+        wait_adec = (render->audio_codec_thread != NULL);
+        render->running = false;
+        render->should_stop = true;
+        lisa_mutex_unlock(render->state_lock);
+    } else {
+        wait_video = (render->video_thread != NULL);
+        wait_audio = (render->audio_thread != NULL);
+        wait_vdec = (render->video_codec_thread != NULL);
+        wait_adec = (render->audio_codec_thread != NULL);
+        render->running = false;
+        render->should_stop = true;
+    }
+
+    /* Wake an audio thread blocked while waiting for a device buffer. */
+    if (wait_audio) {
+        const av_render_audio_renderer_ops_t *aops = NULL;
+        void *auser = NULL;
+        if (render->state_lock) {
+            lisa_mutex_lock(render->state_lock, LISA_WAIT_FOREVER);
+            aops = render->audio_renderer_ops;
+            auser = render->audio_renderer_user;
+            lisa_mutex_unlock(render->state_lock);
+        }
+        if (aops && aops->abort) {
+            aops->abort(render, auser);
+        } else if (!aops) {
+            /* Preserve the built-in fallback when no custom renderer is registered. */
+            audio_render_abort(render);
+        } else {
+            /* stop owns post-exit cleanup and must never race a blocked write. */
+            LISA_LOGW(LOG_TAG, "audio renderer has no abort callback; waiting for write to exit");
+        }
+    }
 
     /*
      * 重要说明：
-     * - 本 SDK 中 lisa_thread_delete() 基本是 no-op；线程在入口函数返回后自销毁。
+     * - 工作线程在入口函数返回后自销毁。
      * - 因此，在工作线程退出前，绝不能删除 queue/mutex/render 等资源。
      */
     int wret = wait_for_threads_exit(render, wait_video, wait_audio, wait_vdec, wait_adec, 5000);
@@ -654,6 +738,10 @@ int av_render_close(av_render_t *render)
         /* 安全优先：线程可能仍在访问资源时，不要释放 */
         return wret;
     }
+
+    /* abort() only wakes a blocked writer.  Once the worker is gone, invoke
+     * the renderer's stop hook so custom resources are released safely. */
+    audio_renderer_stop_once(render);
 
     /* 关闭解码器（自定义或内置）：必须在各线程不再访问队列之后 */
     const av_render_mjpeg_decoder_ops_t *dops = NULL;
@@ -687,6 +775,26 @@ int av_render_close(av_render_t *render)
         aops_dec->close(render, auser_dec);
     } else {
         av_render_mp3_close(render);
+    }
+
+    /*
+     * A decoder can finish its current packet after the render thread has
+     * drained and exited. Release any frames queued in that interval before
+     * deleting the queues.
+     */
+    while (render->video_q && lisa_queue_waiting(render->video_q) > 0) {
+        av_render_video_frame_t frame = {0};
+        if (lisa_queue_pop(render->video_q, &frame, sizeof(frame), 0) != LISA_OK) {
+            break;
+        }
+        free_video_frame(&frame);
+    }
+    while (render->audio_q && lisa_queue_waiting(render->audio_q) > 0) {
+        av_render_audio_frame_t frame = {0};
+        if (lisa_queue_pop(render->audio_q, &frame, sizeof(frame), 0) != LISA_OK) {
+            break;
+        }
+        free_audio_frame(&frame);
     }
 
     if (render->video_q) {
@@ -745,6 +853,10 @@ int av_render_register_audio_renderer(av_render_t *render, const av_render_audio
         return -EINVAL;
     }
     if (ops && !ops->write_pcm_s16le) {
+        return -EINVAL;
+    }
+    if (ops && ops->abort && !ops->stop) {
+        /* abort is only a pre-exit wakeup; stop owns post-exit cleanup. */
         return -EINVAL;
     }
 
