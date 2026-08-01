@@ -11,6 +11,7 @@
 #define FAKE_CARD_NAME_MAX 32
 #define FAKE_CARD_READ_SAMPLES_MAX 4096
 #define FAKE_CARD_WRITE_SAMPLES_MAX 8192
+#define FAKE_CARD_READ_RESULTS_MAX 8
 #define FAKE_CARD_RESULT_AUTO INT_MIN
 #define FAKE_CARD_REGISTRY_MAX 32
 #define FAKE_CARD_CALLBACK_WATCHDOG_MS 5000U
@@ -83,6 +84,8 @@ bool fake_card_set_result(fake_card_t *card, fake_card_result_t operation,
                           int result);
 int fake_card_set_read_data(fake_card_t *card, const int16_t *data,
                             int samples);
+bool fake_card_set_read_results(fake_card_t *card, const int *results,
+                                int count);
 bool fake_card_set_hw_config(fake_card_t *card,
                              const acmf_hw_config_t *config);
 bool fake_card_get_snapshot(fake_card_t *card, fake_card_snapshot_t *snapshot);

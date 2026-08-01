@@ -77,6 +77,14 @@ extern fake_runtime_state_t g_fake_runtime;
 void fake_runtime_reset(void);
 void fake_runtime_record(fake_call_t call);
 void fake_runtime_set_inside_interrupt(bool inside_interrupt);
+void fake_runtime_fail_mutex_lock(int lock_index);
+bool fake_runtime_mutex_lock_should_fail(void);
+void fake_runtime_block_next_mutex_delete(void);
+bool fake_runtime_wait_mutex_delete_blocked(unsigned int timeout_ms);
+void fake_runtime_release_mutex_delete(void);
+bool fake_runtime_mutex_delete_begin(const void *mutex);
+unsigned int fake_runtime_mutex_delete_calls(void);
+unsigned int fake_runtime_duplicate_mutex_delete_calls(void);
 
 /* N is one-based among allocation attempts following this call. */
 void fake_runtime_fail_allocation(int allocation_index);

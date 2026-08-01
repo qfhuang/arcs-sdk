@@ -17,6 +17,12 @@ typedef enum {
     FAKE_LISA_AUDIO_OP_WRITE,
     FAKE_LISA_AUDIO_OP_FLUSH,
     FAKE_LISA_AUDIO_OP_STOP,
+    FAKE_LISA_AUDIO_OP_RECORD_CONFIG,
+    FAKE_LISA_AUDIO_OP_CALLBACK_REGISTER,
+    FAKE_LISA_AUDIO_OP_RECORD_START,
+    FAKE_LISA_AUDIO_OP_PHASE_COMPENSATION,
+    FAKE_LISA_AUDIO_OP_RECORD_STOP,
+    FAKE_LISA_AUDIO_OP_CALLBACK_UNREGISTER,
 } fake_lisa_audio_op_t;
 
 typedef enum {
@@ -66,11 +72,23 @@ typedef struct {
 } lisa_audio_play_config_t;
 
 typedef struct {
+    lisa_audio_format_t format;
+    lisa_audio_gain_t gain;
+    bool enable_hpf;
+    bool differential_input;
+} lisa_audio_record_config_t;
+
+typedef struct {
     const void *record_buffer;
     const void *echo_buffer;
     uint32_t record_samples;
     uint32_t echo_samples;
 } lisa_audio_event_t;
+
+typedef struct {
+    uint16_t record_skip_samples;
+    uint16_t echo_skip_samples;
+} lisa_audio_phase_compensation_t;
 
 typedef void (*lisa_audio_callback_t)(const lisa_audio_event_t *event,
                                       void *user_data);
@@ -90,10 +108,17 @@ typedef struct {
     unsigned int stop_calls;
     unsigned int write_calls;
     unsigned int flush_calls;
+    unsigned int record_config_calls;
+    unsigned int record_start_calls;
+    unsigned int record_stop_calls;
+    unsigned int phase_calls;
     bool callback_registered;
     bool playback_started;
+    bool record_started;
     lisa_audio_status_t status;
     lisa_audio_play_config_t config;
+    lisa_audio_record_config_t record_config;
+    lisa_audio_phase_compensation_t phase;
     uint32_t write_samples;
     size_t write_bytes;
     int16_t write_data[FAKE_LISA_AUDIO_WRITE_MAX_SAMPLES];
@@ -111,6 +136,13 @@ int lisa_audio_register_callback(lisa_device_t *dev,
                                  void *user_data);
 int lisa_audio_unregister_callback(lisa_device_t *dev,
                                    lisa_audio_callback_t callback);
+int lisa_audio_record_config(lisa_device_t *dev,
+                             const lisa_audio_record_config_t *config);
+int lisa_audio_record_start(lisa_device_t *dev);
+int lisa_audio_record_stop(lisa_device_t *dev);
+int lisa_audio_set_phase_compensation(
+    lisa_device_t *dev,
+    const lisa_audio_phase_compensation_t *compensation);
 int lisa_audio_play_config(lisa_device_t *dev,
                            const lisa_audio_play_config_t *config);
 int lisa_audio_play_start(lisa_device_t *dev);
@@ -123,6 +155,10 @@ int lisa_audio_ioctl(lisa_device_t *dev, uint8_t cmd, void *arg);
 void fake_lisa_audio_reset(void);
 void fake_lisa_audio_set_register_result(int result);
 void fake_lisa_audio_set_unregister_result(int result);
+void fake_lisa_audio_set_record_config_result(int result);
+void fake_lisa_audio_set_record_start_result(int result);
+void fake_lisa_audio_set_record_stop_result(int result);
+void fake_lisa_audio_set_phase_result(int result);
 void fake_lisa_audio_set_status(lisa_audio_status_t status, int result);
 void fake_lisa_audio_set_config_result(int result);
 void fake_lisa_audio_set_start_result(int result);

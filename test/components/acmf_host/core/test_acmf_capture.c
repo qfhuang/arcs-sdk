@@ -7,7 +7,7 @@
 #include "fake_card.h"
 #include "unity.h"
 
-#define CAPTURE_SAMPLES_MAX 32
+#define CAPTURE_SAMPLES_MAX (CONFIG_ACMF_CAPTURE_BUF_SAMPLES * 4)
 
 typedef struct {
     pthread_mutex_t mutex;
@@ -29,6 +29,12 @@ typedef struct {
 static const acmf_config_t s_capture_mono_16k = {
     .sample_rate = 16000,
     .channels = 1,
+    .bits_per_sample = 16,
+};
+
+static const acmf_config_t s_capture_stereo_16k = {
+    .sample_rate = 16000,
+    .channels = 2,
     .bits_per_sample = 16,
 };
 
@@ -303,16 +309,135 @@ void test_acmf_capture_converts_stereo_mic_to_mono(void)
     cleanup_capture(handle, card, &fake);
     capture_recorder_deinit(recorder);
 
-    /* Dynamically ignore only the exact production gap after lifecycle cleanup. */
-    if (state.calls == 1 && state.mic_samples == 4 &&
-        memcmp(state.mic, stereo_mic, sizeof(stereo_mic)) == 0 &&
-        state.echo_samples == 0) {
-        TEST_IGNORE_MESSAGE(
-            "production gap: capture forwards raw stereo instead of mono averages");
-    }
     TEST_ASSERT_EQUAL_INT(1, state.calls);
     TEST_ASSERT_EQUAL_INT(2, state.mic_samples);
     TEST_ASSERT_EQUAL_INT16_ARRAY(expected_mic, state.mic, 2);
+}
+
+void test_acmf_capture_downmixes_before_resampling_and_preserves_echo(void)
+{
+    static const int16_t stereo_mic[] = {2, 4, -4, 2};
+    static const int16_t expected_mic[] = {3, 3, -1, -1};
+    static const int16_t echo[] = {9, -7};
+    static fake_card_t fake = {0};
+    capture_recorder_t *recorder = &s_recorders[0];
+    capture_snapshot_t state;
+    acmf_card_t *card = register_capture_card(&fake, "capture-channel-rate",
+                                               8000, 2);
+    acmf_handle_t *handle = tracked_handle_open("capture-channel-rate",
+                                                &s_capture_mono_16k);
+
+    capture_recorder_init(recorder);
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_capture_register(
+                                 handle, record_capture, recorder));
+    fake_card_inject_capture(&fake, stereo_mic, 4, echo, 2);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_capture_unregister(handle));
+    TEST_ASSERT_TRUE(fake_card_wait_callbacks_idle(&fake, 1000));
+    state = capture_snapshot(recorder);
+    cleanup_capture(handle, card, &fake);
+    capture_recorder_deinit(recorder);
+
+    TEST_ASSERT_EQUAL_INT(1, state.calls);
+    TEST_ASSERT_EQUAL_INT(4, state.mic_samples);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected_mic, state.mic, 4);
+    TEST_ASSERT_EQUAL_INT(2, state.echo_samples);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(echo, state.echo, 2);
+}
+
+void test_acmf_capture_upmixes_mono_to_stereo(void)
+{
+    static const int16_t mono_mic[] = {3, -5};
+    static const int16_t expected_mic[] = {3, 3, -5, -5};
+    static fake_card_t fake = {0};
+    capture_recorder_t *recorder = &s_recorders[0];
+    capture_snapshot_t state;
+    acmf_card_t *card = register_capture_card(&fake, "capture-upmix",
+                                               16000, 1);
+    acmf_handle_t *handle = tracked_handle_open("capture-upmix",
+                                                &s_capture_stereo_16k);
+
+    capture_recorder_init(recorder);
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_capture_register(
+                                 handle, record_capture, recorder));
+    fake_card_inject_capture(&fake, mono_mic, 2, NULL, 0);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_capture_unregister(handle));
+    TEST_ASSERT_TRUE(fake_card_wait_callbacks_idle(&fake, 1000));
+    state = capture_snapshot(recorder);
+    cleanup_capture(handle, card, &fake);
+    capture_recorder_deinit(recorder);
+
+    TEST_ASSERT_EQUAL_INT(1, state.calls);
+    TEST_ASSERT_EQUAL_INT(4, state.mic_samples);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected_mic, state.mic, 4);
+}
+
+void test_acmf_capture_resamples_stereo_channels_independently(void)
+{
+    static const int16_t stereo_mic[] = {1, 101, 2, 102};
+    static const int16_t expected_mic[] = {
+        1, 101, 1, 101, 2, 102, 2, 102,
+    };
+    static fake_card_t fake = {0};
+    capture_recorder_t *recorder = &s_recorders[0];
+    capture_snapshot_t state;
+    acmf_card_t *card = register_capture_card(&fake, "capture-stereo-rate",
+                                               8000, 2);
+    acmf_handle_t *handle = tracked_handle_open("capture-stereo-rate",
+                                                &s_capture_stereo_16k);
+
+    capture_recorder_init(recorder);
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_capture_register(
+                                 handle, record_capture, recorder));
+    fake_card_inject_capture(&fake, stereo_mic, 4, NULL, 0);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_capture_unregister(handle));
+    TEST_ASSERT_TRUE(fake_card_wait_callbacks_idle(&fake, 1000));
+    state = capture_snapshot(recorder);
+    cleanup_capture(handle, card, &fake);
+    capture_recorder_deinit(recorder);
+
+    TEST_ASSERT_EQUAL_INT(1, state.calls);
+    TEST_ASSERT_EQUAL_INT(8, state.mic_samples);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected_mic, state.mic, 8);
+}
+
+void test_acmf_capture_handles_configured_boundary_without_dropping(void)
+{
+    static int16_t mono_mic[CONFIG_ACMF_CAPTURE_BUF_SAMPLES];
+    static int16_t expected_mic[CAPTURE_SAMPLES_MAX];
+    static fake_card_t fake = {0};
+    capture_recorder_t *recorder = &s_recorders[0];
+    capture_snapshot_t state;
+    acmf_card_t *card = register_capture_card(&fake, "capture-boundary",
+                                               8000, 1);
+    acmf_handle_t *handle = tracked_handle_open("capture-boundary",
+                                                &s_capture_stereo_16k);
+
+    for (int i = 0; i < CONFIG_ACMF_CAPTURE_BUF_SAMPLES; ++i) {
+        mono_mic[i] = (int16_t)(i - 17);
+        for (int j = 0; j < 4; ++j) {
+            expected_mic[i * 4 + j] = mono_mic[i];
+        }
+    }
+
+    capture_recorder_init(recorder);
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_capture_register(
+                                 handle, record_capture, recorder));
+    fake_card_inject_capture(&fake, mono_mic,
+                             CONFIG_ACMF_CAPTURE_BUF_SAMPLES, NULL, 0);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_capture_unregister(handle));
+    TEST_ASSERT_TRUE(fake_card_wait_callbacks_idle(&fake, 1000));
+    state = capture_snapshot(recorder);
+    cleanup_capture(handle, card, &fake);
+    capture_recorder_deinit(recorder);
+
+    TEST_ASSERT_EQUAL_INT(1, state.calls);
+    TEST_ASSERT_EQUAL_INT(CAPTURE_SAMPLES_MAX, state.mic_samples);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected_mic, state.mic,
+                                  CAPTURE_SAMPLES_MAX);
 }
 
 void test_acmf_capture_validates_arguments_and_propagates_driver_failure(void)
@@ -377,6 +502,10 @@ void run_acmf_capture_tests(void)
     RUN_TEST(test_acmf_capture_multiple_handles_share_driver_callback);
     RUN_TEST(test_acmf_capture_resamples_mic_and_forwards_echo);
     RUN_TEST(test_acmf_capture_converts_stereo_mic_to_mono);
+    RUN_TEST(test_acmf_capture_downmixes_before_resampling_and_preserves_echo);
+    RUN_TEST(test_acmf_capture_upmixes_mono_to_stereo);
+    RUN_TEST(test_acmf_capture_resamples_stereo_channels_independently);
+    RUN_TEST(test_acmf_capture_handles_configured_boundary_without_dropping);
     RUN_TEST(test_acmf_capture_validates_arguments_and_propagates_driver_failure);
     RUN_TEST(test_acmf_capture_close_removes_last_driver_callback);
 }

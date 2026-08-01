@@ -26,6 +26,9 @@ typedef struct {
     int16_t read_data[FAKE_CARD_READ_SAMPLES_MAX];
     int read_data_samples;
     int read_data_offset;
+    int read_results[FAKE_CARD_READ_RESULTS_MAX];
+    int read_results_count;
+    int read_results_offset;
     int16_t written_data[FAKE_CARD_WRITE_SAMPLES_MAX];
     int written_samples;
     bool write_overflow;
@@ -379,7 +382,11 @@ static int fake_card_read_op(void *ctx, int16_t *buf, int samples,
     entry->state.read_calls++;
     entry->state.last_read_samples = samples;
     entry->state.last_read_timeout_ms = timeout_ms;
-    configured = entry->state.results[FAKE_CARD_READ_RESULT];
+    if (entry->state.read_results_offset < entry->state.read_results_count) {
+        configured = entry->state.read_results[entry->state.read_results_offset++];
+    } else {
+        configured = entry->state.results[FAKE_CARD_READ_RESULT];
+    }
     if (configured != FAKE_CARD_RESULT_AUTO && configured < 0) {
         unlock_card(entry);
         return configured;
@@ -727,6 +734,29 @@ int fake_card_set_read_data(fake_card_t *card, const int16_t *data,
     entry->state.read_data_offset = 0;
     unlock_card(entry);
     return copied;
+}
+
+bool fake_card_set_read_results(fake_card_t *card, const int *results,
+                                int count)
+{
+    fake_card_entry_t *entry;
+
+    if (count < 0 || count > FAKE_CARD_READ_RESULTS_MAX ||
+        (count > 0 && results == NULL)) {
+        return false;
+    }
+    entry = lock_card(card, false);
+    if (entry == NULL) {
+        return false;
+    }
+    if (count > 0) {
+        memcpy(entry->state.read_results, results,
+               (size_t)count * sizeof(results[0]));
+    }
+    entry->state.read_results_count = count;
+    entry->state.read_results_offset = 0;
+    unlock_card(entry);
+    return true;
 }
 
 bool fake_card_set_hw_config(fake_card_t *card,

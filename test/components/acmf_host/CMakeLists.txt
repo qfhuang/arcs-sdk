@@ -95,6 +95,30 @@ target_compile_definitions(acmf_adc_stereo PRIVATE
     acmf_card_adc_init=acmf_card_adc_stereo_init
 )
 
+add_library(acmf_adc_mic0 OBJECT ${ACMF_ROOT}/card/card_adc.c)
+target_include_directories(acmf_adc_mic0 BEFORE PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/fakes/include
+)
+target_include_directories(acmf_adc_mic0 PRIVATE ${ACMF_ROOT})
+target_compile_definitions(acmf_adc_mic0 PRIVATE
+    ${ACMF_COMMON_DEFINES}
+    CONFIG_ACMF_CARD_ADC=1
+    CONFIG_LISA_AUDIO_RECORD_MIC0_ENABLE=1
+    acmf_card_adc_init=acmf_card_adc_mic0_init
+)
+
+add_library(acmf_adc_mic1 OBJECT ${ACMF_ROOT}/card/card_adc.c)
+target_include_directories(acmf_adc_mic1 BEFORE PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/fakes/include
+)
+target_include_directories(acmf_adc_mic1 PRIVATE ${ACMF_ROOT})
+target_compile_definitions(acmf_adc_mic1 PRIVATE
+    ${ACMF_COMMON_DEFINES}
+    CONFIG_ACMF_CARD_ADC=1
+    CONFIG_LISA_AUDIO_RECORD_MIC1_ENABLE=1
+    acmf_card_adc_init=acmf_card_adc_mic1_init
+)
+
 add_library(acmf_bt_a2dp_only OBJECT ${ACMF_ROOT}/acmf_bt.c)
 target_include_directories(acmf_bt_a2dp_only BEFORE PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/fakes/include
@@ -130,8 +154,11 @@ add_acmf_host_suite(acmf_adapters_host_tests adapters/test_main.c
     ${ACMF_ROOT}/card/card_bt.c
     ${ACMF_ROOT}/acmf_bt.c
     $<TARGET_OBJECTS:acmf_adc_stereo>
+    $<TARGET_OBJECTS:acmf_adc_mic0>
+    $<TARGET_OBJECTS:acmf_adc_mic1>
 )
 target_compile_definitions(acmf_adapters_host_tests PRIVATE
+    ACMF_HOST_TEST=1
     CONFIG_ACMF_CARD_ADC=1
     CONFIG_ACMF_CARD_DAC=1
     CONFIG_ACMF_CARD_I2S=1

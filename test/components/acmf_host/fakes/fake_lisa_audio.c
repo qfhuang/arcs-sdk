@@ -12,6 +12,10 @@ typedef struct {
     fake_lisa_audio_snapshot_t snapshot;
     int register_result;
     int unregister_result;
+    int record_config_result;
+    int record_start_result;
+    int record_stop_result;
+    int phase_result;
     int status_result;
     int config_result;
     int start_result;
@@ -82,6 +86,34 @@ void fake_lisa_audio_set_unregister_result(int result)
     pthread_mutex_unlock(&s_lock);
 }
 
+void fake_lisa_audio_set_record_config_result(int result)
+{
+    pthread_mutex_lock(&s_lock);
+    s_state.record_config_result = result;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void fake_lisa_audio_set_record_start_result(int result)
+{
+    pthread_mutex_lock(&s_lock);
+    s_state.record_start_result = result;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void fake_lisa_audio_set_record_stop_result(int result)
+{
+    pthread_mutex_lock(&s_lock);
+    s_state.record_stop_result = result;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void fake_lisa_audio_set_phase_result(int result)
+{
+    pthread_mutex_lock(&s_lock);
+    s_state.phase_result = result;
+    pthread_mutex_unlock(&s_lock);
+}
+
 void fake_lisa_audio_set_status(lisa_audio_status_t status, int result)
 {
     pthread_mutex_lock(&s_lock);
@@ -135,6 +167,7 @@ int lisa_audio_register_callback(lisa_device_t *dev,
         return LISA_DEVICE_ERR_INVALID;
     }
     pthread_mutex_lock(&s_lock);
+    record_op(FAKE_LISA_AUDIO_OP_CALLBACK_REGISTER);
     s_state.snapshot.register_calls++;
     result = s_state.register_result;
     if (result == 0) {
@@ -155,6 +188,7 @@ int lisa_audio_unregister_callback(lisa_device_t *dev,
         return LISA_DEVICE_ERR_INVALID;
     }
     pthread_mutex_lock(&s_lock);
+    record_op(FAKE_LISA_AUDIO_OP_CALLBACK_UNREGISTER);
     s_state.snapshot.unregister_calls++;
     result = s_state.unregister_result;
     if (result == 0 && callback == s_state.callback) {
@@ -162,6 +196,77 @@ int lisa_audio_unregister_callback(lisa_device_t *dev,
         s_state.callback_arg = NULL;
         s_state.snapshot.callback_registered = false;
     }
+    pthread_mutex_unlock(&s_lock);
+    return result;
+}
+
+int lisa_audio_record_config(lisa_device_t *dev,
+                             const lisa_audio_record_config_t *config)
+{
+    int result;
+
+    if (dev == NULL || config == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    pthread_mutex_lock(&s_lock);
+    record_op(FAKE_LISA_AUDIO_OP_RECORD_CONFIG);
+    s_state.snapshot.record_config_calls++;
+    s_state.snapshot.record_config = *config;
+    result = s_state.record_config_result;
+    pthread_mutex_unlock(&s_lock);
+    return result;
+}
+
+int lisa_audio_record_start(lisa_device_t *dev)
+{
+    int result;
+
+    if (dev == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    pthread_mutex_lock(&s_lock);
+    record_op(FAKE_LISA_AUDIO_OP_RECORD_START);
+    s_state.snapshot.record_start_calls++;
+    result = s_state.record_start_result;
+    if (result == LISA_DEVICE_OK) {
+        s_state.snapshot.record_started = true;
+    }
+    pthread_mutex_unlock(&s_lock);
+    return result;
+}
+
+int lisa_audio_record_stop(lisa_device_t *dev)
+{
+    int result;
+
+    if (dev == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    pthread_mutex_lock(&s_lock);
+    record_op(FAKE_LISA_AUDIO_OP_RECORD_STOP);
+    s_state.snapshot.record_stop_calls++;
+    result = s_state.record_stop_result;
+    if (result == LISA_DEVICE_OK) {
+        s_state.snapshot.record_started = false;
+    }
+    pthread_mutex_unlock(&s_lock);
+    return result;
+}
+
+int lisa_audio_set_phase_compensation(
+    lisa_device_t *dev,
+    const lisa_audio_phase_compensation_t *compensation)
+{
+    int result;
+
+    if (dev == NULL || compensation == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    pthread_mutex_lock(&s_lock);
+    record_op(FAKE_LISA_AUDIO_OP_PHASE_COMPENSATION);
+    s_state.snapshot.phase_calls++;
+    s_state.snapshot.phase = *compensation;
+    result = s_state.phase_result;
     pthread_mutex_unlock(&s_lock);
     return result;
 }

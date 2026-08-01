@@ -272,6 +272,11 @@ static int bt_write(void *ctx, const int16_t *data, int samples)
     if (!c->vintf_opened) return -EIO;
 
     ret = vintf_playback_write(data, (size_t)samples * sizeof(int16_t));
+    if (ret < 0) {
+        LISA_LOGE(TAG, "vintf_playback_write failed: ret=%d samples=%d profile=%s",
+                  ret, samples,
+                  c->profile == ACMF_BT_PROFILE_HFP ? "HFP" : "A2DP");
+    }
     return (ret < 0) ? ret : samples;
 }
 

@@ -433,6 +433,71 @@ void test_acmf_default_proxy_keeps_old_capture_when_new_callback_fails(void)
     cleanup_card(low_card, &low);
 }
 
+void test_acmf_stereo_input_proxy_migrates_without_reusing_old_resampler(void)
+{
+    static const int16_t input[] = {1, 10, 2, 20};
+    int16_t output[4] = {0};
+    static fake_card_t low = {0};
+    static fake_card_t high = {0};
+    acmf_config_t stereo_16k = {
+        .sample_rate = 16000,
+        .channels = 2,
+        .bits_per_sample = 16,
+    };
+    acmf_card_t *low_card = register_card(&low, "stereo-migrate-low",
+                                          ACMF_CAP_INPUT, 8000, 2, 10, 0);
+    acmf_handle_t *handle = tracked_handle_open(
+        ACMF_DEFAULT, ACMF_CAP_INPUT, &stereo_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_STRING("stereo-migrate-low",
+                             acmf_handle_get_card_name(handle));
+
+    acmf_card_t *high_card = register_card(&high, "stereo-migrate-high",
+                                           ACMF_CAP_INPUT, 16000, 2, 20, 0);
+
+    TEST_ASSERT_EQUAL_STRING("stereo-migrate-high",
+                             acmf_handle_get_card_name(handle));
+    TEST_ASSERT_EQUAL_INT(4, fake_card_set_read_data(&high, input, 4));
+    TEST_ASSERT_EQUAL_INT(4, acmf_handle_read(handle, output, 4, 0));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(input, output, 4);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(high_card, &high);
+    cleanup_card(low_card, &low);
+}
+
+void test_acmf_stereo_input_proxy_setup_oom_keeps_old_resamplers(void)
+{
+    static const int16_t input[] = {1, 10, 2, 20};
+    static const int16_t expected[] = {1, 10, 1, 10, 2, 20, 2, 20};
+    int16_t output[8] = {0};
+    static fake_card_t low = {0};
+    static fake_card_t high = {0};
+    acmf_config_t stereo_16k = {
+        .sample_rate = 16000,
+        .channels = 2,
+        .bits_per_sample = 16,
+    };
+    acmf_card_t *low_card = register_card(&low, "stereo-oom-low",
+                                          ACMF_CAP_INPUT, 8000, 2, 10, 0);
+    acmf_handle_t *handle = tracked_handle_open(
+        ACMF_DEFAULT, ACMF_CAP_INPUT, &stereo_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    fake_runtime_fail_allocation(1);
+    acmf_card_t *high_card = register_card(&high, "stereo-oom-high",
+                                           ACMF_CAP_INPUT, 8000, 2, 20, 0);
+
+    TEST_ASSERT_EQUAL_STRING("stereo-oom-low",
+                             acmf_handle_get_card_name(handle));
+    TEST_ASSERT_EQUAL_INT(4, fake_card_set_read_data(&low, input, 4));
+    TEST_ASSERT_EQUAL_INT(8, acmf_handle_read(handle, output, 8, 0));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, output, 8);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(high_card, &high);
+    cleanup_card(low_card, &low);
+}
+
 void test_acmf_input_priority_and_named_route_are_independent(void)
 {
     static fake_card_t first = {0};
@@ -669,6 +734,60 @@ void test_acmf_write_resamples_between_8k_and_16k(void)
     cleanup_card(up_card, &up_fake);
 }
 
+void test_acmf_output_only_rate_conversion_avoids_input_allocations(void)
+{
+    static fake_card_t fake = {0};
+    acmf_card_t *card = register_card(&fake, "output-allocations",
+                                      ACMF_CAP_OUTPUT, 8000, 1, 0, 0);
+    int attempts_before = g_fake_runtime.allocation_attempts;
+    acmf_handle_t *handle = tracked_handle_open(
+        "output-allocations", ACMF_CAP_OUTPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(2, g_fake_runtime.allocation_attempts - attempts_before);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(card, &fake);
+}
+
+void test_acmf_output_only_ignores_absent_capture_allocation_slot(void)
+{
+    static const int16_t input[] = {2, 4, 6, 8};
+    static const int16_t expected[] = {3, 7};
+    int16_t written[4] = {0};
+    static fake_card_t fake = {0};
+    acmf_card_t *card = register_card(&fake, "output-capture-oom",
+                                      ACMF_CAP_OUTPUT, 8000, 1, 0, 0);
+
+    fake_runtime_fail_allocation(3);
+    acmf_handle_t *handle = tracked_handle_open(
+        "output-capture-oom", ACMF_CAP_OUTPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(2, acmf_handle_write(handle, input, 4));
+    TEST_ASSERT_EQUAL_INT(2, fake_card_copy_written(&fake, written, 4));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, written, 2);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(card, &fake);
+}
+
+void test_acmf_input_capture_buffer_allocation_failure_fails_open(void)
+{
+    static fake_card_t fake = {0};
+    fake_card_snapshot_t state;
+    acmf_card_t *card = register_card(&fake, "input-capture-oom",
+                                      ACMF_CAP_INPUT, 8000, 1, 0, 0);
+
+    fake_runtime_fail_allocation(4);
+    acmf_handle_t *handle = tracked_handle_open(
+        "input-capture-oom", ACMF_CAP_INPUT, &s_mono_16k);
+
+    TEST_ASSERT_NULL(handle);
+    TEST_ASSERT_TRUE(fake_card_get_snapshot(&fake, &state));
+    TEST_ASSERT_EQUAL_INT(1, state.open_calls);
+    TEST_ASSERT_EQUAL_INT(1, state.close_calls);
+    cleanup_card(card, &fake);
+}
+
 void test_acmf_write_resamples_stereo_channels_independently(void)
 {
     static const int16_t input[] = {10, 20, 30, 40};
@@ -743,13 +862,186 @@ void test_acmf_read_converts_stereo_hardware_to_mono(void)
     TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
     cleanup_card(card, &fake);
 
-    /* Dynamically ignore only the exact production gap while production stays unchanged. */
-    if (result == 2 && output[0] == stereo[0] && output[1] == stereo[1]) {
-        TEST_IGNORE_MESSAGE(
-            "production gap: read forwards truncated stereo instead of mono averages");
-    }
     TEST_ASSERT_EQUAL_INT(2, result);
     TEST_ASSERT_EQUAL_INT16_ARRAY(expected, output, 2);
+}
+
+void test_acmf_read_chunks_large_stereo_to_mono_conversion(void)
+{
+    enum { OUTPUT_SAMPLES = CONFIG_ACMF_LOOPBACK_BUF_SAMPLES + 1 };
+    int16_t input[OUTPUT_SAMPLES * 2];
+    int16_t expected[OUTPUT_SAMPLES];
+    int16_t output[OUTPUT_SAMPLES];
+    static fake_card_t fake = {0};
+    acmf_card_t *card = register_card(&fake, "read-large-downmix",
+                                      ACMF_CAP_INPUT, 16000, 2, 0, 0);
+    acmf_handle_t *handle = tracked_handle_open(
+        "read-large-downmix", ACMF_CAP_INPUT, &s_mono_16k);
+
+    for (int i = 0; i < OUTPUT_SAMPLES; ++i) {
+        input[i * 2] = (int16_t)i;
+        input[i * 2 + 1] = (int16_t)(i + 2);
+        expected[i] = (int16_t)(i + 1);
+        output[i] = 0;
+    }
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(OUTPUT_SAMPLES * 2,
+                          fake_card_set_read_data(&fake, input,
+                                                  OUTPUT_SAMPLES * 2));
+    TEST_ASSERT_EQUAL_INT(OUTPUT_SAMPLES,
+                          acmf_handle_read(handle, output, OUTPUT_SAMPLES, 0));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, output, OUTPUT_SAMPLES);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(card, &fake);
+}
+
+void test_acmf_read_chunks_large_mono_rate_conversion(void)
+{
+    enum {
+        INPUT_SAMPLES = CONFIG_ACMF_LOOPBACK_BUF_SAMPLES + 1,
+        OUTPUT_SAMPLES = INPUT_SAMPLES * 2,
+    };
+    int16_t input[INPUT_SAMPLES];
+    int16_t expected[OUTPUT_SAMPLES];
+    int16_t output[OUTPUT_SAMPLES];
+    static fake_card_t fake = {0};
+    acmf_card_t *card = register_card(&fake, "read-large-rate",
+                                      ACMF_CAP_INPUT, 8000, 1, 0, 0);
+    acmf_handle_t *handle = tracked_handle_open(
+        "read-large-rate", ACMF_CAP_INPUT, &s_mono_16k);
+
+    for (int i = 0; i < INPUT_SAMPLES; ++i) {
+        input[i] = (int16_t)(i + 1);
+        expected[i * 2] = input[i];
+        expected[i * 2 + 1] = input[i];
+    }
+    memset(output, 0, sizeof(output));
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(INPUT_SAMPLES,
+                          fake_card_set_read_data(&fake, input, INPUT_SAMPLES));
+    TEST_ASSERT_EQUAL_INT(OUTPUT_SAMPLES,
+                          acmf_handle_read(handle, output, OUTPUT_SAMPLES, 0));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, output, OUTPUT_SAMPLES);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(card, &fake);
+}
+
+void test_acmf_read_chunks_large_stereo_rate_conversion(void)
+{
+    enum {
+        INPUT_FRAMES = (CONFIG_ACMF_LOOPBACK_BUF_SAMPLES / 2) + 1,
+        INPUT_SAMPLES = INPUT_FRAMES * 2,
+        OUTPUT_SAMPLES = INPUT_SAMPLES * 2,
+    };
+    int16_t input[INPUT_SAMPLES];
+    int16_t expected[OUTPUT_SAMPLES];
+    int16_t output[OUTPUT_SAMPLES];
+    static fake_card_t fake = {0};
+    acmf_config_t stereo_16k = {
+        .sample_rate = 16000,
+        .channels = 2,
+        .bits_per_sample = 16,
+    };
+    acmf_card_t *card = register_card(&fake, "read-large-stereo-rate",
+                                      ACMF_CAP_INPUT, 8000, 2, 0, 0);
+    acmf_handle_t *handle = tracked_handle_open(
+        "read-large-stereo-rate", ACMF_CAP_INPUT, &stereo_16k);
+
+    for (int i = 0; i < INPUT_FRAMES; ++i) {
+        int out = i * 4;
+        input[i * 2] = (int16_t)(i + 1);
+        input[i * 2 + 1] = (int16_t)(1000 + i);
+        expected[out] = input[i * 2];
+        expected[out + 1] = input[i * 2 + 1];
+        expected[out + 2] = input[i * 2];
+        expected[out + 3] = input[i * 2 + 1];
+    }
+    memset(output, 0, sizeof(output));
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(INPUT_SAMPLES,
+                          fake_card_set_read_data(&fake, input, INPUT_SAMPLES));
+    TEST_ASSERT_EQUAL_INT(OUTPUT_SAMPLES,
+                          acmf_handle_read(handle, output, OUTPUT_SAMPLES, 0));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, output, OUTPUT_SAMPLES);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(card, &fake);
+}
+
+void test_acmf_chunked_read_returns_converted_partial_driver_data(void)
+{
+    static const int16_t input[] = {3, 5, 7, 9, 11};
+    static const int16_t expected[] = {3, 3, 5, 5, 7, 7};
+    int16_t output[16] = {0};
+    static fake_card_t fake = {0};
+    acmf_card_t *card = register_card(&fake, "read-partial-rate",
+                                      ACMF_CAP_INPUT, 8000, 1, 0, 0);
+    acmf_handle_t *handle = tracked_handle_open(
+        "read-partial-rate", ACMF_CAP_INPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(5, fake_card_set_read_data(&fake, input, 5));
+    TEST_ASSERT_TRUE(fake_card_set_result(&fake, FAKE_CARD_READ_RESULT, 3));
+    TEST_ASSERT_EQUAL_INT(6, acmf_handle_read(handle, output, 16, 0));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, output, 6);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(card, &fake);
+}
+
+void test_acmf_chunked_read_returns_output_before_zero_or_error(void)
+{
+    enum {
+        INPUT_SAMPLES = CONFIG_ACMF_LOOPBACK_BUF_SAMPLES,
+        OUTPUT_SAMPLES = INPUT_SAMPLES * 2,
+        REQUEST_SAMPLES = OUTPUT_SAMPLES + 2,
+    };
+    int16_t input[INPUT_SAMPLES];
+    int16_t output[REQUEST_SAMPLES];
+    int read_results[] = {INPUT_SAMPLES, -EIO};
+    static fake_card_t zero_fake = {0};
+    static fake_card_t error_fake = {0};
+    acmf_card_t *zero_card = register_card(&zero_fake, "read-zero-after-data",
+                                           ACMF_CAP_INPUT, 8000, 1, 0, 0);
+    acmf_card_t *error_card = register_card(&error_fake, "read-error-after-data",
+                                            ACMF_CAP_INPUT, 8000, 1, 0, 0);
+    acmf_handle_t *zero_handle = tracked_handle_open(
+        "read-zero-after-data", ACMF_CAP_INPUT, &s_mono_16k);
+    acmf_handle_t *error_handle = tracked_handle_open(
+        "read-error-after-data", ACMF_CAP_INPUT, &s_mono_16k);
+
+    for (int i = 0; i < INPUT_SAMPLES; ++i) {
+        input[i] = (int16_t)(i + 1);
+    }
+    TEST_ASSERT_NOT_NULL(zero_handle);
+    TEST_ASSERT_NOT_NULL(error_handle);
+    TEST_ASSERT_EQUAL_INT(INPUT_SAMPLES,
+                          fake_card_set_read_data(&zero_fake, input,
+                                                  INPUT_SAMPLES));
+    TEST_ASSERT_EQUAL_INT(OUTPUT_SAMPLES,
+                          acmf_handle_read(zero_handle, output,
+                                           REQUEST_SAMPLES, 0));
+    for (int i = 0; i < INPUT_SAMPLES; ++i) {
+        TEST_ASSERT_EQUAL_INT16(input[i], output[i * 2]);
+        TEST_ASSERT_EQUAL_INT16(input[i], output[i * 2 + 1]);
+    }
+
+    TEST_ASSERT_EQUAL_INT(INPUT_SAMPLES,
+                          fake_card_set_read_data(&error_fake, input,
+                                                  INPUT_SAMPLES));
+    TEST_ASSERT_TRUE(fake_card_set_read_results(
+        &error_fake, read_results,
+        (int)(sizeof(read_results) / sizeof(read_results[0]))));
+    TEST_ASSERT_EQUAL_INT(OUTPUT_SAMPLES,
+                          acmf_handle_read(error_handle, output,
+                                           REQUEST_SAMPLES, 0));
+    for (int i = 0; i < INPUT_SAMPLES; ++i) {
+        TEST_ASSERT_EQUAL_INT16(input[i], output[i * 2]);
+        TEST_ASSERT_EQUAL_INT16(input[i], output[i * 2 + 1]);
+    }
+
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(error_handle));
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(zero_handle));
+    cleanup_card(error_card, &error_fake);
+    cleanup_card(zero_card, &zero_fake);
 }
 
 void test_acmf_io_propagates_driver_errors_and_validates_closed_handles(void)
@@ -794,6 +1086,8 @@ void run_acmf_core_tests(void)
     RUN_TEST(test_acmf_default_proxy_reroutes_when_higher_priority_card_registers);
     RUN_TEST(test_acmf_default_proxy_keeps_old_card_when_new_card_open_fails);
     RUN_TEST(test_acmf_default_proxy_keeps_old_capture_when_new_callback_fails);
+    RUN_TEST(test_acmf_stereo_input_proxy_migrates_without_reusing_old_resampler);
+    RUN_TEST(test_acmf_stereo_input_proxy_setup_oom_keeps_old_resamplers);
     RUN_TEST(test_acmf_input_priority_and_named_route_are_independent);
     RUN_TEST(test_acmf_open_rejects_caps_and_propagates_card_open_failure);
     RUN_TEST(test_acmf_handle_slots_are_bounded);
@@ -803,8 +1097,16 @@ void run_acmf_core_tests(void)
     RUN_TEST(test_acmf_unregister_active_card_detaches_handle_and_releases_buffers);
     RUN_TEST(test_acmf_write_passthrough_and_channel_conversion);
     RUN_TEST(test_acmf_write_resamples_between_8k_and_16k);
+    RUN_TEST(test_acmf_output_only_rate_conversion_avoids_input_allocations);
+    RUN_TEST(test_acmf_output_only_ignores_absent_capture_allocation_slot);
+    RUN_TEST(test_acmf_input_capture_buffer_allocation_failure_fails_open);
     RUN_TEST(test_acmf_write_resamples_stereo_channels_independently);
     RUN_TEST(test_acmf_read_passthrough_and_upsamples_8k_to_16k);
     RUN_TEST(test_acmf_read_converts_stereo_hardware_to_mono);
+    RUN_TEST(test_acmf_read_chunks_large_stereo_to_mono_conversion);
+    RUN_TEST(test_acmf_read_chunks_large_mono_rate_conversion);
+    RUN_TEST(test_acmf_read_chunks_large_stereo_rate_conversion);
+    RUN_TEST(test_acmf_chunked_read_returns_converted_partial_driver_data);
+    RUN_TEST(test_acmf_chunked_read_returns_output_before_zero_or_error);
     RUN_TEST(test_acmf_io_propagates_driver_errors_and_validates_closed_handles);
 }

@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "unity.h"
 
@@ -16,6 +17,15 @@ bool g_fake_inside_interrupt;
 static pthread_mutex_t s_runtime_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *s_allocations[FAKE_ALLOCATION_TABLE_MAX];
 static unsigned char s_reallocation_marker;
+static int s_fail_mutex_lock_index = -1;
+static int s_mutex_lock_attempts;
+static pthread_cond_t s_mutex_delete_cond = PTHREAD_COND_INITIALIZER;
+static bool s_block_next_mutex_delete;
+static bool s_mutex_delete_blocked;
+static bool s_mutex_delete_released;
+static const void *s_blocked_mutex;
+static unsigned int s_mutex_delete_calls;
+static unsigned int s_duplicate_mutex_delete_calls;
 
 static size_t *resource_count(fake_resource_t resource)
 {
@@ -67,6 +77,15 @@ void fake_runtime_reset(void)
     g_fake_runtime.fail_alloc_index = -1;
     g_fake_runtime.allocation_attempts = 0;
     g_fake_inside_interrupt = false;
+    s_fail_mutex_lock_index = -1;
+    s_mutex_lock_attempts = 0;
+    s_block_next_mutex_delete = false;
+    s_mutex_delete_blocked = false;
+    s_mutex_delete_released = true;
+    s_blocked_mutex = NULL;
+    s_mutex_delete_calls = 0;
+    s_duplicate_mutex_delete_calls = 0;
+    pthread_cond_broadcast(&s_mutex_delete_cond);
     pthread_mutex_unlock(&s_runtime_lock);
 }
 
@@ -75,6 +94,114 @@ void fake_runtime_set_inside_interrupt(bool inside_interrupt)
     pthread_mutex_lock(&s_runtime_lock);
     g_fake_inside_interrupt = inside_interrupt;
     pthread_mutex_unlock(&s_runtime_lock);
+}
+
+void fake_runtime_fail_mutex_lock(int lock_index)
+{
+    pthread_mutex_lock(&s_runtime_lock);
+    s_fail_mutex_lock_index = lock_index > 0 ? lock_index : -1;
+    s_mutex_lock_attempts = 0;
+    pthread_mutex_unlock(&s_runtime_lock);
+}
+
+bool fake_runtime_mutex_lock_should_fail(void)
+{
+    bool fail;
+
+    pthread_mutex_lock(&s_runtime_lock);
+    s_mutex_lock_attempts++;
+    fail = s_fail_mutex_lock_index > 0 &&
+           s_mutex_lock_attempts == s_fail_mutex_lock_index;
+    pthread_mutex_unlock(&s_runtime_lock);
+    return fail;
+}
+
+void fake_runtime_block_next_mutex_delete(void)
+{
+    pthread_mutex_lock(&s_runtime_lock);
+    s_block_next_mutex_delete = true;
+    s_mutex_delete_blocked = false;
+    s_mutex_delete_released = false;
+    s_blocked_mutex = NULL;
+    pthread_mutex_unlock(&s_runtime_lock);
+}
+
+bool fake_runtime_wait_mutex_delete_blocked(unsigned int timeout_ms)
+{
+    struct timespec deadline;
+    int result = 0;
+
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
+        return false;
+    }
+    deadline.tv_sec += (time_t)(timeout_ms / 1000U);
+    deadline.tv_nsec += (long)(timeout_ms % 1000U) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+
+    pthread_mutex_lock(&s_runtime_lock);
+    while (!s_mutex_delete_blocked && result == 0) {
+        result = pthread_cond_timedwait(&s_mutex_delete_cond, &s_runtime_lock,
+                                        &deadline);
+    }
+    bool blocked = s_mutex_delete_blocked;
+    pthread_mutex_unlock(&s_runtime_lock);
+    return blocked;
+}
+
+void fake_runtime_release_mutex_delete(void)
+{
+    pthread_mutex_lock(&s_runtime_lock);
+    s_mutex_delete_released = true;
+    pthread_cond_broadcast(&s_mutex_delete_cond);
+    pthread_mutex_unlock(&s_runtime_lock);
+}
+
+bool fake_runtime_mutex_delete_begin(const void *mutex)
+{
+    pthread_mutex_lock(&s_runtime_lock);
+    s_mutex_delete_calls++;
+    if (s_mutex_delete_blocked && s_blocked_mutex == mutex) {
+        s_duplicate_mutex_delete_calls++;
+        pthread_mutex_unlock(&s_runtime_lock);
+        return false;
+    }
+    if (s_block_next_mutex_delete) {
+        s_block_next_mutex_delete = false;
+        s_mutex_delete_blocked = true;
+        s_blocked_mutex = mutex;
+        pthread_cond_broadcast(&s_mutex_delete_cond);
+        while (!s_mutex_delete_released) {
+            pthread_cond_wait(&s_mutex_delete_cond, &s_runtime_lock);
+        }
+        s_mutex_delete_blocked = false;
+        s_blocked_mutex = NULL;
+        pthread_cond_broadcast(&s_mutex_delete_cond);
+    }
+    pthread_mutex_unlock(&s_runtime_lock);
+    return true;
+}
+
+unsigned int fake_runtime_mutex_delete_calls(void)
+{
+    unsigned int calls;
+
+    pthread_mutex_lock(&s_runtime_lock);
+    calls = s_mutex_delete_calls;
+    pthread_mutex_unlock(&s_runtime_lock);
+    return calls;
+}
+
+unsigned int fake_runtime_duplicate_mutex_delete_calls(void)
+{
+    unsigned int calls;
+
+    pthread_mutex_lock(&s_runtime_lock);
+    calls = s_duplicate_mutex_delete_calls;
+    pthread_mutex_unlock(&s_runtime_lock);
+    return calls;
 }
 
 void fake_runtime_record(fake_call_t call)

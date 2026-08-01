@@ -59,8 +59,11 @@ config ACMF_CAPTURE_BUF_SAMPLES
 config ACMF_CARD_ADC
 	bool "Enable built-in ADC card adapter"
 	help
-	  Built-in ADC card adapter. Captures mono channel-0 from ICStream
-	  multi-channel 16 kHz input. Resampling handled by handle layer.
+	  Built-in ADC card adapter. Captures 16 kHz input using the MIC0/MIC1
+	  channel selection; dual-microphone input is exposed as interleaved stereo.
+	  The card owns the lisa_audio record
+	  lifecycle; callers holding an ADC handle must not separately start or
+	  stop recording. Resampling is handled by the handle layer.
 
 config ACMF_CARD_DAC
 	bool "Enable built-in DAC card adapter"

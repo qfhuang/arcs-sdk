@@ -26,7 +26,7 @@
 #define DAC_HW_RATE_DEFAULT 16000
 #define DAC_HW_CHANNELS     1
 #define DAC_HW_BITS         16
-#define DAC_BUFFER_COUNT    3U
+#define DAC_BUFFER_COUNT    12U
 #define DAC_BUFFER_MS       16U
 #define DAC_GAIN_ANALOG     6
 #define DAC_GAIN_DIGITAL    (-20)
@@ -37,6 +37,7 @@ struct dac_ctx {
     bool prepared;
 #else
     lisa_device_t *dev;
+    bool playback_active;
     bool playback_started;
 #endif
 };
@@ -96,6 +97,7 @@ static int dac_prepare_lisa_audio(struct dac_ctx *c)
 
     if (status != LISA_AUDIO_STATUS_IDLE) {
         LISA_LOGI(TAG, "reuse running lisa_audio playback, status=%d", status);
+        c->playback_active = true;
         return 0;
     }
 
@@ -105,13 +107,11 @@ static int dac_prepare_lisa_audio(struct dac_ctx *c)
         return ret;
     }
 
-    ret = lisa_audio_play_start(c->dev);
-    if (ret != LISA_DEVICE_OK) {
-        LISA_LOGE(TAG, "play start failed: %d", ret);
-        return ret;
-    }
-
-    c->playback_started = true;
+    /* Do not start the physical stream here. The ACMF DAC card is also used
+     * as the wakeup echo-reference owner; starting it before any real PCM
+     * arrives can leave the shared DAC running on its zero-fill path. */
+    c->playback_active = false;
+    c->playback_started = false;
     return 0;
 }
 #endif
@@ -170,6 +170,7 @@ static void dac_close(void *ctx)
         lisa_audio_play_stop(c->dev);
         c->playback_started = false;
     }
+    c->playback_active = false;
     c->dev = NULL;
 #endif
     LISA_LOGI(TAG, "closed");
@@ -178,14 +179,34 @@ static void dac_close(void *ctx)
 static int dac_write(void *ctx, const int16_t *data, int samples)
 {
     struct dac_ctx *c = ctx;
+    int ret;
 
 #ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
     if (!c->prepared) return -EINVAL;
-    return tunner_audio_direct_write(data, (uint32_t)samples * sizeof(int16_t),
-                                     c->rate);
+    ret = tunner_audio_direct_write(data, (uint32_t)samples * sizeof(int16_t),
+                                    c->rate);
+    if (ret < 0) {
+        LISA_LOGE(TAG, "tunner write failed: ret=%d samples=%d rate=%u",
+                  ret, samples, c->rate);
+    }
+    return ret;
 #else
     if (!c->dev) return -EINVAL;
-    return lisa_audio_play_write(c->dev, data, (uint32_t)samples);
+    if (!c->playback_active) {
+        ret = lisa_audio_play_start(c->dev);
+        if (ret != LISA_DEVICE_OK) {
+            LISA_LOGE(TAG, "play start failed on first write: %d", ret);
+            return ret;
+        }
+        c->playback_active = true;
+        c->playback_started = true;
+    }
+    ret = lisa_audio_play_write(c->dev, data, (uint32_t)samples);
+    if (ret < 0) {
+        LISA_LOGE(TAG, "lisa_audio_play_write failed: ret=%d samples=%d rate=%u",
+                  ret, samples, c->rate);
+    }
+    return ret;
 #endif
 }
 

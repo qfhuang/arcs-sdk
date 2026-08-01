@@ -276,6 +276,9 @@ lisa_err_t lisa_mutex_lock(lisa_mutex_t *mutex, int32_t block_time)
     if (mutex == NULL || mutex->handle == NULL) {
         return LISA_FAIL;
     }
+    if (fake_runtime_mutex_lock_should_fail()) {
+        return LISA_FAIL;
+    }
     backend = mutex->handle;
     timeout_ms = block_time < 0 ? FAKE_WAIT_FOREVER_WATCHDOG_MS :
                                  (uint32_t)block_time;
@@ -318,6 +321,9 @@ lisa_err_t lisa_mutex_delete(lisa_mutex_t *mutex)
 
     if (mutex == NULL) {
         return LISA_OK;
+    }
+    if (!fake_runtime_mutex_delete_begin(mutex)) {
+        return LISA_FAIL;
     }
     backend = mutex->handle;
     if (backend != NULL && pthread_mutex_destroy(&backend->mutex) != 0) {
