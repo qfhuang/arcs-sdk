@@ -119,10 +119,15 @@ static int file_close(URLContext *h)
 	FileContext *c = h->priv_data;
 #ifdef BUILD_CSK6
 	// int ret = fs_close(&(c->fd));
+	return 0;
 #else
-	int ret = close(c->fd);
+	if (c->fd < 0) {
+		return 0;
+	}
+	int fd = c->fd;
+	c->fd = -1;
+	return close(fd);
 #endif
-	return ret;
 }
 
 const URLProtocol ff_file_protocol = {

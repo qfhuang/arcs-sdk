@@ -1242,16 +1242,14 @@ PlayerErr _player_prepare(PLAYER_HANDLE h)
 		#endif
 			}  else {  // 未侦测到格式
 				LISA_PLY_LOGE(TAG, "not find support format");
-				ctx->prot->url_close(ctx);
 				lisa_mem_free(buf);
 				return PLAYER_ERR;
 			}
 			// 释放Buffer
 			lisa_mem_free(buf);
 		} else {
-			// 侦测格式错误时关闭且退出
-			LISA_PLY_LOGE(TAG, "probe error, close url");
-			ctx->prot->url_close(ctx);
+			// 侦测格式错误时退出
+			LISA_PLY_LOGE(TAG, "probe error");
 			lisa_mem_free(buf);
 			return PLAYER_ERR;
 		}
