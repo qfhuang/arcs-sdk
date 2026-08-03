@@ -105,13 +105,6 @@ typedef struct netif_handle
 /// Prototype for a function to free a network buffer */
 typedef void (*net_buf_free_fn)(void *net_buf);
 
-#define NET_RX_FLAG_FIRST_AFTER_WIFI_WAKEUP  (1U << 0)
-
-struct net_rx_info
-{
-    uint32_t flags;
-};
-
 struct net_wifi_wakeup_info
 {
     uint16_t frame_len;
@@ -303,18 +296,6 @@ void net_if_down(net_if_t *net_if);
  */
 int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len,
                  net_buf_free_fn free_fn);
-
-/**
- ****************************************************************************************
- * @brief Call the networking stack input function with RX metadata.
- *
- * @param[in] rx_info Optional metadata associated with this packet
- *
- * @return 0 on success and != 0 if packet is not accepted
- ****************************************************************************************
- */
-int net_if_input_ext(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len,
-                     net_buf_free_fn free_fn, const struct net_rx_info *rx_info);
 
 /**
  ****************************************************************************************

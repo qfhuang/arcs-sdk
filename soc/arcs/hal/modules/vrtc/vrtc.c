@@ -336,7 +336,8 @@ static void vrtc_isr_ipc_cb(void)
 }
 #endif
 
-int32_t vrtc_set_timer(int32_t timer_idx, uint32_t duration_us, void (*handler) (void))
+static int32_t vrtc_active_hw_timer(int32_t timer_idx, uint32_t duration_us,
+                                    void (*handler) (void))
 {
     uint32_t tick = 0, sec, usec;
     struct vrtc_timer *next_timer;
@@ -443,16 +444,23 @@ int32_t vrtc_set_timer(int32_t timer_idx, uint32_t duration_us, void (*handler) 
 
     return 0;
 }
+
+int32_t vrtc_set_timer(uint32_t duration_us, void (*handler) (void))
+{
+    return vrtc_active_hw_timer(VRTC_TIMER_IDX_LOCAL, duration_us, handler);
+}
+
 #if defined(CFG_AMP_IPC)
 int32_t vrtc_set_timer_from_ipc(void)
 {
-    vrtc_set_timer(VRTC_TIMER_IDX_IPC, vrtc_reg->timeout_req, vrtc_isr_ipc_cb);
+    vrtc_active_hw_timer(VRTC_TIMER_IDX_IPC, vrtc_reg->timeout_req,
+                         vrtc_isr_ipc_cb);
 
     return 0;
 }
 #endif
 #else
-int32_t vrtc_set_timer(int32_t timer_idx, uint32_t duration_us, void (*handler) (void))
+int32_t vrtc_set_timer(uint32_t duration_us, void (*handler) (void))
 {
     vrtc_reg->timeout_req = duration_us - 32;
     ipc_send_signal(IPC_SIG_VRTC_SET);

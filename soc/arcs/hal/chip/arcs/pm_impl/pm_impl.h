@@ -16,6 +16,7 @@
 #include "pm.h"
 #include "amp_shared.h"
 #include "PSRAMManager.h"
+#include "rtos_al.h"
 
 
 #ifndef CONFIG_PM_DEBUG
@@ -249,9 +250,11 @@ struct pm_env_t
     #endif
     uint64_t startup_time;
     volatile pm_config_t *config;
+    volatile uint32_t *config_seq;
     volatile struct pm_core_context *core_ctx;
     volatile pm_sleep_config_t *sleep_cfg;
     volatile uint32_t *last_wakeup_cause;
+    rtos_mutex mode_change_mutex;
     pm_gpio_retention_t gpio_retention[PM_GPIO_RETENTION_MAX];
 };
 
@@ -262,6 +265,25 @@ int32_t pm_impl_init(void);
 int32_t pm_internal_register(int32_t type, int32_t id, pm_handler_ops_t *ops);
 
 int32_t pm_internal_unregister(int32_t type, int32_t id);
+
+int32_t pm_config_snapshot(pm_config_t *config, uint32_t *generation);
+
+int32_t pm_config_publish(const pm_config_t *config, uint32_t *generation);
+
+void pm_mode_change_lock(void);
+
+void pm_mode_change_unlock(void);
+
+void pm_mode_changed_notify(pm_mode_t old_mode, pm_mode_t new_mode, uint32_t generation);
+
+int32_t pm_apply_config_primary(const pm_config_t *config);
+
+#if PM_CORE_PRIMARY && defined(CONFIG_PM_CALENDAR)
+void pm_rtc_reset(void);
+int32_t pm_rtc_session_init(void);
+int32_t pm_rtc_session_deinit(void);
+int32_t pm_rtc_arm_wakeup(uint32_t delay_s);
+#endif
 
 int32_t pm_device_register(int32_t dev_id, pm_handler_ops_t *ops);
 

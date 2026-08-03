@@ -22,11 +22,11 @@
 #include "task.h"
 
 #define GPIO_DEVICE_NAME   "gpiob"
-#define GPIO_WAKE_PIN      4U
+#define GPIO_WAKE_PIN      9U
 
 void lisa_gpiob_pinmux(void)
 {
-    /* PB04 is gpiob_04 (fun_index 0) in soc/arcs/pinmux.yaml. */
+    /* PB09 is gpiob_09 (fun_index 0) in soc/arcs/pinmux.yaml. */
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, GPIO_WAKE_PIN,
                               CSK_IOMUX_FUNC_DEFAULT);
 }

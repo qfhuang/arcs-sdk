@@ -854,10 +854,14 @@ typedef const struct wifi_ops {
     int (* get_temp)(float *vout);
 } _wifi_ops, *pwifi_ops;
 
-#define WIFI_PS_LOCK_BIT_APP           0x00000001
-#define WIFI_PS_LOCK_BIT_FHOST_CNTRL   0x00000002
-#define WIFI_PS_LOCK_BIT_FHOST_RX      0x00000004
-#define WIFI_PS_LOCK_BIT_LWIP          0x00000008
+typedef enum {
+    WIFI_PS_LOCK_REASON_APP = 0,
+    WIFI_PS_LOCK_REASON_FHOST_CNTRL,
+    WIFI_PS_LOCK_REASON_FHOST_RX,
+    WIFI_PS_LOCK_REASON_LWIP,
+    WIFI_PS_LOCK_REASON_NET,
+    WIFI_PS_LOCK_REASON_COUNT
+} wifi_ps_lock_reason_e;
 
 typedef enum {
     WIFI_PS_MODE_OFF,        /**< WiFi power save disabled */

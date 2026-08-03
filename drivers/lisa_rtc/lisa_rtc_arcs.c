@@ -15,7 +15,6 @@
 
 #include "lisa_rtc.h"
 #include "Driver_CALENDAR.h"
-#include "PowerManager.h"
 #include <stddef.h>
 #include <string.h>
 #include <lisa_mutex.h>
@@ -23,6 +22,8 @@
 
 #if CONFIG_LISA_PM
 #include "lisa_pm.h"
+#include "pm.h"
+#include "PowerManager.h"
 #endif
 
 #define LOG_TAG "lisa_rtc_arcs"
@@ -622,20 +623,37 @@ static int32_t arcs_rtc_wakeup_clear(lisa_device_t *dev, uint32_t sub_idx)
 
 static int32_t arcs_rtc_wakeup_set_enabled(lisa_device_t *dev, bool enable)
 {
-    (void)dev;
+    if (!dev || !dev->priv_data) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
 
     if (enable) {
         if (s_rtc_wakeup_alarm_id == RTC_WAKEUP_NOT_CONFIGURED) {
             return LISA_DEVICE_ERR_INVALID;
         }
+        lisa_rtc_priv_t *priv = (lisa_rtc_priv_t *)dev->priv_data;
+        if ((priv->enabled_events & LISA_RTC_EVENT_ALARM) == 0U) {
+            return LISA_DEVICE_ERR_INVALID;
+        }
         if (!s_rtc_wakeup_enabled) {
+            /* Direct deep sleep consumes the PMU state as-is, while automatic
+             * light sleep rebuilds it from the PM sleep configuration. */
             HAL_PMU_EnableWakeUpSrc(PMU_WAKEUP_RTC);
+            int32_t ret = pm_enable_rtc_wakeup_source();
+            if (ret != 0) {
+                HAL_PMU_DisableWakeUpSrc(PMU_WAKEUP_RTC);
+                return ret;
+            }
             s_rtc_wakeup_enabled = true;
         }
         return LISA_DEVICE_OK;
     }
 
     if (s_rtc_wakeup_enabled) {
+        int32_t ret = pm_disable_rtc_wakeup_source();
+        if (ret != 0) {
+            return ret;
+        }
         HAL_PMU_DisableWakeUpSrc(PMU_WAKEUP_RTC);
         s_rtc_wakeup_enabled = false;
     }

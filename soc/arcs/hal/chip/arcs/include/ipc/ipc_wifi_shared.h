@@ -116,10 +116,7 @@ struct ipc_rxbuf_hdr
 {
     uint16_t fvif_idx;
     uint16_t len;
-    uint32_t flags;
 };
-
-#define IPC_WIFI_RXBUF_FLAG_FIRST_AFTER_WAKEUP  (1U << 0)
 
 struct ipc_txbuf_hdr
 {

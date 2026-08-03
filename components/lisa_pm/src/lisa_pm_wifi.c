@@ -21,6 +21,7 @@
 
 #define LISA_PM_WIFI_LISTEN_INTERVAL_MIN     1U
 #define LISA_PM_WIFI_LISTEN_INTERVAL_MAX     19U
+#define LISA_PM_WIFI_LOCK_TIMEOUT_MS          1000U
 
 static lisa_pm_wifi_ps_mode_t s_wifi_ps_mode = LISA_PM_WIFI_PS_OFF;
 static int32_t s_wifi_lock_count;
@@ -210,7 +211,8 @@ int32_t lisa_pm_wifi_lock_acquire(void)
     }
 
     if (s_wifi_lock_count == 0) {
-        ret = wifi_ps_lock_acquire(WIFI_PS_LOCK_BIT_APP, false);
+        ret = wifi_ps_lock_acquire(WIFI_PS_LOCK_REASON_APP,
+                                   LISA_PM_WIFI_LOCK_TIMEOUT_MS);
         if (ret == 0) {
             s_wifi_lock_count = 1;
         }
@@ -239,7 +241,7 @@ int32_t lisa_pm_wifi_lock_release(void)
     if (s_wifi_lock_count == 0) {
         ret = -1;
     } else if (s_wifi_lock_count == 1) {
-        ret = wifi_ps_lock_release(WIFI_PS_LOCK_BIT_APP);
+        ret = wifi_ps_lock_release(WIFI_PS_LOCK_REASON_APP);
         if (ret == 0) {
             s_wifi_lock_count = 0;
         }

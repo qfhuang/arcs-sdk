@@ -395,6 +395,10 @@ ifeq ("$(strip $(CONFIG_PM_HEAP_IN_PSRAM))", "1")
 CFLAGS += -DCONFIG_PM_HEAP_IN_PSRAM=1
 endif
 
+ifeq ("$(strip $(CONFIG_PM_CALENDAR))", "1")
+CFLAGS += -DCONFIG_PM_CALENDAR=1
+endif
+
 endif
 
 ifeq ("$(strip $(CFG_MQTT_TEST))", "1")

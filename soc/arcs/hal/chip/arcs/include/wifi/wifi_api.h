@@ -885,7 +885,9 @@ ls_err_t wifi_ps_mode_set(wifi_ps_mode_e mode);
 
 
 /**
- * @brief     This API is to block ps.
+ * @brief     Acquire a Wi-Fi power-save lock for a specific reason.
+ * @param[in] reason Lock reason from wifi_ps_lock_reason_e.
+ * @param[in] timeout_ms Maximum wait time in milliseconds.
  *
  * @attention
  *
@@ -895,10 +897,11 @@ ls_err_t wifi_ps_mode_set(wifi_ps_mode_e mode);
  *    - LS_OK: succeed
  *    - others: other errors
  */
-ls_err_t wifi_ps_lock_acquire(uint32_t lock, bool force);
+ls_err_t wifi_ps_lock_acquire(uint32_t reason, uint32_t timeout_ms);
 
 /**
- * @brief     This API is to unblock ps.
+ * @brief     Release a Wi-Fi power-save lock for a specific reason.
+ * @param[in] reason Lock reason from wifi_ps_lock_reason_e.
  *
  * @attention
  *
@@ -908,7 +911,7 @@ ls_err_t wifi_ps_lock_acquire(uint32_t lock, bool force);
  *    - LS_OK: succeed
  *    - others: other errors
  */
-ls_err_t wifi_ps_lock_release(uint32_t lock);
+ls_err_t wifi_ps_lock_release(uint32_t reason);
 
 /**
  * @brief     This API set dont_wait_bcmc

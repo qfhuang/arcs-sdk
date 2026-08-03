@@ -19,6 +19,7 @@
 #include "mrpc_utils_s2m_api_msg.h"
 #include "mrpc_utils_s2m_api_server.h"
 
+#if CONFIG_ARCS_HAL_UTILS
 static void mrpc_ls_read_temp_voltage(void *msg, struct mrpc_resp_msg *resp_msg, uint32_t resp_buf_len)
 {
     mrpc_ls_read_temp_voltage_req_t *req;
@@ -54,12 +55,66 @@ static void mrpc_ls_get_mac_customized(void *msg, struct mrpc_resp_msg *resp_msg
     resp_msg->len = sizeof(mrpc_ls_get_mac_customized_resp_t);
     resp_msg->status = ls_get_mac_customized(resp->mac_addr);
 }
+#endif
+
+#if CONFIG_PM
+static void mrpc_pm_s2m_sync_config(void *msg, struct mrpc_resp_msg *resp_msg, uint32_t resp_buf_len)
+{
+    mrpc_pm_s2m_sync_config_req_t *req;
+    mrpc_pm_s2m_sync_config_resp_t *resp;
+
+    req = (mrpc_pm_s2m_sync_config_req_t*)msg;
+    resp = (mrpc_pm_s2m_sync_config_resp_t*)resp_msg;
+    memset(resp, 0, sizeof(mrpc_pm_s2m_sync_config_resp_t));
+    resp_msg->len = sizeof(mrpc_pm_s2m_sync_config_resp_t);
+    resp_msg->status = pm_s2m_sync_config(&req->config);
+}
+
+#ifdef CONFIG_PM_CALENDAR
+static void mrpc_pm_s2m_disable_rtc_wakeup(void *msg, struct mrpc_resp_msg *resp_msg, uint32_t resp_buf_len)
+{
+    mrpc_pm_s2m_disable_rtc_wakeup_req_t *req;
+    mrpc_pm_s2m_disable_rtc_wakeup_resp_t *resp;
+
+    req = (mrpc_pm_s2m_disable_rtc_wakeup_req_t*)msg;
+    resp = (mrpc_pm_s2m_disable_rtc_wakeup_resp_t*)resp_msg;
+    memset(resp, 0, sizeof(mrpc_pm_s2m_disable_rtc_wakeup_resp_t));
+    resp_msg->len = sizeof(mrpc_pm_s2m_disable_rtc_wakeup_resp_t);
+    resp_msg->status = pm_s2m_disable_rtc_wakeup();
+}
+
+static void mrpc_pm_s2m_enable_rtc_wakeup(void *msg, struct mrpc_resp_msg *resp_msg, uint32_t resp_buf_len)
+{
+    mrpc_pm_s2m_enable_rtc_wakeup_req_t *req;
+    mrpc_pm_s2m_enable_rtc_wakeup_resp_t *resp;
+
+    req = (mrpc_pm_s2m_enable_rtc_wakeup_req_t*)msg;
+    resp = (mrpc_pm_s2m_enable_rtc_wakeup_resp_t*)resp_msg;
+    memset(resp, 0, sizeof(mrpc_pm_s2m_enable_rtc_wakeup_resp_t));
+    resp_msg->len = sizeof(mrpc_pm_s2m_enable_rtc_wakeup_resp_t);
+    resp_msg->status = pm_s2m_enable_rtc_wakeup(req->time_in_s);
+}
+#endif
+#endif
 
 
 mrpc_msg_handler_t mrpc_msg_utils_s2m_handlers[MRPC_MSG_ID_UTILS_S2M_MAX - MRPC_MSG_ID_UTILS_S2M_START] =
 {
+#if CONFIG_ARCS_HAL_UTILS
     mrpc_ls_read_temp_voltage,  /*MRPC_MSG_ID_LS_READ_TEMP_VOLTAGE*/
     mrpc_ls_get_mac_from_nvs,  /*MRPC_MSG_ID_LS_GET_MAC_FROM_NVS*/
     mrpc_ls_get_mac_customized,  /*MRPC_MSG_ID_LS_GET_MAC_CUSTOMIZED*/
+#else
+    NULL,  /*MRPC_MSG_ID_LS_READ_TEMP_VOLTAGE*/
+    NULL,  /*MRPC_MSG_ID_LS_GET_MAC_FROM_NVS*/
+    NULL,  /*MRPC_MSG_ID_LS_GET_MAC_CUSTOMIZED*/
+#endif
+#if CONFIG_PM
+    mrpc_pm_s2m_sync_config,  /*MRPC_MSG_ID_PM_S2M_SYNC_CONFIG*/
+#ifdef CONFIG_PM_CALENDAR
+    mrpc_pm_s2m_disable_rtc_wakeup,  /*MRPC_MSG_ID_PM_S2M_DISABLE_RTC_WAKEUP*/
+    mrpc_pm_s2m_enable_rtc_wakeup,  /*MRPC_MSG_ID_PM_S2M_ENABLE_RTC_WAKEUP*/
+#endif
+#endif
     NULL
 };

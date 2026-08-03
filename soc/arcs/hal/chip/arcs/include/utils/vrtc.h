@@ -26,7 +26,7 @@ enum
 
 
 int32_t vrtc_init(void);
-int32_t vrtc_set_timer(int32_t timer_idx, uint32_t duration_us, void (*handler) (void));
+int32_t vrtc_set_timer(uint32_t duration_us, void (*handler) (void));
 uint64_t vrtc_get_time_us(void);
 int32_t vrtc_get_time(int32_t origin, uint32_t *sec, uint32_t *usec);
 int32_t vrtc_set_timer_from_ipc(void);

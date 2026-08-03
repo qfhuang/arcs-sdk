@@ -738,10 +738,37 @@ static int cli_light_sleep(char *params)
                     val = atoi(ptr);
                     if (val < PM_GPIO_PIN_MAX)
                     {
-                        sleep_config.wakeup_src_mask = 1 << PM_WAKEUP_GPIO;
+                        sleep_config.wakeup_src_mask |= 1 << PM_WAKEUP_GPIO;
                         sleep_config.gpio_mask = 1 << val;
                     }
                     break;
+                case ('t'):
+                    if (!(ptr = utils_next_token(&next)))
+                        return CLI_SHOW_USAGE;
+                    val = atoi(ptr);
+                    if ((val > PM_SLEEP_TIME_MIN)
+                        && (val <= (UINT32_MAX / 1000U)))
+                    {
+                        sleep_config.wakeup_src_mask |= 1 << PM_WAKEUP_TIMER;
+                        sleep_config.time_us = val * 1000U;
+                    }
+                    break;
+#ifdef CONFIG_PM_CALENDAR
+                case ('c'):
+                    if (!(ptr = utils_next_token(&next)))
+                        return CLI_SHOW_USAGE;
+                    {
+                        char *end;
+                        unsigned long rtc_time_s = strtoul(ptr, &end, 0);
+
+                        if ((ptr[0] == '-') || (end == ptr) || (*end != '\0')
+                            || (rtc_time_s == 0UL) || (rtc_time_s > UINT32_MAX))
+                            return CLI_SHOW_USAGE;
+                        sleep_config.rtc_time_s = (uint32_t)rtc_time_s;
+                    }
+                    sleep_config.wakeup_src_mask |= 1 << PM_WAKEUP_RTC;
+                    break;
+#endif
                 case ('l'):
                     if (!(ptr = utils_next_token(&next)))
                         return CLI_SHOW_USAGE;
@@ -765,7 +792,8 @@ static int cli_light_sleep(char *params)
 
     pm_set_sleep_config(&sleep_config);
 END:
-    pm_set_config(&config);
+    if (pm_set_config(&config) != 0)
+        return CLI_ERROR;
 
     return CLI_SUCCESS;
 }
@@ -1326,7 +1354,7 @@ static const struct cli_cmd cli_main_commands[] =
      "            2: disable dpd on connect time and enable dpd on temp comp \n"
      "            3: enable dpd on connect time and enable dpd on temp comp \n" },
 #if CONFIG_PM
-    {cli_light_sleep,    "light_sleep",  "[off] [-t <timer value(ms)>] [-r <retention bits>] [-g <gpio pin number>]\n"},
+    {cli_light_sleep,    "light_sleep",  "[off] [-f <auto 0/1>] [-d <debug level>] [-t <timer value(ms)>] [-c <calendar wakeup(s)>] [-g <gpio pin>] [-l <gpio level>] [-p <clock level>]\n"},
 #endif
 #endif
 #if CONFIG_DEEP_SLEEP

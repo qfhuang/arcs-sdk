@@ -52,6 +52,8 @@ struct pm_shared_data {
     struct pm_core_context core_ctx[CONFIG_CORE_NUM];
 
     volatile uint32_t last_wakeup_cause;
+    /* Odd values are updates in progress; stable generations are seq / 2. */
+    volatile uint32_t config_seq;
     pm_config_t config;
     pm_sleep_config_t sleep_cfg;
 };

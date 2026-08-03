@@ -8,6 +8,12 @@ menuconfig LISA_PM
 	# pm_impl light_sleep 路径硬依赖 vrtc（vrtc_get_time_us / vrtc_is_allow_sleep）；
 	# lisa_pm_init 内部会自动调用 vrtc_init()，因此 vrtc.c 必须随 lisa_pm 一起编进来。
 	select ARCS_HAL_VRTC
+	# PM secondary publishes policy changes to the primary. Select the RPC
+	# direction from the local IPC role so either master/slave topology works.
+	select ARCS_HAL_IPC_MRPC_SERVER_UTILS_S2M if SOC_ARCS && ARCS_HAL_IPC && LISA_PM_CORE_PRIMARY && ARCS_HAL_IPC_MASTER
+	select ARCS_HAL_IPC_MRPC_SERVER_UTILS_M2S if SOC_ARCS && ARCS_HAL_IPC && LISA_PM_CORE_PRIMARY && ARCS_HAL_IPC_SLAVE
+	select ARCS_HAL_IPC_MRPC_CLIENT_UTILS_M2S if SOC_ARCS && ARCS_HAL_IPC && !LISA_PM_CORE_PRIMARY && ARCS_HAL_IPC_MASTER
+	select ARCS_HAL_IPC_MRPC_CLIENT_UTILS_S2M if SOC_ARCS && ARCS_HAL_IPC && !LISA_PM_CORE_PRIMARY && ARCS_HAL_IPC_SLAVE
 	# CP-core 应用：AP 由独立 remote 固件加载，睡眠时必须 tear-down AP 子系统。
 	# PM 双核运行模式下 AP 是运行中的对端核心，不能关闭 AP 子系统。
 	select ARCS_HAL_PM_CLOSE_AP if ARCS_CP_CORE && !LISA_PM_DUAL_CORE

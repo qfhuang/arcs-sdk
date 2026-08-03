@@ -16,7 +16,7 @@
 #include "ls_utils.h"
 #include "ipc.h"
 #include "mrpc.h"
-#include "pm_impl.h"
+#include "pm.h"
 #include "mrpc_utils_m2s_api_msg.h"
 #include "mrpc_utils_m2s_api_server.h"
 
@@ -32,9 +32,39 @@ static void mrpc_pm_sync_config(void *msg, struct mrpc_resp_msg *resp_msg, uint3
     resp_msg->status = pm_sync_config(&req->config);
 }
 
+#ifdef CONFIG_PM_CALENDAR
+static void mrpc_pm_disable_rtc_wakeup(void *msg, struct mrpc_resp_msg *resp_msg, uint32_t resp_buf_len)
+{
+    mrpc_pm_disable_rtc_wakeup_req_t *req;
+    mrpc_pm_disable_rtc_wakeup_resp_t *resp;
+
+    req = (mrpc_pm_disable_rtc_wakeup_req_t*)msg;
+    resp = (mrpc_pm_disable_rtc_wakeup_resp_t*)resp_msg;
+    memset(resp, 0, sizeof(mrpc_pm_disable_rtc_wakeup_resp_t));
+    resp_msg->len = sizeof(mrpc_pm_disable_rtc_wakeup_resp_t);
+    resp_msg->status = pm_disable_rtc_wakeup();
+}
+
+static void mrpc_pm_enable_rtc_wakeup(void *msg, struct mrpc_resp_msg *resp_msg, uint32_t resp_buf_len)
+{
+    mrpc_pm_enable_rtc_wakeup_req_t *req;
+    mrpc_pm_enable_rtc_wakeup_resp_t *resp;
+
+    req = (mrpc_pm_enable_rtc_wakeup_req_t*)msg;
+    resp = (mrpc_pm_enable_rtc_wakeup_resp_t*)resp_msg;
+    memset(resp, 0, sizeof(mrpc_pm_enable_rtc_wakeup_resp_t));
+    resp_msg->len = sizeof(mrpc_pm_enable_rtc_wakeup_resp_t);
+    resp_msg->status = pm_enable_rtc_wakeup(req->time_in_s);
+}
+
+#endif
 
 mrpc_msg_handler_t mrpc_msg_utils_m2s_handlers[MRPC_MSG_ID_UTILS_M2S_MAX - MRPC_MSG_ID_UTILS_M2S_START] =
 {
     mrpc_pm_sync_config,  /*MRPC_MSG_ID_PM_SYNC_CONFIG*/
+#ifdef CONFIG_PM_CALENDAR
+    mrpc_pm_disable_rtc_wakeup,  /*MRPC_MSG_ID_PM_DISABLE_RTC_WAKEUP*/
+    mrpc_pm_enable_rtc_wakeup,  /*MRPC_MSG_ID_PM_ENABLE_RTC_WAKEUP*/
+#endif
     NULL
 };

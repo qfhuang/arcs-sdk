@@ -24,6 +24,23 @@
 extern void wifi_pm_dev_ops_register(void *pm_dev_register, void *pm_dev_get_startup_time);
 
 extern void wifi_ps_hw_register(struct wifi_ps_hw_ops *ops);
+extern int32_t wifi_ps_hw_register_ext(const struct wifi_ps_hw_ext *ops,
+                                       uint32_t *accepted_features) __attribute__((weak));
+
+static void wifi_ps_hw_set_mac_wakup_irq(bool enable)
+{
+    IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_PLFDOZEWAKEUPCLR = 1;
+    if (enable)
+    {
+        IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_PLFDOZEWAKEUPEN = 1;
+        IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_MASKPLFDOZEWAKEUP = 1;
+    }
+    else
+    {
+        IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_PLFDOZEWAKEUPEN = 0;
+        IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_MASKPLFDOZEWAKEUP = 0;
+    }
+}
 
 static int32_t wifi_ps_hw_suspend(uint32_t sleep_time, int32_t power_off)
 {
@@ -31,8 +48,7 @@ static int32_t wifi_ps_hw_suspend(uint32_t sleep_time, int32_t power_off)
 
     if (!power_off)
     {
-        IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_PLFDOZEWAKEUPEN   = 1;
-        IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_MASKPLFDOZEWAKEUP = 1;
+        wifi_ps_hw_set_mac_wakup_irq(true);
     }
 
     return 0;
@@ -99,6 +115,8 @@ static void wifi_ps_hw_set_wakeup(uint32_t time)
 
 int32_t wifi_ps_hw_init(void)
 {
+    int32_t ret;
+    uint32_t accepted_features;
     struct wifi_ps_hw_ops ops =
     {
         .suspend = wifi_ps_hw_suspend,
@@ -114,6 +132,21 @@ int32_t wifi_ps_hw_init(void)
 	};
 
     wifi_ps_hw_register(&ops);
+
+    if (wifi_ps_hw_register_ext)
+    {
+        struct wifi_ps_hw_ext ext_ops = {
+            .size = sizeof(ext_ops),
+            .feature_bits = WIFI_PS_HW_EXT_FEAT_SET_MAC_WAKUP_IRQ,
+            .set_mac_wakup_irq = wifi_ps_hw_set_mac_wakup_irq,
+        };
+
+        ret = wifi_ps_hw_register_ext(&ext_ops, &accepted_features);
+        if (ret)
+            return ret;
+
+        (void)accepted_features;
+    }
 
 #if defined(CONFIG_PM) && (CONFIG_PM)
     wifi_pm_dev_ops_register(pm_device_register, pm_get_startup_time);

@@ -7,6 +7,7 @@ BEGIN CLIENT_INCLUDE_FILE
 #include "mrpc.h"
 #include "mrpc_utils_s2m_api_msg.h"
 #include "mrpc_utils_s2m_api_server.h"
+#include "pm.h"
 END
 
 BEGIN SERVER_INCLUDE_FILE
@@ -19,12 +20,14 @@ BEGIN SERVER_INCLUDE_FILE
 #include "mrpc.h"
 #include "mrpc_utils_s2m_api_msg.h"
 #include "mrpc_utils_s2m_api_server.h"
+#include "pm.h"
 END
 
 BEGIN MSG_HDR_INCLUDE_FILE
 #include <stdint.h>
 #include "ls_err.h"
 #include "mrpc.h"
+#include "pm.h"
 END
 
 BEGIN MSG_MAX_SIZE
@@ -39,5 +42,13 @@ int ls_read_temp_voltage(in float *vout);
 int8_t ls_get_mac_from_nvs(in uint8_t mac_addr[6]);
 
 int8_t ls_get_mac_customized(in uint8_t mac_addr[6]);
+
+#if CONFIG_PM
+int32_t pm_s2m_sync_config(pm_config_t *config);
+#ifdef CONFIG_PM_CALENDAR
+int32_t pm_s2m_disable_rtc_wakeup(void);
+int32_t pm_s2m_enable_rtc_wakeup(uint32_t time_in_s);
+#endif
+#endif
 
 END

@@ -14,7 +14,10 @@
 #ifndef _WIFI_PS_HW_H_
 #define _WIFI_PS_HW_H_
 
+#include <stdbool.h>
+#include <stdint.h>
 
+#define WIFI_PS_HW_EXT_FEAT_SET_MAC_WAKUP_IRQ    (1U << 0)
 
 struct wifi_ps_hw_ops {
     /*Before entering sleep, it is necessary to set the clock, power domains,
@@ -32,6 +35,12 @@ struct wifi_ps_hw_ops {
     void (*set_wakeup_time)(uint32_t time);
 };
 
+/* Optional extension ABI; new callbacks may only be appended. */
+struct wifi_ps_hw_ext {
+    uint32_t size;
+    uint32_t feature_bits;
+    void (*set_mac_wakup_irq)(bool enable);
+};
 
 int32_t wifi_ps_hw_init(void);
 

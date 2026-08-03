@@ -9,8 +9,8 @@
  * @brief lisa_pm 双核 GPIO 唤醒示例（CP 核）
  *
  * AP 固件由 remote/ 子工程产出并负责冷启动/PM 唤醒时引导 CP；本文件运行在
- * CP 核，不初始化 WiFi，通过 shell 命令进入 AUTO_LIGHT_SLEEP，并在睡眠前
- * 销毁、唤醒后重建 GPIOB 设备。
+ * CP 核，不初始化 WiFi，通过 shell 命令进入 AUTO_LIGHT_SLEEP。GPIOB 是浅睡眠
+ * 唤醒源，睡前保持设备和唤醒配置；唤醒后再销毁并重建 GPIOB 运行态资源。
  */
 
 #define LOG_TAG "lisa_pm_dc_gpio"
@@ -84,23 +84,6 @@ static int setup_gpio_wakeup_source(void)
     return 0;
 }
 
-static void restore_gpio_device(void)
-{
-    int ret;
-
-    ret = lisa_device_reinit(g_wakeup_gpio);
-    if (ret != LISA_DEVICE_OK) {
-        LOGE("%s reinit failed: %d", WAKEUP_GPIO_DEV_NAME, ret);
-        return;
-    }
-
-    if (configure_gpio_input(g_wakeup_gpio) != 0) {
-        return;
-    }
-
-    LOGI("%s restored", WAKEUP_GPIO_DEV_NAME);
-}
-
 static void app_after_wake(void *user_data, lisa_pm_wakeup_cause_t cause)
 {
     int ret;
@@ -112,6 +95,12 @@ static void app_after_wake(void *user_data, lisa_pm_wakeup_cause_t cause)
     }
 
     LOGI("after_wake cause=%d", (int)cause);
+
+    /* AUTO_LIGHT_SLEEP may power down the GPIO IP while retaining its AON
+     * wake route. Rebuild the normal GPIO device only after returning ACTIVE.
+     * No device API is called between destroy and reinit. */
+    lisa_device_destroy(g_wakeup_gpio);
+    LOGI("%s destroyed after wake", WAKEUP_GPIO_DEV_NAME);
 
     ret = lisa_device_reinit(g_wakeup_gpio);
     if (ret != LISA_DEVICE_OK) {
@@ -135,23 +124,18 @@ static int enter_low_power(void)
         return -1;
     }
 
-    lisa_device_destroy(g_wakeup_gpio);
-    LOGI("%s destroyed before sleep", WAKEUP_GPIO_DEV_NAME);
-
-    /* destroy 会撤销 wake enable，但 GPIO 驱动保留 AON wake 配置缓存。
-     * GPIO controller 保持销毁状态，仅重新下发 GPIOB_9 的 AON 唤醒配置。 */
+    /* Keep the wake-capable device initialized while entering light sleep.
+     * The wake configuration is already cached by the GPIO driver; enabling
+     * it here also makes a later low_power command idempotent after reinit. */
     ret = lisa_device_wakeup_enable(g_wakeup_gpio, true);
     if (ret != 0) {
-        LOGE("re-enable GPIOB_%d wakeup after destroy failed: %d",
-             WAKEUP_GPIO_PIN, ret);
-        restore_gpio_device();
+        LOGE("enable GPIOB_%d wakeup failed: %d", WAKEUP_GPIO_PIN, ret);
         return -1;
     }
 
     ret = lisa_pm_set_system_policy(LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP);
     if (ret != 0) {
         LOGE("set AUTO_LIGHT_SLEEP failed: %d", ret);
-        restore_gpio_device();
         return -1;
     }
 
@@ -168,7 +152,7 @@ static int cmd_low_power(int argc, char **argv)
     return enter_low_power();
 }
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN),
-                 low_power, cmd_low_power, destroy gpiob and enter AUTO_LIGHT_SLEEP);
+                 low_power, cmd_low_power, keep GPIOB_9 wake and enter AUTO_LIGHT_SLEEP);
 
 int main(int argc, char **argv)
 {

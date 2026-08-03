@@ -15,6 +15,7 @@
 #include "ls_utils.h"
 #include "ipc.h"
 #include "mrpc.h"
+#include "pm.h"
 #include "mrpc_utils_m2s_api_msg.h"
 #include "mrpc_utils_m2s_api_server.h"
 
@@ -34,3 +35,33 @@ int32_t pm_sync_config(pm_config_t * config)
     return resp.hdr.status;
 }
 
+#ifdef CONFIG_PM_CALENDAR
+int32_t pm_disable_rtc_wakeup(void)
+{
+    mrpc_pm_disable_rtc_wakeup_req_t req;
+    mrpc_pm_disable_rtc_wakeup_resp_t resp;
+
+    req.hdr.id = MRPC_MSG_ID_PM_DISABLE_RTC_WAKEUP;
+    if (mrpc_msg_send(&req, sizeof(mrpc_pm_disable_rtc_wakeup_req_t), &resp))
+        return LS_FAIL;
+
+    return resp.hdr.status;
+}
+
+int32_t pm_enable_rtc_wakeup(uint32_t time_in_s)
+{
+    mrpc_pm_enable_rtc_wakeup_req_t req;
+    mrpc_pm_enable_rtc_wakeup_resp_t resp;
+
+    if (sizeof(mrpc_pm_enable_rtc_wakeup_req_t) > IPC_MSG_BUFFER_SIZE)
+        return LS_FAIL;
+
+    req.hdr.id = MRPC_MSG_ID_PM_ENABLE_RTC_WAKEUP;
+    req.time_in_s = time_in_s;
+    if (mrpc_msg_send(&req, sizeof(mrpc_pm_enable_rtc_wakeup_req_t), &resp))
+        return LS_FAIL;
+
+    return resp.hdr.status;
+}
+
+#endif

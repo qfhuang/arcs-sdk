@@ -5,7 +5,7 @@
 - **AP 核 (`remote/`)**：作为 PM 双核对端，冷启动时引导 CP，随后初始化 `lisa_pm` 并保持 AP 上下文保活。
 - **CP 核 (`src/`)**：不初始化 WiFi，通过 shell 命令直接进入 `AUTO_LIGHT_SLEEP`。
 - **GPIOB_9 唤醒**：PB9 配置为输入上拉，PMU wakeup 触发条件为 `LISA_GPIO_WAKEUP_LEVEL_LOW`。
-- **设备生命周期**：执行 `low_power` 时显式销毁 `gpiob`；唤醒后在 `lisa_pm` 的 `after_wake` 回调中重新初始化并恢复 GPIO 配置。
+- **设备生命周期**：GPIOB 作为浅睡眠唤醒源，执行 `low_power` 前保持设备和唤醒配置；唤醒后在 `lisa_pm` 的 `after_wake` 回调中显式销毁并重新初始化，恢复 GPIO 配置。
 
 仅 `GPIOB_00..GPIOB_09` 可作 ARCS PMU GPIO 唤醒源。
 
@@ -81,9 +81,9 @@ CP 侧关键日志：
 ```text
 === lisa_pm dual_core gpio_wakeup CP ===
 GPIOB_9 configured as LEVEL_LOW wakeup source
-gpiob destroyed before sleep
 entering AUTO_LIGHT_SLEEP (wake GPIOB_9)
 after_wake cause=4
+gpiob destroyed after wake
 gpiob restored after wake
 ```
 
@@ -104,17 +104,21 @@ fault
 lisa_gpio_configure(gpiob, 9, LISA_GPIO_INPUT | LISA_GPIO_PULL_UP);
 lisa_gpio_configure_wakeup(gpiob, 9, LISA_GPIO_WAKEUP_LEVEL_LOW);
 lisa_device_wakeup_enable(gpiob, true);
-lisa_device_destroy(gpiob);
-lisa_device_reinit(gpiob);
 lisa_pm_sleep_callback_register(&pm_cb);
 lisa_pm_set_system_policy(LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP);
+
+/* after_wake：先保持系统 ACTIVE，再重建浅睡眠中掉电的普通 GPIO IP */
+lisa_pm_set_system_policy(LISA_PM_SYSTEM_POLICY_ACTIVE);
+lisa_device_destroy(gpiob);
+lisa_device_reinit(gpiob);
+lisa_gpio_configure(gpiob, 9, LISA_GPIO_INPUT | LISA_GPIO_PULL_UP);
 ```
 
 ## 注意事项
 
-1. `GPIOB_9` 运行态由 `lisa_gpiob_pinmux()` 配置为普通 GPIO；`low_power` 销毁 GPIO controller 后仅保留 AON wake，唤醒后由 `lisa_device_reinit()` 重新执行 GPIO init 与 pinmux。
+1. `GPIOB_9` 运行态由 `lisa_gpiob_pinmux()` 配置为普通 GPIO；进入浅睡眠前保留 GPIO controller 和 AON wake 配置，唤醒后先切回 `ACTIVE`，再由 `lisa_device_destroy()` / `lisa_device_reinit()` 重新执行 GPIO init 与 pinmux。
 2. pull-up 按键 + `LEVEL_LOW` 要求进入 sleep 前 PB9 为高电平；如果 PB9 已经为低，PMU 会在入睡瞬间满足唤醒条件。
 3. 本示例不调用 `lisa_wifi_init()`，因此进入低功耗不依赖 `lisa_pm_wifi_set_ps_mode()`。如果将本示例合入已初始化 WiFi 的工程，必须在 WiFi 初始化完成后先配置 WiFi PS，再设置 `AUTO_LIGHT_SLEEP`。
-4. `lisa_device_destroy(gpiob)` 会撤销 wake enable，但不会清除 GPIO 驱动保存的 wake 配置；命令在 GPIO controller 保持销毁状态时重新启用 AON GPIO wake。
-5. `after_wake` 回调运行在 `lisa_pm` 内部任务上下文，可以安全调用 `lisa_device_reinit()`；回调随后重新配置 GPIO input。AON wake 配置保持不变，无需重复配置。
+4. `after_wake` 回调中不得在 `lisa_device_destroy()` 和 `lisa_device_reinit()` 之间调用任何 device API；完成 reinit 和 GPIO input 配置后，下一轮 `low_power` 会重新 enable AON GPIO wake。
+5. GPIO 驱动会保留 `lisa_gpio_configure_wakeup()` 的触发条件缓存；唤醒后的 reinit 不需要重复配置触发条件。
 6. 两份固件必须一起烧录；只烧 CP 或只烧 AP 都不能完整验证 PM 双核协同。

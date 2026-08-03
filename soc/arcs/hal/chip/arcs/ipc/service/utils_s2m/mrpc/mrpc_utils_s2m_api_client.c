@@ -66,3 +66,50 @@ int8_t ls_get_mac_customized(uint8_t mac_addr[6])
     return (int8_t)resp.hdr.status;
 }
 
+#if CONFIG_PM
+int32_t pm_s2m_sync_config(pm_config_t * config)
+{
+    mrpc_pm_s2m_sync_config_req_t req;
+    mrpc_pm_s2m_sync_config_resp_t resp;
+
+    if (sizeof(mrpc_pm_s2m_sync_config_req_t) > IPC_MSG_BUFFER_SIZE)
+        return LS_FAIL;
+
+    req.hdr.id = MRPC_MSG_ID_PM_S2M_SYNC_CONFIG;
+    req.config = *config;
+    if (mrpc_msg_send(&req, sizeof(mrpc_pm_s2m_sync_config_req_t), &resp))
+        return LS_FAIL;
+
+    return resp.hdr.status;
+}
+
+#ifdef CONFIG_PM_CALENDAR
+int32_t pm_s2m_disable_rtc_wakeup(void)
+{
+    mrpc_pm_s2m_disable_rtc_wakeup_req_t req;
+    mrpc_pm_s2m_disable_rtc_wakeup_resp_t resp;
+
+    req.hdr.id = MRPC_MSG_ID_PM_S2M_DISABLE_RTC_WAKEUP;
+    if (mrpc_msg_send(&req, sizeof(mrpc_pm_s2m_disable_rtc_wakeup_req_t), &resp))
+        return LS_FAIL;
+
+    return resp.hdr.status;
+}
+
+int32_t pm_s2m_enable_rtc_wakeup(uint32_t time_in_s)
+{
+    mrpc_pm_s2m_enable_rtc_wakeup_req_t req;
+    mrpc_pm_s2m_enable_rtc_wakeup_resp_t resp;
+
+    if (sizeof(mrpc_pm_s2m_enable_rtc_wakeup_req_t) > IPC_MSG_BUFFER_SIZE)
+        return LS_FAIL;
+
+    req.hdr.id = MRPC_MSG_ID_PM_S2M_ENABLE_RTC_WAKEUP;
+    req.time_in_s = time_in_s;
+    if (mrpc_msg_send(&req, sizeof(mrpc_pm_s2m_enable_rtc_wakeup_req_t), &resp))
+        return LS_FAIL;
+
+    return resp.hdr.status;
+}
+#endif
+#endif

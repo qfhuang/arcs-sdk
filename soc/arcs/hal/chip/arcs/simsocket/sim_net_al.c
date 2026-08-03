@@ -458,15 +458,12 @@ int net_init(net_if_call_fun *net_cb)
 int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len,
                  net_buf_free_fn free_fn)
 {
-    return net_if_input_ext(buf, net_if, addr, len, free_fn, NULL);
-}
-
-int net_if_input_ext(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len,
-                     net_buf_free_fn free_fn, const struct net_rx_info *rx_info)
-{
     struct ipc_rxbuf_hdr *hdr;
     struct ipc_wifi_rxdesc entry;
     int ret = 0;
+#if CONFIG_PM
+    uint8_t flags = buf->pbuf.flags;
+#endif
 
     sim_pbuf_alloced_custom(PBUF_RAW, len, PBUF_REF, buf, addr, len);
     buf->custom_free_function = NULL;
@@ -474,11 +471,11 @@ int net_if_input_ext(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t l
     hdr = (struct ipc_rxbuf_hdr*)((uint8_t*)(((struct wlif_rx_buf_tag*)buf)->payload) - sizeof(struct ipc_rxbuf_hdr));
     hdr->len	  = len;
     hdr->fvif_idx = net_if_to_idx(net_if);
+#if CONFIG_PM
+    if (flags & PBUF_FLAG_WIFI_WAKEUP)
+        buf->pbuf.flags |= PBUF_FLAG_WIFI_WAKEUP;
+#endif
     ASSERT_ERR(hdr->fvif_idx >= 0);
-    hdr->flags = 0;
-    if (rx_info &&
-        (rx_info->flags & NET_RX_FLAG_FIRST_AFTER_WIFI_WAKEUP))
-        hdr->flags |= IPC_WIFI_RXBUF_FLAG_FIRST_AFTER_WAKEUP;
     entry.data = (void*)buf;
     if ((ret = ipc_slave_wifi_rxdesc_push((void*)(&entry), sizeof(struct ipc_wifi_rxdesc))))
         free_fn(buf);

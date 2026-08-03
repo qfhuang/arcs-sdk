@@ -5,6 +5,7 @@ BEGIN CLIENT_INCLUDE_FILE
 #include "ls_utils.h"
 #include "ipc.h"
 #include "mrpc.h"
+#include "pm.h"
 #include "mrpc_utils_m2s_api_msg.h"
 #include "mrpc_utils_m2s_api_server.h"
 END
@@ -17,7 +18,7 @@ BEGIN SERVER_INCLUDE_FILE
 #include "ls_utils.h"
 #include "ipc.h"
 #include "mrpc.h"
-#include "pm_impl.h"
+#include "pm.h"
 #include "mrpc_utils_m2s_api_msg.h"
 #include "mrpc_utils_m2s_api_server.h"
 END
@@ -26,7 +27,7 @@ BEGIN MSG_HDR_INCLUDE_FILE
 #include <stdint.h>
 #include "ls_err.h"
 #include "mrpc.h"
-#include "pm_impl.h"
+#include "pm.h"
 END
 
 BEGIN MSG_MAX_SIZE
@@ -35,7 +36,11 @@ END
 
 
 BEGIN API_DECLARE_TYPE_OTHER
-
+#if CONFIG_PM
 int32_t pm_sync_config(pm_config_t *config);
-
+#ifdef CONFIG_PM_CALENDAR
+int32_t pm_disable_rtc_wakeup(void);
+int32_t pm_enable_rtc_wakeup(uint32_t time_in_s);
+#endif
+#endif
 END

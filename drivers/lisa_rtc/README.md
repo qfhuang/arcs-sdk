@@ -46,7 +46,7 @@ int lisa_rtc_get_alarm(lisa_device_t *dev, uint8_t alarm_id, lisa_rtc_alarm_t *a
 int lisa_rtc_enable_alarm(lisa_device_t *dev, uint8_t alarm_id, bool enable);
 ```
 
-### 深度睡眠唤醒
+### PM RTC 唤醒
 
 启用 `CONFIG_LISA_PM` 后，ARCS RTC 设备提供独立的 PM wakeup 能力。闹钟时间
 和闹钟使能仍由原有接口负责，唤醒源通过以下接口单独配置和启用：
@@ -66,9 +66,10 @@ lisa_device_wakeup_enable(rtc, true);
 ```
 
 `lisa_rtc_configure_wakeup()` 只更新 PM 唤醒配置缓存；调用
-`lisa_device_wakeup_enable(rtc, true)` 时，ARCS 驱动才会向 PMU 下发
-`PMU_WAKEUP_RTC`。RTC 唤醒适用于 `LISA_PM_SYSTEM_POLICY_DEEP_SLEEP` 的
-`PMU_SLEEPMODE_MODE2` 场景。
+`lisa_device_wakeup_enable(rtc, true)` 时，ARCS 驱动会登记 PM 的
+`PM_WAKEUP_RTC` 源。进入睡眠时由 HAL PM 统一写入 `PMU_WAKEUP_RTC`，因此
+不会与 Calendar 的初始化和 alarm 配置形成双重所有权。该路径可用于
+`LISA_PM_SYSTEM_POLICY_AUTO_LIGHT_SLEEP` 和深度睡眠场景。
 
 ### 周期性中断与回调
 

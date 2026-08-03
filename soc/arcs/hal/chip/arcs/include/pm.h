@@ -22,6 +22,8 @@
 #define PM_SNAPSHOT_MAX_REGION       4
 
 #define PM_SLEEP_TIME_MIN            10 /*ms*/
+#define PM_TIMER_WAKEUP_MAX_MS       (UINT32_MAX / 1000U)
+
 typedef enum {
     PM_MODE_ACTIVE = 0,
     PM_MODE_LIGHT_SLEEP,
@@ -38,6 +40,7 @@ typedef enum {
 
 typedef enum {
     PM_WAKEUP_TIMER = 0,
+    PM_WAKEUP_RTC,
     PM_WAKEUP_BT,
     PM_WAKEUP_WIFI,
     PM_WAKEUP_GPIO,
@@ -105,6 +108,7 @@ typedef struct {
 typedef struct {
     uint32_t wakeup_src_mask;
     uint32_t time_us;
+    uint32_t rtc_time_s;
     uint32_t gpio_mask;
     uint32_t gpio_level;
     uint32_t retention_bits;
@@ -130,12 +134,18 @@ typedef enum {
 } pm_hook_id_t;
 
 typedef int32_t (*pm_handler_func_t)(uint32_t sleep_time_us, void *arg);
+#define PM_HAS_MODE_CHANGE_NOTIFIER 1
+typedef void (*pm_mode_changed_func_t)(pm_mode_t old_mode,
+                                       pm_mode_t new_mode,
+                                       uint32_t generation);
 
 typedef struct {
     int32_t (*check_idle)(pm_mode_t mode);
     pm_handler_func_t on_enter;
     pm_handler_func_t on_exit;
     pm_handler_func_t on_wake;
+    /* Runs in task context after a complete PM config is published. */
+    pm_mode_changed_func_t on_mode_changed;
 } pm_handler_ops_t;
 
 
@@ -151,8 +161,28 @@ struct pm_reg_info
  * @param config  配置结构体指针
  * @return 0 成功，<0 错误码
  */
+/* Task-context only. AMP secondary calls are routed to the PM primary. */
 int32_t pm_set_config(pm_config_t *config);
 
+/* Internal endpoint used by the AMP PM-primary MRPC server. */
+int32_t pm_sync_config(pm_config_t *config);
+
+#if defined(CFG_AMP_IPC_MRPC_CLIENT_UTILS_S2M) || \
+    defined(CFG_AMP_IPC_MRPC_SERVER_UTILS_S2M)
+/* Directional RPC endpoints used when the PM secondary is the IPC slave. */
+int32_t pm_s2m_sync_config(pm_config_t *config);
+#ifdef CONFIG_PM_CALENDAR
+int32_t pm_s2m_enable_rtc_wakeup(uint32_t time_in_s);
+int32_t pm_s2m_disable_rtc_wakeup(void);
+#endif
+#endif
+
+/**
+ * Initialize the local PM instance.
+ *
+ * In a dual-core secondary image this may wait for the primary PM instance,
+ * so call it from task context after the scheduler has started.
+ */
 int32_t pm_init(void);
 
 /**
@@ -186,6 +216,21 @@ int32_t pm_register_gpio_retention(uint32_t pad, uint32_t gpio);
 int32_t pm_enable_timer_wakeup(uint32_t time_in_ms);
 
 int32_t pm_disable_timer_wakeup(void);
+
+/*
+ * Register an RTC alarm that was programmed by the RTC device driver as a
+ * PMU wakeup source.  These helpers only update the PM sleep configuration;
+ * the RTC driver owns the Calendar alarm time and interrupt enable state.
+ */
+int32_t pm_enable_rtc_wakeup_source(void);
+
+int32_t pm_disable_rtc_wakeup_source(void);
+
+#ifdef CONFIG_PM_CALENDAR
+int32_t pm_enable_rtc_wakeup(uint32_t time_in_s);
+
+int32_t pm_disable_rtc_wakeup(void);
+#endif
 
 int32_t pm_get_sleep_config(pm_sleep_config_t *sleep_config);
 

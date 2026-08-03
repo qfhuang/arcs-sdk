@@ -70,6 +70,7 @@ extern void vPortSetupTimerInterrupt(void);
 
 #if (CONFIG_CORE_NUM == 1)
 static pm_config_t       local_config;
+static uint32_t          local_config_seq;
 static struct pm_core_context local_core_ctx[1];
 static pm_sleep_config_t local_sleep_cfg;
 static uint32_t          local_wakeup_cause;
@@ -97,7 +98,6 @@ volatile pmu_wakeupsrc_t pm_wakeup_cause;
 static bool pm_gpio_active = false;
 #endif
 _PM_STARTUP_BSS struct pm_env_t pm_env;
-static _PM_STARTUP_BSS bool pm_env_ready = false;
 
 #ifdef CONFIG_PM_PSRAM
 struct pm_snapshot_ctx_t {
@@ -223,8 +223,7 @@ static int32_t pm_snapshot_is_overlap(uint32_t addr0, uint32_t size0, uint32_t a
 static int32_t pm_snapshot_is_reserved_region(uint32_t dst_addr, uint32_t size)
 {
     return (pm_snapshot_is_overlap(dst_addr, size, PM_STARTUP_RESERVED_BASE, PM_STARTUP_RESERVED_SIZE)
-           || pm_snapshot_is_overlap(dst_addr, size, (uint32_t)&_sstack,
-                                     (uint32_t)&_estack - (uint32_t)&_sstack));
+           || pm_snapshot_is_overlap(dst_addr, size, (uint32_t)&_sstack, (uint32_t)&_estack - (uint32_t)&_sstack));
 }
 
 static void pm_snapshot_reset_image(void)
@@ -444,33 +443,144 @@ static void pm_ram_retention(uint32_t reten_bits)
     IP_AON_CTRL->REG_RAM_PGEN_FRC.bit.RAM_PGEN_FRC = PM_RAM_RETENTION_BIT_MASK & (~reten_bits);
 }
 
-static int32_t pm_can_sleep(void)
+static inline void pm_config_fence(void)
 {
-    pm_handler_t *hnd = (pm_handler_t*)pm_env.handle[PM_HANDLE_TYPE_DEV];
+    __asm__ volatile ("fence rw, rw" ::: "memory");
+}
 
+int32_t pm_config_snapshot(pm_config_t *config, uint32_t *generation)
+{
+    uint32_t seq_begin, seq_end;
 
-    if (!pm_env_ready || pm_env.config == NULL || pm_env.core_ctx == NULL) {
-        return 0;
+    if ((config == NULL) || (pm_env.config == NULL) || (pm_env.config_seq == NULL))
+        return -1;
+
+    /*
+     * Do not wait for an in-progress writer from the idle path.  Rejecting one
+     * tickless attempt is safer than spinning while the primary changes the
+     * clock/configuration.
+     */
+    for (int32_t retry = 0; retry < 3; retry++)
+    {
+        seq_begin = *pm_env.config_seq;
+        if ((seq_begin == 0) || (seq_begin & 1U))
+            return -1;
+
+        pm_config_fence();
+        config->mode        = pm_env.config->mode;
+        config->clock_level = pm_env.config->clock_level;
+        config->auto_mode   = pm_env.config->auto_mode;
+        config->dbg_level   = pm_env.config->dbg_level;
+        pm_config_fence();
+
+        seq_end = *pm_env.config_seq;
+        if ((seq_begin == seq_end) && ((seq_end & 1U) == 0))
+        {
+            if (generation != NULL)
+                *generation = seq_end >> 1;
+            return 0;
+        }
     }
 
-    if ((pm_env.config->mode != PM_MODE_LIGHT_SLEEP) ||  pm_env.lock_bits
+    return -1;
+}
+
+int32_t pm_config_publish(const pm_config_t *config, uint32_t *generation)
+{
+#if (CONFIG_CORE_NUM == 2) && !PM_CORE_PRIMARY
+    (void)config;
+    (void)generation;
+    return -1;
+#else
+    uint32_t seq, update_seq, stable_seq;
+
+    if ((config == NULL) || (pm_env.config == NULL) || (pm_env.config_seq == NULL))
+        return -1;
+
+    seq = *pm_env.config_seq;
+    if ((seq == 0) || (seq & 1U))
+        return -1;
+
+    /* Keep zero reserved for "not initialized" across the uint32_t wrap. */
+    if (seq >= 0xFFFFFFFCU)
+    {
+        update_seq = 1;
+        stable_seq = 2;
+    }
+    else
+    {
+        update_seq = seq + 1;
+        stable_seq = seq + 2;
+    }
+
+    *pm_env.config_seq = update_seq;
+    pm_config_fence();
+
+    pm_env.config->clock_level = config->clock_level;
+    pm_env.config->auto_mode   = config->auto_mode;
+    pm_env.config->dbg_level   = config->dbg_level;
+    /* Publish mode last inside the protected transaction. */
+    pm_env.config->mode        = config->mode;
+
+    pm_config_fence();
+    *pm_env.config_seq = stable_seq;
+    pm_config_fence();
+
+    if (generation != NULL)
+        *generation = stable_seq >> 1;
+
+    return 0;
+#endif
+}
+
+void pm_mode_change_lock(void)
+{
+    rtos_mutex_lock(pm_env.mode_change_mutex);
+}
+
+void pm_mode_change_unlock(void)
+{
+    rtos_mutex_unlock(pm_env.mode_change_mutex);
+}
+
+void pm_mode_changed_notify(pm_mode_t old_mode, pm_mode_t new_mode, uint32_t generation)
+{
+    pm_handler_t *handle = pm_env.handle[PM_HANDLE_TYPE_DEV];
+
+    while (handle)
+    {
+        if (handle->ops.on_mode_changed)
+            handle->ops.on_mode_changed(old_mode, new_mode, generation);
+        handle = handle->next;
+    }
+}
+
+static int32_t pm_can_sleep(uint32_t *config_generation)
+{
+    pm_config_t config;
+    pm_handler_t *hnd = (pm_handler_t*)pm_env.handle[PM_HANDLE_TYPE_DEV];
+
+    if (pm_config_snapshot(&config, config_generation))
+        return 0;
+
+    if ((config.mode != PM_MODE_LIGHT_SLEEP) ||  pm_env.lock_bits
         #if (CONFIG_CORE_NUM == 2)
         || pm_env.core_ctx[PM_CORE_CUR].cross_core_lock
         #endif
         )
     {
         #if CONFIG_PM_DEBUG
-        if (pm_env.config->dbg_level >= PM_DBG_VRB)
+        if (config.dbg_level >= PM_DBG_VRB)
             pm_dbg("[PM] sleep blocked: locked or not in light-sleep mode\n");
         #endif
         return 0;
     }
 
 #if PM_CORE_PRIMARY
-    if (!vrtc_is_allow_sleep(pm_env.config->auto_mode))
+    if (!vrtc_is_allow_sleep(config.auto_mode))
     {
         #if CONFIG_PM_DEBUG
-        if (pm_env.config->dbg_level >= PM_DBG_VRB)
+        if (config.dbg_level >= PM_DBG_VRB)
             pm_dbg("[PM] sleep blocked: vrtc not ready\n");
         #endif
         return 0;
@@ -583,13 +693,30 @@ static uint32_t pm_get_core_state(uint32_t core_id)
 {
     return pm_env.core_ctx[core_id].state;
 }
-
-static void pm_set_wakeup_source(void)
+#if PM_CORE_PRIMARY
+static int32_t pm_set_wakeup_source(const pm_config_t *config)
 {
     IP_AON_CTRL->REG_WAKEUP_ENABLE.all = 1 << PMU_WAKEUP_WIFI;
 
-    if (((pm_env.sleep_cfg->wakeup_src_mask & (1 << PM_WAKEUP_TIMER)) && (pm_env.sleep_cfg->time_us > 0)) || pm_env.config->auto_mode)
+    if (((pm_env.sleep_cfg->wakeup_src_mask & (1 << PM_WAKEUP_TIMER)) && (pm_env.sleep_cfg->time_us > 0)) || config->auto_mode)
         IP_AON_CTRL->REG_WAKEUP_ENABLE.all |= 1 << PMU_WAKEUP_TIMER;
+
+    if (pm_env.sleep_cfg->wakeup_src_mask & (1 << PM_WAKEUP_RTC))
+    {
+#ifdef CONFIG_PM_CALENDAR
+        if (pm_env.sleep_cfg->rtc_time_s)
+        {
+            int32_t ret = pm_rtc_arm_wakeup(pm_env.sleep_cfg->rtc_time_s);
+
+            if (ret != 0)
+            {
+                pm_err("[PM] failed to configure calendar wakeup (%d)\n", ret);
+                return -1;
+            }
+        }
+#endif
+        IP_AON_CTRL->REG_WAKEUP_ENABLE.all |= 1 << PMU_WAKEUP_RTC;
+    }
 
     if ((pm_env.sleep_cfg->wakeup_src_mask & (1<<PM_WAKEUP_GPIO)) &&pm_env.sleep_cfg->gpio_mask)
     {
@@ -607,7 +734,6 @@ static void pm_set_wakeup_source(void)
                 }
                 else
                 {
-                    AON_IOMuxManager_ModeConfigure(CSK_IOMUX_PAD_B, i, HAL_IOMUX_PULLUP_MODE);
                     AON_IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, i, 0);
                 }
 
@@ -624,7 +750,10 @@ static void pm_set_wakeup_source(void)
         }
         IP_AON_CTRL->REG_GPIO_WAKEUP_CTRL.bit.GPIO_DB_CNT = 1;
     }
+
+    return 0;
 }
+#endif
 
 #if PM_CORE_PRIMARY && defined(CONFIG_PM_PSRAM)
 static void pm_psram_enter_sleep(void)
@@ -677,6 +806,9 @@ void pm_exc_dump(void)
            PM_STAGE_IS_WAKE(stage) ? "wake" : "sleep",
            PM_STAGE_VALID(stage) ? PM_STAGE_OF(stage) : 0xFFu, pm_wakeup_cause);
 }
+#endif
+#if PM_CORE_PRIMARY && CONFIG_PM_DEBUG
+extern void wifi_ps_gpio_init(void) __attribute__((weak));
 #endif
 
 _PM_RAM_TEXT void pm_sleep_startup(void)
@@ -779,8 +911,17 @@ _PM_RAM_TEXT void pm_sleep_startup(void)
     pm_wakeup_cause |= 1 << 31;
 
 #if PM_CORE_PRIMARY
+    if (pm_env.sleep_cfg != NULL &&
+        (pm_env.sleep_cfg->wakeup_src_mask & (1U << PM_WAKEUP_RTC)))
+        IP_SYSCTRL->REG_RTC_FORCE_WAKEUP.bit.FORCE_WAKEUP = 0x1;
+#endif
+
+#if PM_CORE_PRIMARY
 #if CONFIG_PM_DEBUG
-    //wifi_ps_gpio_init();
+    if (wifi_ps_gpio_init)
+    {
+        wifi_ps_gpio_init();
+    }
 #endif
 #endif
 
@@ -845,11 +986,14 @@ static int32_t pm_execute_wake_handler(uint32_t sleep_time_us, int32_t cause)
 
 int32_t pm_internal_register(int32_t type, int32_t id, pm_handler_ops_t *ops)
 {
+    pm_config_t config;
+    uint32_t generation = 0;
     pm_handler_t *new_node;
-    pm_handler_t **prev = &pm_env.handle[type];
+    pm_handler_t **prev;
 
-    if (ops == NULL)
+    if ((ops == NULL) || (type < 0) || (type >= PM_HANDLE_TYPE_MAX))
         return -1;
+
     /* check if pm env was initialized */
     if (!pm_env.config){
         pm_err("ERR: pm was not initialized !!! \n");
@@ -860,12 +1004,21 @@ int32_t pm_internal_register(int32_t type, int32_t id, pm_handler_ops_t *ops)
     if (new_node == NULL)
         return -1;
 
-    new_node->ops.check_idle = ops->check_idle;
-    new_node->ops.on_enter   = ops->on_enter;
-    new_node->ops.on_exit    = ops->on_exit;
-    new_node->ops.on_wake    = ops->on_wake;
+    new_node->ops = *ops;
     new_node->id = id;
 
+    pm_mode_change_lock();
+
+    /* Serialize registration sync with mode publications. */
+    if (new_node->ops.on_mode_changed
+        && pm_config_snapshot(&config, &generation))
+    {
+        pm_mode_change_unlock();
+        rtos_free(new_node);
+        return -3;
+    }
+
+    prev = &pm_env.handle[type];
     taskENTER_CRITICAL();
 
     while (*prev != NULL)
@@ -873,6 +1026,7 @@ int32_t pm_internal_register(int32_t type, int32_t id, pm_handler_ops_t *ops)
         if ((*prev)->id == id)
         {
             taskEXIT_CRITICAL();
+            pm_mode_change_unlock();
             rtos_free(new_node);
             return -2;
         }
@@ -888,14 +1042,25 @@ int32_t pm_internal_register(int32_t type, int32_t id, pm_handler_ops_t *ops)
 
     taskEXIT_CRITICAL();
 
+    /* Initial state synchronization; IRQs are enabled and no spinlock held. */
+    if (new_node->ops.on_mode_changed)
+        new_node->ops.on_mode_changed(config.mode, config.mode, generation);
+
+    pm_mode_change_unlock();
+
     return 0;
 }
 
 int32_t pm_internal_unregister(int32_t type, int32_t id)
 {
-    pm_handler_t **prev = &pm_env.handle[type];
+    pm_handler_t **prev;
     pm_handler_t *entry = NULL;
 
+    if ((type < 0) || (type >= PM_HANDLE_TYPE_MAX) || (pm_env.config == NULL) )
+        return -1;
+
+    pm_mode_change_lock();
+    prev = &pm_env.handle[type];
     taskENTER_CRITICAL();
 
     while (*prev != NULL)
@@ -918,16 +1083,18 @@ int32_t pm_internal_unregister(int32_t type, int32_t id)
     if (entry)
     {
         rtos_free(entry);
+        pm_mode_change_unlock();
         return 0;
     }
 
+    pm_mode_change_unlock();
     return -1;
 }
 
 #if CONFIG_PM_DEBUG
-static void pm_record_irq_state(void)
+static void pm_record_irq_state(uint16_t dbg_level)
 {
-    if (pm_env.config->dbg_level)
+    if (dbg_level)
     {
         pm_irq_status[0] = 0;
         pm_irq_status[1] = 0;
@@ -941,26 +1108,28 @@ static void pm_record_irq_state(void)
 }
 #endif
 
-static void pm_light_sleep_prepare(uint32_t sleep_time)
+static int32_t pm_light_sleep_prepare(uint32_t sleep_time, const pm_config_t *config)
 {
     pm_save_context(pm_reg_context);
 #if PM_CORE_PRIMARY
     HAL_PMU_ClearWakeUpCause();
     BootClock_save();
-    pm_set_wakeup_source();
+    if (pm_set_wakeup_source(config) != 0)
+        return -1;
     pm_ram_retention(0xDFF);
 
-    if (pm_env.config->auto_mode)
-        vrtc_set_timer(VRTC_TIMER_IDX_LOCAL, ((sleep_time * 1000) - WAKEUP_DELAY_US), NULL);
+    if (config->auto_mode)
+        vrtc_set_timer(((sleep_time * 1000) - WAKEUP_DELAY_US), NULL);
     else if ((pm_env.sleep_cfg->wakeup_src_mask & (1 << PM_WAKEUP_TIMER)) && (pm_env.sleep_cfg->time_us > 0))
-        vrtc_set_timer(VRTC_TIMER_IDX_LOCAL, (pm_env.sleep_cfg->time_us - WAKEUP_DELAY_US), NULL);
+        vrtc_set_timer((pm_env.sleep_cfg->time_us - WAKEUP_DELAY_US), NULL);
 #else
     pm_mbx_default_priority = ECLIC_GetLevelIRQ(IRQ_MAILBOX_2_VECTOR);
     ECLIC_SetLevelIRQ(IRQ_MAILBOX_2_VECTOR, configMAX_SYSCALL_INTERRUPT_PRIORITY);
     amp_app_status_clear(AMP_APP_STATUS_VRTC_ALERT);
-    if (pm_env.config->auto_mode)
-        vrtc_set_timer(VRTC_TIMER_IDX_IPC, ((sleep_time * 1000) - WAKEUP_DELAY_US), NULL);
+    if (config->auto_mode)
+        vrtc_set_timer(((sleep_time * 1000) - WAKEUP_DELAY_US), NULL);
 #endif
+    return 0;
 }
 
 static int32_t pm_hw_execute_sleep(TickType_t xExpectedIdleTime)
@@ -1064,8 +1233,10 @@ static void pm_light_sleep_restore(uint32_t sleep_time)
     __set_wfi_sleepmode(WFI_SHALLOW_SLEEP);
 }
 
-static void pm_light_sleep(TickType_t xExpectedIdleTime)
+static void pm_light_sleep(TickType_t xExpectedIdleTime, uint32_t expected_generation)
 {
+    pm_config_t config;
+    uint32_t config_generation;
     uint32_t sleep_time, complete_tick_periods;
     volatile uint64_t sleep_start, sleep_end, system_timer;
 
@@ -1077,7 +1248,14 @@ static void pm_light_sleep(TickType_t xExpectedIdleTime)
     __disable_irq();
     log_flush();
 
-    if (eTaskConfirmSleepModeStatus() != eAbortSleep)
+    /*
+     * Revalidate after IRQs are masked.  A task made ready between
+     * pm_can_sleep() and this point may have published a newer PM mode.
+     */
+    if ((pm_config_snapshot(&config, &config_generation) == 0)
+        && (config_generation == expected_generation)
+        && (config.mode == PM_MODE_LIGHT_SLEEP)
+        && (eTaskConfirmSleepModeStatus() != eAbortSleep))
     {
 #if (CONFIG_CORE_NUM == 2)
         if (pm_env.core_ctx[PM_CORE_CUR].cross_core_lock)
@@ -1088,14 +1266,26 @@ static void pm_light_sleep(TickType_t xExpectedIdleTime)
         PM_TRACE(PM_STG_SLEEP_DEVOFF);
         pm_execute_enter_handler(xExpectedIdleTime, PM_MODE_LIGHT_SLEEP);
         PM_TRACE(PM_STG_SLEEP_PREPARE);
-        pm_light_sleep_prepare(xExpectedIdleTime);
+        if (pm_light_sleep_prepare(xExpectedIdleTime, &config) != 0)
+        {
+            SysTimer_Start();
+            SysTick_Reload(SYSTICK_TICK_CONST);
+            pm_execute_wake_handler(0, 0);
+            pm_execute_exit_handler(0, 0);
+            PM_TRACE(PM_STG_ACTIVE);
+#if !PM_CORE_PRIMARY
+            vPortExitCritical();
+#endif
+            __enable_irq();
+            return;
+        }
         pm_wakeup_cause = 0;
         system_timer = SysTimer_GetLoadValue();
         sleep_start  = vrtc_get_time_us();
         if (pm_hw_execute_sleep(xExpectedIdleTime))
             goto FAILED_TO_SLEEP;
 #if CONFIG_PM_DEBUG
-        pm_record_irq_state();
+        pm_record_irq_state(config.dbg_level);
 #endif
         sleep_end  = vrtc_get_time_us();
         sleep_time = (uint32_t)(sleep_end - sleep_start);
@@ -1125,17 +1315,17 @@ static void pm_light_sleep(TickType_t xExpectedIdleTime)
 #endif
 
 #if CONFIG_PM_DEBUG
-        if (pm_env.config->dbg_level && pm_env.config->dbg_level <= PM_DBG_MAX)
+        if (config.dbg_level && config.dbg_level < PM_DBG_MAX)
         {
             pm_dbg("[PM] woke after %u us, cause 0x%x\n", sleep_time, pm_wakeup_cause);
-            if (pm_env.config->dbg_level >= PM_DBG_INF)
+            if (config.dbg_level >= PM_DBG_INF)
             {
                 for (int32_t i = 0; i < sizeof(pm_irq_status) / sizeof(uint32_t); i++)
                 {
                     if (pm_irq_status[i])
                         pm_dbg("[PM]   pending irq[%d] 0x%08x\n", i, pm_irq_status[i]);
                 }
-                if (pm_env.config->dbg_level >= PM_DBG_VRB)
+                if (config.dbg_level >= PM_DBG_VRB)
                     pm_dbg("[PM]   slept %u -> %u us\n", (uint32_t)sleep_start, (uint32_t)sleep_end);
             }
         }
@@ -1178,8 +1368,10 @@ int32_t pm_device_unregister(int32_t dev_id)
 
 _PM_RAM_TEXT void vPortSuppressTicksAndSleep(TickType_t xExpectedIdleTime)
 {
-    if (pm_can_sleep())
-        pm_light_sleep(xExpectedIdleTime);
+    uint32_t config_generation;
+
+    if (pm_can_sleep(&config_generation))
+        pm_light_sleep(xExpectedIdleTime, config_generation);
     else
         __WFI();
 }
@@ -1191,6 +1383,12 @@ bool pm_ls_light_sleep_enabled(void)
 
 int32_t pm_impl_init(void)
 {
+    pm_config_t default_config = {
+        .mode = PM_MODE_ACTIVE,
+        .clock_level = PM_CLOCK_LEVEL0,
+        .auto_mode = 0,
+        .dbg_level = PM_DBG_OFF,
+    };
 #if CONFIG_PM_DEBUG
     /* If a watchdog/lockup reset interrupted a previous sleep/wakeup, the stage
      * code is still latched in the AON register: report where we died. */
@@ -1234,19 +1432,49 @@ int32_t pm_impl_init(void)
 #if (CONFIG_CORE_NUM == 2)
     volatile struct amp_shared_info* shared = amp_shared_get();
 
+    if (shared == NULL)
+        return -1;
+
     pm_env.config    = &shared->pm_data.config;
+    pm_env.config_seq = &shared->pm_data.config_seq;
     pm_env.core_ctx  = shared->pm_data.core_ctx;
     pm_env.sleep_cfg = &shared->pm_data.sleep_cfg;
     pm_env.last_wakeup_cause = &shared->pm_data.last_wakeup_cause;
 #else
     pm_env.config    = &local_config;
+    pm_env.config_seq = &local_config_seq;
     pm_env.core_ctx  = local_core_ctx;
     pm_env.sleep_cfg = &local_sleep_cfg;
     pm_env.last_wakeup_cause = &local_wakeup_cause;
 #endif
-    pm_env.config->mode = PM_MODE_ACTIVE;
+
+    if (rtos_mutex_create(&pm_env.mode_change_mutex))
+    {
+        pm_env.config = NULL;
+        pm_env.config_seq = NULL;
+        return -1;
+    }
+
+    /*
+     * Shared PM policy has exactly one initializer/writer. Keep config_seq odd
+     * until the primary has completed all local PM initialization so a
+     * secondary cannot issue an early policy RPC to a half-initialized server.
+     */
+#if (CONFIG_CORE_NUM == 1) || PM_CORE_PRIMARY
+    *pm_env.config_seq = 1;
+    pm_config_fence();
+    pm_env.config->clock_level = default_config.clock_level;
+    pm_env.config->auto_mode   = default_config.auto_mode;
+    pm_env.config->dbg_level   = default_config.dbg_level;
+    pm_env.config->mode        = default_config.mode;
+#else
+    (void)default_config;
+#endif
 #ifdef CONFIG_PM_PSRAM
     pm_snapshot_init_ctx();
+#endif
+#if PM_CORE_PRIMARY && defined(CONFIG_PM_CALENDAR)
+    pm_rtc_reset();
 #endif
 #if (CONFIG_CORE_NUM == 2)
 #if PM_CORE_PRIMARY
@@ -1256,22 +1484,13 @@ int32_t pm_impl_init(void)
 #endif
 #endif
 
-    pm_env_ready = true;
-    return 0;
-}
-#else
-int32_t pm_device_register(int32_t dev_id, pm_handler_ops_t *ops)
-{
+#if (CONFIG_CORE_NUM == 1) || PM_CORE_PRIMARY
+    pm_config_fence();
+    *pm_env.config_seq = 2;
+    pm_config_fence();
+#endif
+
     return 0;
 }
 
-int32_t pm_device_unregister(int32_t dev_id)
-{
-    return 0;
-}
-
-uint64_t pm_get_startup_time(void)
-{
-    return 0;
-}
 #endif
