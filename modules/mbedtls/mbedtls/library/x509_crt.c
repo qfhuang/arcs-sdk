@@ -3011,8 +3011,54 @@ static int x509_crt_check_cn(const mbedtls_x509_buf *name,
     return -1;
 }
 
+static int x509_crt_check_ipv4(const mbedtls_x509_buf *name,
+                                const char *cn, size_t cn_len)
+{
+    unsigned char address[4];
+    size_t offset = 0;
+    size_t index;
+
+    if (name->len != sizeof(address) || cn_len == 0) {
+        return -1;
+    }
+
+    for (index = 0; index < sizeof(address); index++) {
+        unsigned int value = 0;
+        size_t digits = 0;
+
+        while (offset < cn_len && cn[offset] != '.') {
+            if (cn[offset] < '0' || cn[offset] > '9' || digits == 3) {
+                return -1;
+            }
+            value = value * 10U + (unsigned int)(cn[offset] - '0');
+            if (value > 255U) {
+                return -1;
+            }
+            offset++;
+            digits++;
+        }
+
+        if (digits == 0 || (index < sizeof(address) - 1 && offset == cn_len)) {
+            return -1;
+        }
+        address[index] = (unsigned char)value;
+
+        if (index < sizeof(address) - 1) {
+            offset++;
+        }
+    }
+
+    if (offset != cn_len) {
+        return -1;
+    }
+
+    return memcmp(name->p, address, sizeof(address));
+}
+
 /*
- * Check for SAN match, see RFC 5280 Section 4.2.1.6
+ * Check for SAN match, see RFC 5280 Section 4.2.1.6.
+ * Older mbedTLS releases retain iPAddress SANs as raw buffers but only
+ * compare dNSName entries. Handle IPv4 literals used by the LAN broker.
  */
 static int x509_crt_check_san(const mbedtls_x509_buf *name,
                               const char *cn, size_t cn_len)
@@ -3020,14 +3066,14 @@ static int x509_crt_check_san(const mbedtls_x509_buf *name,
     const unsigned char san_type = (unsigned char) name->tag &
                                    MBEDTLS_ASN1_TAG_VALUE_MASK;
 
-    /* dNSName */
     if (san_type == MBEDTLS_X509_SAN_DNS_NAME) {
         return x509_crt_check_cn(name, cn, cn_len);
     }
 
-    /* (We may handle other types here later.) */
+    if (san_type == MBEDTLS_X509_SAN_IP_ADDRESS) {
+        return x509_crt_check_ipv4(name, cn, cn_len);
+    }
 
-    /* Unrecognized type */
     return -1;
 }
 

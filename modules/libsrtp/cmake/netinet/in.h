@@ -1,0 +1,6 @@
+#ifndef LIBSRTP_LISTENAI_NETINET_IN_H
+#define LIBSRTP_LISTENAI_NETINET_IN_H
+
+#include <lwip/inet.h>
+
+#endif /* LIBSRTP_LISTENAI_NETINET_IN_H */

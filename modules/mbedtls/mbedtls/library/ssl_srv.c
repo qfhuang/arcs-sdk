@@ -1372,6 +1372,9 @@ static int ssl_parse_client_hello(mbedtls_ssl_context *ssl)
     const int *ciphersuites;
     const mbedtls_ssl_ciphersuite_t *ciphersuite_info;
     int major, minor;
+#if defined(MBEDTLS_SSL_PROTO_DTLS)
+    int dtls_client_hello_preparsed = 0;
+#endif
 
     /* If there is no signature-algorithm extension present,
      * we need to fall back to the default values for allowed
@@ -1389,9 +1392,9 @@ static int ssl_parse_client_hello(mbedtls_ssl_context *ssl)
 read_record_header:
 #endif
     /*
-     * If renegotiating, then the input was read with mbedtls_ssl_read_record(),
-     * otherwise read it ourselves manually in order to support SSLv2
-     * ClientHello, which doesn't use the same record layer format.
+     * DTLS must use the normal record path so fragmented ClientHello messages
+     * are buffered and reassembled. For TLS, read the initial record manually
+     * in order to retain SSLv2 ClientHello compatibility.
      */
 #if defined(MBEDTLS_SSL_RENEGOTIATION)
     if (ssl->renego_status != MBEDTLS_SSL_INITIAL_HANDSHAKE) {
@@ -1399,12 +1402,34 @@ read_record_header:
     }
 #endif
     if (!renegotiating) {
-        if ((ret = mbedtls_ssl_fetch_input(ssl, 5)) != 0) {
-            /* No alert on a read error. */
-            MBEDTLS_SSL_DEBUG_RET(1, "mbedtls_ssl_fetch_input", ret);
-            return ret;
+#if defined(MBEDTLS_SSL_PROTO_DTLS)
+        if (ssl->conf->transport == MBEDTLS_SSL_TRANSPORT_DATAGRAM) {
+            /* The normal record parser validates the major version against
+             * ssl->major_ver, which is negotiated only after ClientHello. */
+            ssl->major_ver = MBEDTLS_SSL_MAJOR_VERSION_3;
+            if ((ret = mbedtls_ssl_read_record(ssl, 0)) != 0) {
+                MBEDTLS_SSL_DEBUG_RET(1, "mbedtls_ssl_read_record", ret);
+                return ret;
+            }
+            dtls_client_hello_preparsed = 1;
+        } else
+#endif
+        {
+            if ((ret = mbedtls_ssl_fetch_input(ssl, 5)) != 0) {
+                /* No alert on a read error. */
+                MBEDTLS_SSL_DEBUG_RET(1, "mbedtls_ssl_fetch_input", ret);
+                return ret;
+            }
         }
     }
+
+#if defined(MBEDTLS_SSL_PROTO_DTLS)
+    if (dtls_client_hello_preparsed) {
+        memcpy(ssl->cur_out_ctr + 2, ssl->in_ctr + 2, 6);
+        msg_len = ssl->in_hslen;
+        goto client_hello_record_ready;
+    }
+#endif
 
     buf = ssl->in_hdr;
 
@@ -1517,6 +1542,9 @@ read_record_header:
         ssl->in_left = 0;
     }
 
+#if defined(MBEDTLS_SSL_PROTO_DTLS)
+client_hello_record_ready:
+#endif
     buf = ssl->in_msg;
 
     MBEDTLS_SSL_DEBUG_BUF(4, "record contents", buf, msg_len);

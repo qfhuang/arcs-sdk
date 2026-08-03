@@ -1,0 +1,3 @@
+tests:
+  samples.network.webrtc.bidirectional_av:
+    build_only: true

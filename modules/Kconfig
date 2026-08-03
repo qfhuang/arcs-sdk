@@ -91,5 +91,8 @@ rsource "ltlsf/Kconfig"
 rsource "quirc/Kconfig"
 
 rsource "micro-rtsp-c/Kconfig"
+rsource "libsrtp/cmake/Kconfig"
+rsource "usrsctp/cmake/Kconfig"
+rsource "libpeer/Kconfig"
 
 endmenu

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config SDK_MODULE_LIBSRTP
+	bool
+	help
+			Build libsrtp for ListenAI SDK consumers such as libpeer.

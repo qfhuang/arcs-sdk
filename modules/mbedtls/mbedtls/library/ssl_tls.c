@@ -4053,6 +4053,13 @@ error:
 int mbedtls_ssl_session_reset_int(mbedtls_ssl_context *ssl, int partial)
 {
     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+#if defined(MBEDTLS_SSL_PROTO_DTLS) && defined(MBEDTLS_SSL_SRV_C)
+    int hello_verify_reset =
+        (ssl->conf != NULL &&
+         ssl->conf->transport == MBEDTLS_SSL_TRANSPORT_DATAGRAM &&
+         ssl->conf->endpoint == MBEDTLS_SSL_IS_SERVER &&
+         ssl->state == MBEDTLS_SSL_SERVER_HELLO_VERIFY_REQUEST_SENT);
+#endif
 #if defined(MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH)
     size_t in_buf_len = ssl->in_buf_len;
     size_t out_buf_len = ssl->out_buf_len;
@@ -4172,6 +4179,14 @@ int mbedtls_ssl_session_reset_int(mbedtls_ssl_context *ssl, int partial)
     if ((ret = ssl_handshake_init(ssl)) != 0) {
         return ret;
     }
+
+#if defined(MBEDTLS_SSL_PROTO_DTLS) && defined(MBEDTLS_SSL_SRV_C)
+    if (hello_verify_reset) {
+        /* RFC 6347 clients increment message_seq for the cookie-bearing
+         * ClientHello sent after HelloVerifyRequest. */
+        ssl->handshake->in_msg_seq = 1;
+    }
+#endif
 
     return 0;
 }

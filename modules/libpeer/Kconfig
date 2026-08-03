@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: Apache-2.0
+
+menu "libpeer"
+
+config SDK_MODULE_LIBPEER
+	bool "libpeer WebRTC support"
+	select CJSON
+	select SDK_MODULE_COREHTTP
+	select SDK_MODULE_COREMQTT
+	select SDK_MODULE_MBEDTLS
+	select MBEDTLS_SSL_PROTO_DTLS
+	select MBEDTLS_SSL_DTLS_SRTP
+	select SDK_MODULE_LIBSRTP
+	help
+			Enable the libpeer WebRTC library.
+
+if SDK_MODULE_LIBPEER
+
+config LIBPEER_USE_USRSCTP
+	bool "Use usrsctp for libpeer DataChannel"
+	select SDK_MODULE_USRSCTP
+	help
+			Use the userspace SCTP implementation for DataChannel.
+			The default uses libpeer's built-in SCTP implementation because
+			usrsctp requires a pthread-compatible platform adapter.
+
+config LIBPEER_USE_LWIP
+	bool "Use LwIP socket adapter"
+	default y
+	select LWIP
+	select LWIP_OPTION_LWIP_DNS
+	select LWIP_OPTION_SO_REUSE
+
+config LIBPEER_CONFIG_DTLS_USE_ECDSA
+	bool "Use ECDSA for DTLS certificate"
+
+config LIBPEER_SDP_BUFFER_SIZE
+	int "SDP buffer size"
+	default 8096
+	range 1024 65535
+
+config LIBPEER_MQTT_BUFFER_SIZE
+	int "MQTT buffer size"
+	default 4096
+	range 512 65535
+
+config LIBPEER_HTTP_BUFFER_SIZE
+	int "HTTP buffer size"
+	default 4096
+	range 512 65535
+
+config LIBPEER_TLS_READ_TIMEOUT
+	int "TLS read timeout in milliseconds"
+	default 3000
+	range 100 60000
+
+endif
+
+endmenu

@@ -1,0 +1,63 @@
+# Copyright (c) 2025, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+osource "$ARCS_BASE/Kconfig"
+
+menu "Bidirectional WebRTC AV sample"
+
+config WEBRTC_WIFI_SSID
+	string "WiFi SSID"
+	default "your_wifi_ssid"
+
+config WEBRTC_WIFI_PASSWORD
+	string "WiFi password"
+	default "your_wifi_password"
+
+config WEBRTC_SIGNALING_BROKER
+	string "MQTT signaling broker URL"
+	default "mqtts://broker.emqx.io:8883"
+	help
+			Include the mqtts:// scheme and optional port, without a trailing slash.
+
+config WEBRTC_SIGNALING_ROOM
+	string "MQTT signaling room path"
+	default "webrtc/replace-with-a-unique-room"
+	help
+			Path below the broker host, without leading or trailing slashes.
+			Enter this exact value in the Browser Test Peer.
+
+config WEBRTC_SIGNALING_TOKEN
+	string "MQTT signaling token"
+	default ""
+	help
+			Optional base64-encoded username:password token accepted by libpeer.
+
+config WEBRTC_STUN_URL
+	string "STUN server URL"
+	default "stun:stun.l.google.com:19302"
+
+config WEBRTC_TURN_URL
+	string "TURN server URL"
+	default ""
+	help
+			Optional TURN server URL, for example turn:192.168.32.138:3478.
+
+config WEBRTC_TURN_USERNAME
+	string "TURN username"
+	default ""
+
+config WEBRTC_TURN_CREDENTIAL
+	string "TURN credential"
+	default ""
+
+config WEBRTC_VIDEO_FPS
+	int "Camera frame rate"
+	range 1 30
+	default 5
+
+config WEBRTC_VIDEO_MAX_FRAME_SIZE
+	int "Maximum JPEG frame bytes"
+	range 16384 98304
+	default 98304
+
+endmenu

@@ -14,6 +14,7 @@
     websocket/README.md
     mqtt/index_zh
     micro-rtsp-c/index_zh
+    webrtc/bidirectional_av/README.md
     modem/README.md
     modem_usb_speed/README.md
     net/README.md

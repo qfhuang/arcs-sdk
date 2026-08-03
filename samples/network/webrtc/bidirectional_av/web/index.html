@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ARCS Bidirectional AV Test Peer</title>
+  <link rel="stylesheet" href="./styles.css?v=fps-202603">
+</head>
+<body>
+  <main class="workspace">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">ARCS WebRTC sample</p>
+        <h1>Bidirectional AV Test Peer</h1>
+      </div>
+      <p id="status" class="status" data-state="">Disconnected</p>
+    </header>
+
+    <section class="controls" aria-label="Connection controls">
+      <label>Broker
+        <input id="broker" type="url" value="wss://broker.emqx.io:8084/mqtt" spellcheck="false" autocomplete="off">
+      </label>
+      <label>Room path
+        <input id="room" value="webrtc/arcs-evb-202603-test01" spellcheck="false" autocomplete="off">
+      </label>
+      <label class="switch-row"><input id="camera" type="checkbox" checked> Camera</label>
+      <label class="switch-row"><input id="microphone" type="checkbox" checked> Microphone</label>
+      <div class="actions">
+        <button id="connect" class="primary" type="button">Connect</button>
+        <button id="disconnect" type="button" disabled>Disconnect</button>
+      </div>
+    </section>
+
+    <section class="media-grid" aria-label="Media views">
+      <figure class="viewport">
+        <figcaption>Browser camera</figcaption>
+        <video id="local-video" autoplay muted playsinline></video>
+      </figure>
+      <figure class="viewport">
+        <figcaption>
+          <span>Board JPEG DataChannel</span>
+          <output id="board-fps" class="viewport-stat" aria-label="Board JPEG receive frame rate">0.0 FPS</output>
+        </figcaption>
+        <img id="remote-image" alt="Latest validated JPEG frame from board">
+      </figure>
+    </section>
+
+    <section class="monitor-grid" aria-label="Connection monitor">
+      <section class="monitor-section">
+        <h2>Video transmit</h2>
+        <dl>
+          <div><dt>Frames</dt><dd id="tx-frames">0</dd></div>
+          <div><dt>Bytes</dt><dd id="tx-bytes">0</dd></div>
+          <div><dt>Skipped</dt><dd id="tx-skipped">0</dd></div>
+        </dl>
+      </section>
+      <section class="monitor-section">
+        <h2>Video receive</h2>
+        <dl>
+          <div><dt>Frames</dt><dd id="rx-frames">0</dd></div>
+          <div><dt>Bytes</dt><dd id="rx-bytes">0</dd></div>
+          <div><dt>Invalid</dt><dd id="rx-invalid">0</dd></div>
+          <div><dt>Dropped</dt><dd id="rx-dropped">0</dd></div>
+        </dl>
+      </section>
+      <section class="monitor-section">
+        <h2>Audio</h2>
+        <dl>
+          <div><dt>TX bytes</dt><dd id="audio-tx">0 B</dd></div>
+          <div><dt>RX bytes</dt><dd id="audio-rx">0 B</dd></div>
+        </dl>
+        <audio id="remote-audio" autoplay controls></audio>
+      </section>
+      <section class="monitor-section">
+        <h2>Transport</h2>
+        <dl>
+          <div><dt>Peer state</dt><dd id="connection">closed</dd></div>
+          <div><dt>Buffered</dt><dd id="buffered">0 B</dd></div>
+        </dl>
+      </section>
+    </section>
+  </main>
+  <script type="module" src="./app.js?v=fps-202603"></script>
+</body>
+</html>
