@@ -13,6 +13,7 @@ typedef struct {
     int register_result;
     int unregister_result;
     int record_config_result;
+    int record_channel_gain_result;
     int record_start_result;
     int record_stop_result;
     int phase_result;
@@ -90,6 +91,13 @@ void fake_lisa_audio_set_record_config_result(int result)
 {
     pthread_mutex_lock(&s_lock);
     s_state.record_config_result = result;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void fake_lisa_audio_set_record_channel_gain_result(int result)
+{
+    pthread_mutex_lock(&s_lock);
+    s_state.record_channel_gain_result = result;
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -213,6 +221,24 @@ int lisa_audio_record_config(lisa_device_t *dev,
     s_state.snapshot.record_config_calls++;
     s_state.snapshot.record_config = *config;
     result = s_state.record_config_result;
+    pthread_mutex_unlock(&s_lock);
+    return result;
+}
+
+int lisa_audio_record_set_channel_gain(
+    lisa_device_t *dev,
+    const lisa_audio_record_channel_gain_t *gain)
+{
+    int result;
+
+    if (dev == NULL || gain == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    pthread_mutex_lock(&s_lock);
+    record_op(FAKE_LISA_AUDIO_OP_RECORD_SET_CHANNEL_GAIN);
+    s_state.snapshot.record_channel_gain_calls++;
+    s_state.snapshot.record_channel_gain = *gain;
+    result = s_state.record_channel_gain_result;
     pthread_mutex_unlock(&s_lock);
     return result;
 }

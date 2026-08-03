@@ -22,16 +22,36 @@
 #define ADC_HW_RATE     16000
 #define ADC_HW_BITS     16
 
-#ifdef CONFIG_AADC_GAIN_A
-#define ADC_GAIN_ANALOG CONFIG_AADC_GAIN_A
+#ifdef CONFIG_ACMF_CARD_ADC_GAIN_ANALOG_MIC0
+#define ADC_MIC0_GAIN_ANALOG CONFIG_ACMF_CARD_ADC_GAIN_ANALOG_MIC0
+#elif defined(CONFIG_ACMF_CARD_ADC_GAIN_ANALOG)
+#define ADC_MIC0_GAIN_ANALOG CONFIG_ACMF_CARD_ADC_GAIN_ANALOG
 #else
-#define ADC_GAIN_ANALOG 36
+#define ADC_MIC0_GAIN_ANALOG 36
 #endif
 
-#ifdef CONFIG_AADC_GAIN_D
-#define ADC_GAIN_DIGITAL CONFIG_AADC_GAIN_D
+#ifdef CONFIG_ACMF_CARD_ADC_GAIN_DIGITAL_MIC0
+#define ADC_MIC0_GAIN_DIGITAL CONFIG_ACMF_CARD_ADC_GAIN_DIGITAL_MIC0
+#elif defined(CONFIG_ACMF_CARD_ADC_GAIN_DIGITAL)
+#define ADC_MIC0_GAIN_DIGITAL CONFIG_ACMF_CARD_ADC_GAIN_DIGITAL
 #else
-#define ADC_GAIN_DIGITAL 0
+#define ADC_MIC0_GAIN_DIGITAL 0
+#endif
+
+#ifdef CONFIG_ACMF_CARD_ADC_GAIN_ANALOG_MIC1
+#define ADC_MIC1_GAIN_ANALOG CONFIG_ACMF_CARD_ADC_GAIN_ANALOG_MIC1
+#elif defined(CONFIG_ACMF_CARD_ADC_GAIN_ANALOG)
+#define ADC_MIC1_GAIN_ANALOG CONFIG_ACMF_CARD_ADC_GAIN_ANALOG
+#else
+#define ADC_MIC1_GAIN_ANALOG 36
+#endif
+
+#ifdef CONFIG_ACMF_CARD_ADC_GAIN_DIGITAL_MIC1
+#define ADC_MIC1_GAIN_DIGITAL CONFIG_ACMF_CARD_ADC_GAIN_DIGITAL_MIC1
+#elif defined(CONFIG_ACMF_CARD_ADC_GAIN_DIGITAL)
+#define ADC_MIC1_GAIN_DIGITAL CONFIG_ACMF_CARD_ADC_GAIN_DIGITAL
+#else
+#define ADC_MIC1_GAIN_DIGITAL 0
 #endif
 
 #if defined(CONFIG_LISA_AUDIO_RECORD_MIC0_ENABLE) && defined(CONFIG_LISA_AUDIO_RECORD_MIC1_ENABLE)
@@ -232,11 +252,21 @@ static int adc_open(void *ctx)
             .sample_bits = LISA_AUDIO_BIT_16,
         },
         .gain = {
-            .analog_gain = ADC_GAIN_ANALOG,
-            .digital_gain = ADC_GAIN_DIGITAL,
+            .analog_gain = ADC_MIC0_GAIN_ANALOG,
+            .digital_gain = ADC_MIC0_GAIN_DIGITAL,
         },
         .enable_hpf = true,
         .differential_input = true,
+    };
+    lisa_audio_record_channel_gain_t channel_gain = {
+        .left = {
+            .analog_gain = ADC_MIC0_GAIN_ANALOG,
+            .digital_gain = ADC_MIC0_GAIN_DIGITAL,
+        },
+        .right = {
+            .analog_gain = ADC_MIC1_GAIN_ANALOG,
+            .digital_gain = ADC_MIC1_GAIN_DIGITAL,
+        },
     };
     lisa_audio_phase_compensation_t phase_compensation = {
         .record_skip_samples = 0,
@@ -296,6 +326,12 @@ static int adc_open(void *ctx)
     ret = lisa_audio_record_config(c->dev, &record_config);
     if (ret != LISA_DEVICE_OK) {
         LISA_LOGE(TAG, "record config failed: %d", ret);
+        goto fail;
+    }
+
+    ret = lisa_audio_record_set_channel_gain(c->dev, &channel_gain);
+    if (ret != LISA_DEVICE_OK) {
+        LISA_LOGE(TAG, "record channel gain failed: %d", ret);
         goto fail;
     }
 

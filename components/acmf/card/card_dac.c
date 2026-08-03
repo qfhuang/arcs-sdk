@@ -28,8 +28,17 @@
 #define DAC_HW_BITS         16
 #define DAC_BUFFER_COUNT    12U
 #define DAC_BUFFER_MS       16U
+#ifdef CONFIG_ACMF_CARD_DAC_GAIN_ANALOG
+#define DAC_GAIN_ANALOG     CONFIG_ACMF_CARD_DAC_GAIN_ANALOG
+#else
 #define DAC_GAIN_ANALOG     6
+#endif
+
+#ifdef CONFIG_ACMF_CARD_DAC_GAIN_DIGITAL
+#define DAC_GAIN_DIGITAL    CONFIG_ACMF_CARD_DAC_GAIN_DIGITAL
+#else
 #define DAC_GAIN_DIGITAL    (-20)
+#endif
 
 struct dac_ctx {
     uint32_t rate;

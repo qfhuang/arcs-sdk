@@ -65,11 +65,83 @@ config ACMF_CARD_ADC
 	  lifecycle; callers holding an ADC handle must not separately start or
 	  stop recording. Resampling is handled by the handle layer.
 
+config ACMF_CARD_ADC_GAIN_ANALOG
+	int
+	depends on ACMF_CARD_ADC
+	default 36
+	range -12 36
+	help
+	  Legacy unified ADC analog gain. Existing configurations may continue to
+	  set this value; MIC0 and MIC1 default to it.
+
+config ACMF_CARD_ADC_GAIN_DIGITAL
+	int
+	depends on ACMF_CARD_ADC
+	default 0
+	range -83 42
+	help
+	  Legacy unified ADC digital gain. Existing configurations may continue to
+	  set this value; MIC0 and MIC1 default to it.
+
+config ACMF_CARD_ADC_GAIN_ANALOG_MIC0
+	int "Built-in ADC MIC0 analog gain (dB)"
+	depends on ACMF_CARD_ADC
+	default ACMF_CARD_ADC_GAIN_ANALOG
+	range -12 36
+	help
+	  Default analog gain for the MIC0/left physical ADC input. The hardware
+	  step is 2 dB.
+
+config ACMF_CARD_ADC_GAIN_DIGITAL_MIC0
+	int "Built-in ADC MIC0 digital gain (dB)"
+	depends on ACMF_CARD_ADC
+	default ACMF_CARD_ADC_GAIN_DIGITAL
+	range -83 42
+	help
+	  Default digital gain for the MIC0/left physical ADC input. The hardware
+	  step is 1 dB.
+
+config ACMF_CARD_ADC_GAIN_ANALOG_MIC1
+	int "Built-in ADC MIC1 analog gain (dB)"
+	depends on ACMF_CARD_ADC
+	default ACMF_CARD_ADC_GAIN_ANALOG
+	range -12 36
+	help
+	  Default analog gain for the MIC1/right physical ADC input. The hardware
+	  step is 2 dB.
+
+config ACMF_CARD_ADC_GAIN_DIGITAL_MIC1
+	int "Built-in ADC MIC1 digital gain (dB)"
+	depends on ACMF_CARD_ADC
+	default ACMF_CARD_ADC_GAIN_DIGITAL
+	range -83 42
+	help
+	  Default digital gain for the MIC1/right physical ADC input. The hardware
+	  step is 1 dB.
+
 config ACMF_CARD_DAC
 	bool "Enable built-in DAC card adapter"
 	help
 	  Built-in DAC card adapter. Wraps lisa_audio playback APIs.
 	  Resampling handled by handle layer.
+
+config ACMF_CARD_DAC_GAIN_ANALOG
+	int "Built-in DAC analog gain (dB)"
+	depends on ACMF_CARD_DAC
+	default 6
+	range -24 6
+	help
+	  Default analog gain used by the built-in ACMF DAC card when it configures
+	  the lisa_audio playback path. The hardware step is 2 dB.
+
+config ACMF_CARD_DAC_GAIN_DIGITAL
+	int "Built-in DAC digital gain (dB)"
+	depends on ACMF_CARD_DAC
+	default -20
+	range -113 30
+	help
+	  Default digital gain used by the built-in ACMF DAC card when it configures
+	  the lisa_audio playback path. The hardware step is 1 dB.
 
 config ACMF_CARD_DAC_USE_TUNNER
 	bool "Use tunner backend for DAC card"

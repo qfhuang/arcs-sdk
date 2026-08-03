@@ -270,13 +270,18 @@ void test_card_adc_open_and_close_own_record_lifecycle_in_order(void)
 
     TEST_ASSERT_NOT_NULL(handle);
     fake_lisa_audio_get_snapshot(&snapshot);
-    TEST_ASSERT_EQUAL_UINT(4, snapshot.op_count);
+    TEST_ASSERT_EQUAL_UINT(5, snapshot.op_count);
     TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_CONFIG, snapshot.ops[0]);
-    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_CALLBACK_REGISTER, snapshot.ops[1]);
-    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_START, snapshot.ops[2]);
-    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_PHASE_COMPENSATION, snapshot.ops[3]);
-    TEST_ASSERT_EQUAL_INT(36, snapshot.record_config.gain.analog_gain);
-    TEST_ASSERT_EQUAL_INT(0, snapshot.record_config.gain.digital_gain);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_SET_CHANNEL_GAIN, snapshot.ops[1]);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_CALLBACK_REGISTER, snapshot.ops[2]);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_START, snapshot.ops[3]);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_PHASE_COMPENSATION, snapshot.ops[4]);
+    TEST_ASSERT_EQUAL_INT(30, snapshot.record_config.gain.analog_gain);
+    TEST_ASSERT_EQUAL_INT(1, snapshot.record_config.gain.digital_gain);
+    TEST_ASSERT_EQUAL_INT(30, snapshot.record_channel_gain.left.analog_gain);
+    TEST_ASSERT_EQUAL_INT(1, snapshot.record_channel_gain.left.digital_gain);
+    TEST_ASSERT_EQUAL_INT(20, snapshot.record_channel_gain.right.analog_gain);
+    TEST_ASSERT_EQUAL_INT(-2, snapshot.record_channel_gain.right.digital_gain);
     TEST_ASSERT_TRUE(snapshot.record_config.enable_hpf);
     TEST_ASSERT_TRUE(snapshot.record_config.differential_input);
     TEST_ASSERT_EQUAL_UINT16(0, snapshot.phase.record_skip_samples);
@@ -284,9 +289,9 @@ void test_card_adc_open_and_close_own_record_lifecycle_in_order(void)
 
     TEST_ASSERT_EQUAL_INT(0, acmf_adapter_close_handle(handle));
     fake_lisa_audio_get_snapshot(&snapshot);
-    TEST_ASSERT_EQUAL_UINT(6, snapshot.op_count);
-    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_STOP, snapshot.ops[4]);
-    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_CALLBACK_UNREGISTER, snapshot.ops[5]);
+    TEST_ASSERT_EQUAL_UINT(7, snapshot.op_count);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_STOP, snapshot.ops[5]);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_CALLBACK_UNREGISTER, snapshot.ops[6]);
 }
 
 void test_card_adc_record_configuration_failure_is_clean(void)
@@ -297,6 +302,19 @@ void test_card_adc_record_configuration_failure_is_clean(void)
     TEST_ASSERT_NULL(open_adc(acmf_card_adc_init(), false));
     fake_lisa_audio_get_snapshot(&snapshot);
     TEST_ASSERT_EQUAL_UINT(1, snapshot.record_config_calls);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.register_calls);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.record_start_calls);
+}
+
+void test_card_adc_channel_gain_failure_is_clean(void)
+{
+    fake_lisa_audio_snapshot_t snapshot;
+
+    fake_lisa_audio_set_record_channel_gain_result(-EIO);
+    TEST_ASSERT_NULL(open_adc(acmf_card_adc_init(), false));
+    fake_lisa_audio_get_snapshot(&snapshot);
+    TEST_ASSERT_EQUAL_UINT(1, snapshot.record_config_calls);
+    TEST_ASSERT_EQUAL_UINT(1, snapshot.record_channel_gain_calls);
     TEST_ASSERT_EQUAL_UINT(0, snapshot.register_calls);
     TEST_ASSERT_EQUAL_UINT(0, snapshot.record_start_calls);
 }
@@ -672,10 +690,13 @@ void test_card_adc_stop_failure_blocks_reopen_until_cleanup_retries(void)
     TEST_ASSERT_EQUAL_UINT(3, snapshot.record_stop_calls);
     TEST_ASSERT_EQUAL_UINT(2, snapshot.record_config_calls);
     TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_STOP, snapshot.ops[7]);
-    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_CONFIG, snapshot.ops[8]);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_STOP, snapshot.ops[8]);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_CONFIG, snapshot.ops[9]);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_SET_CHANNEL_GAIN,
+                          snapshot.ops[10]);
     TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_CALLBACK_REGISTER,
-                          snapshot.ops[9]);
-    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_START, snapshot.ops[10]);
+                          snapshot.ops[11]);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_START, snapshot.ops[12]);
 }
 
 void test_card_adc_unregister_failure_blocks_reopen_until_cleanup_retries(void)
@@ -709,11 +730,13 @@ void test_card_adc_unregister_failure_blocks_reopen_until_cleanup_retries(void)
     TEST_ASSERT_EQUAL_UINT(3, snapshot.unregister_calls);
     TEST_ASSERT_EQUAL_UINT(2, snapshot.record_config_calls);
     TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_CALLBACK_UNREGISTER,
-                          snapshot.ops[7]);
-    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_CONFIG, snapshot.ops[8]);
+                          snapshot.ops[8]);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_CONFIG, snapshot.ops[9]);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_SET_CHANNEL_GAIN,
+                          snapshot.ops[10]);
     TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_CALLBACK_REGISTER,
-                          snapshot.ops[9]);
-    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_START, snapshot.ops[10]);
+                          snapshot.ops[11]);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_RECORD_START, snapshot.ops[12]);
 }
 
 void test_card_adc_stereo_read_preserves_interleaved_hardware_samples(void)
@@ -780,6 +803,7 @@ void run_card_adc_tests(void)
     RUN_TEST(test_card_adc_callback_registration_failure_is_clean);
     RUN_TEST(test_card_adc_open_and_close_own_record_lifecycle_in_order);
     RUN_TEST(test_card_adc_record_configuration_failure_is_clean);
+    RUN_TEST(test_card_adc_channel_gain_failure_is_clean);
     RUN_TEST(test_card_adc_record_start_failure_unregisters_callback);
     RUN_TEST(test_card_adc_phase_failure_stops_and_unregisters);
     RUN_TEST(test_card_adc_reads_callback_data_and_forwards_capture);
