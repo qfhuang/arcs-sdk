@@ -80,6 +80,7 @@ typedef struct aud_dac_out_env
 uint8_t app_dac_out_init(aud_dac_out_cfg_t *dac_cfg);
 uint8_t app_dac_out_play(aud_dac_out_cfg_t *dac_cfg);
 uint8_t app_dac_out_stop(void);
+uint8_t app_dac_out_set_volume(uint8_t volume);
 uint8_t dac_oneshot_play(aud_dac_out_cfg_t *dac_cfg);
 
 /// @} audio manager api

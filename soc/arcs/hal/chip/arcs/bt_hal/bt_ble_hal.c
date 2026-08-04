@@ -181,7 +181,7 @@ void bt_stack_ble_parameter_update_cb(TimerHandle_t time_id)
     bt_stack_ble_parameter_update();
     ble_gap_entry_latency(GAP_EXIT_LATENCY_CONNECT);
 #if BLE_VOICE_SIMULATOR
-    bt_stack_ble_start_voice_dummy(100);
+    bt_stack_ble_start_voice_dummy(1000);
 #endif
 }
 

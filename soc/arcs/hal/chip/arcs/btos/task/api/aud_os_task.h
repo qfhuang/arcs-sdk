@@ -47,6 +47,7 @@ enum aud_os_msg_id
     AUD_OS_A2DP_CONNECTION_UPDATE_EVT                       = OS_MSG_ID(AUD, 0x11),
     AUD_OS_HFP_CONNECTION_UPDATE_EVT                        = OS_MSG_ID(AUD, 0x12),
     AUD_OS_A2DP_MEDIA_RSP_EVT                               = OS_MSG_ID(AUD, 0x13),
+    AUD_OS_VOLUME_EVT                                       = OS_MSG_ID(AUD, 0x14),
 };
 
 /*

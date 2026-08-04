@@ -43,7 +43,7 @@ enum hfp_err
     BT_HFP_ERR_NO_ERROR                                                            = 0x00,
 
 };
-    
+
 /// BT hfp role
 enum bt_hfp_role
 {
@@ -157,7 +157,7 @@ enum bt_call_type
     // DTMF Code
     BT_HF_DTMF_STAR,
     BT_HF_DTMF_SHARP,
-    
+
     BT_HF_CALL_BTRH,
 
 };
@@ -441,6 +441,15 @@ void app_hfp_set_chld(uint8_t conidx, uint8_t chld_param);
  * @return None.
  */
 void app_hfp_set_nrec(uint8_t conidx, uint8_t val);
+
+/**
+ * app hfp set speaker gain
+ *
+ * @param conidx, gain (0-15)
+ *
+ * @return None.
+ */
+void app_hfp_set_speaker_gain(uint8_t conidx, uint8_t gain);
 
 
 /**

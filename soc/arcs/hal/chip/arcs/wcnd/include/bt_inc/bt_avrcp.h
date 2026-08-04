@@ -35,6 +35,9 @@
  * DEFINES
  ****************************************************************************************
  */
+#define BT_AVRCP_SDP_FEATURE_CATEGORY_1 0x0001
+#define BT_AVRCP_SDP_FEATURE_CATEGORY_2 0x0002
+
  typedef enum {
     BT_AVRCP_KEY_PRESS_SINGLE = 0x00,
     BT_AVRCP_KEY_PRESS_HOLD,
@@ -91,7 +94,7 @@ typedef enum {
     BT_AVRCP_KEY_ID_VENDOR_UNIQUE = 0x7e,
     BT_AVRCP_KEY_ID_UNDEFINED = 0xff
 } bt_avrcp_key_id_t;
-    
+
 typedef enum {
     BT_AVRCP_NOTIFI_PLAYBACK_STATUS_CHANGED             = 0x01,
     BT_AVRCP_NOTIFI_TRACK_CHANGED                       = 0x02,
@@ -114,7 +117,7 @@ typedef enum {
     BT_AVRCP_META_GET_PLAY_STATUS_INFO = 0x11,
     BT_AVRCP_META_GET_ELEMENT_ATTRIBUTE_INFO = 0x12,
 } bt_avrcp_get_meta_info_id_t;
-    
+
 typedef enum {
     BT_AVRCP_PRESS_ID_SELECT = 0x00,
     BT_AVRCP_PRESS_ID_UP = 0x01,
@@ -130,7 +133,7 @@ typedef enum {
     BT_AVRCP_PRESS_ID_VOLUME_UP = 0x41,
     BT_AVRCP_PRESS_ID_VOLUME_DOWN = 0x42,
     BT_AVRCP_PRESS_ID_MUTE = 0x43,
-    
+
     BT_AVRCP_PRESS_ID_PLAY = 0x44,
     BT_AVRCP_PRESS_ID_STOP = 0x45,
     BT_AVRCP_PRESS_ID_PAUSE = 0x46,
@@ -139,7 +142,7 @@ typedef enum {
     BT_AVRCP_PRESS_ID_FORWARD = 0x4B,
     BT_AVRCP_PRESS_ID_BACKWARD = 0x4C,
 
-    BT_AVRCP_PRESS_ID_SET_ABSOLUTE_VOLUME = 0x50,
+    BT_AVRCP_PRESS_ID_ANGLE = 0x50,
 
     BT_AVRCP_PRESS_ID_NEXT_GROUP = 0x60,
     BT_AVRCP_PRESS_ID_PREVIOUS_GROUP = 0x61,
@@ -157,6 +160,17 @@ typedef enum{
     BT_AVRCP_PLAYBACK_STATUS_REV_SEEK,
     BT_AVRCP_PLAYBACK_STATUS_ERROR = 0xFF
 } bt_avrcp_playback_status_t;
+
+typedef enum {
+    BT_AVRCP_NOTIFICATION_TYPE_INTERIM = 0,
+    BT_AVRCP_NOTIFICATION_TYPE_CHANGED,
+} bt_avrcp_notification_type_t;
+
+typedef enum {
+    BT_AVRCP_ABSOLUTE_VOLUME_UNKNOWN = 0,
+    BT_AVRCP_ABSOLUTE_VOLUME_SUPPORTED,
+    BT_AVRCP_ABSOLUTE_VOLUME_UNSUPPORTED,
+} bt_avrcp_absolute_volume_support_t;
 
 typedef struct bt_avrcp_cb
 {
@@ -205,7 +219,7 @@ typedef struct bt_avrcp_cb
 
     /**
      ****************************************************************************************
-     * @brief avrcp notify indicate.
+     * @brief AVRCP notification indication. c_r identifies INTERIM or CHANGED.
      ****************************************************************************************
      */
     void (*cb_avrcp_notify_ind)(uint8_t conidx, uint8_t c_r, uint8_t event_id, uint8_t event_value);
@@ -216,6 +230,21 @@ typedef struct bt_avrcp_cb
      ****************************************************************************************
      */
     void (*cb_avrcp_media_ind)(uint8_t conidx, uint8_t info_id);
+
+    /** Remote confirmation for SetAbsoluteVolume. */
+    void (*cb_avrcp_absolute_volume_cfm)(uint8_t conidx, uint16_t status, uint8_t volume);
+
+    /** Local submission result for SetAbsoluteVolume. */
+    void (*cb_avrcp_set_absolute_volume_cmp)(uint8_t conidx, uint16_t status);
+
+    /** Result of peer absolute-volume capability discovery. */
+    void (*cb_avrcp_absolute_volume_support_ind)(uint8_t conidx, uint8_t support);
+
+    /** SetAbsoluteVolume command received while acting as AVRCP Target. */
+    void (*cb_avrcp_set_absolute_volume_ind)(uint8_t conidx, uint8_t volume);
+
+    /** Remote AVRCP/AVCTP disconnection indication. */
+    void (*cb_avrcp_disconnect_ind)(uint8_t conidx, uint16_t reason);
 
 }bt_avrcp_cb_t;
 
@@ -285,6 +314,18 @@ void app_avrcp_meta_req(uint8_t conidx, uint8_t info_id);
 void app_avrcp_play_status_set(uint8_t conidx, uint8_t play_status);
 
 /**
+ * avrcp local volume set
+ *
+ * @param conidx:connect id. volume:absolute volume value, valid range 0x00 ~ 0x7f.
+ *
+ * @return None.
+ */
+void app_avrcp_local_volume_set(uint8_t conidx, uint8_t volume);
+
+/** Send SetAbsoluteVolume to the peer Target. */
+void app_avrcp_set_absolute_volume(uint8_t conidx, uint8_t volume);
+
+/**
  * avrcp get peer version
  *
  * @param conidx:connect id. version:avrcp version
@@ -292,6 +333,10 @@ void app_avrcp_play_status_set(uint8_t conidx, uint8_t play_status);
  * @return Status.
  */
 uint16_t app_avrcp_get_peer_version(uint8_t conidx, uint16_t *version);
+
+/** Get cached SDP features and absolute-volume discovery state. */
+uint16_t app_avrcp_get_peer_capability(uint8_t conidx, uint16_t *version, uint16_t *features,
+                                       uint8_t *absolute_volume_support, uint8_t *volume);
 
 #endif
 

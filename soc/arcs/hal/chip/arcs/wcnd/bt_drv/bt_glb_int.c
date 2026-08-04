@@ -78,10 +78,13 @@ void lsip_int_enable(void)
     //enable_IRQ(IRQ_TIMER0_VECTOR);
 #elif (BT_EMB_PRESENT)
 #endif
-//#if (LS_RC_CLOCK_MOD == 3)    
+//#if (LS_RC_CLOCK_MOD == 3)
     register_ISR(IRQ_RCCAL_DONE_VECTOR, lsip_rccali_irq_handle, NULL);
     enable_IRQ(IRQ_RCCAL_DONE_VECTOR);
 //#endif
+
+    ECLIC_SetLevelIRQ(IRQ_BT_VECTOR, 1);
+    ECLIC_SetPriorityIRQ(IRQ_BT_VECTOR, 1);
 
     bt_irq_ready = 1;
 }

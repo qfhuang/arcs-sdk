@@ -22,6 +22,7 @@
 #include "bt_os_task.h"
 
 #include "codec_lc3.h"
+#include "aud_dac.h"
 
 /// just dump iso data for debug.
 #define WIN32_DUMP_PCM
@@ -239,6 +240,17 @@ uint8_t aud_if_msg_handle(btos_event_t* msg)
                 aud_media_info_t media_info;
                 CLOGD("aud get media info");
                 app_audio_get_media_info(AUD_PLAYER1, &media_info);
+            }break;
+            case AUD_OS_VOLUME_EVT :
+            {
+                if(event->msg_body->param_len == 1)
+                {
+                    app_dac_out_set_volume(event->msg_body->param[0]);
+                }
+                else
+                {
+                    CLOGE("aud vol len:%u", event->msg_body->param_len);
+                }
             }break;
             case AUD_OS_RCV_DATA_EVT :
             {

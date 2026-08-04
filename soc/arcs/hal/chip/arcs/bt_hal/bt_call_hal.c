@@ -28,6 +28,7 @@
 #include "aud_common.h"
 
 #include "bt_stack_cfg.h"
+#include "bt_stack_hal.h"
 #include "bt_call_hal.h"
 #include "aud_os_task.h"
 
@@ -169,10 +170,43 @@ void bt_stack_hfp_send_stop(uint8_t conidx, uint8_t status)
     btos_send_event(OS_TASK_ID_AUD, &ev, BTOS_TASK_MAX_DELAY);
 }
 
+bool bt_stack_hfp_call_add_audio(uint8_t conidx, uint8_t codec_type)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    CLOGD("hfp add audio, conidx:%d, codec:%d, sco state:%d", conidx, codec_type, stack_env->bt_call_sco_state);
+    if(stack_env->bt_call_sco_state != BT_CALL_SCO_STATE_IDLE)
+    {
+        CLOGD("hfp add audio ignored, sco state:%d", stack_env->bt_call_sco_state);
+        return false;
+    }
+
+    stack_env->bt_call_sco_state = BT_CALL_SCO_STATE_OPENING;
+    app_hfp_call_add_audio(conidx, codec_type);
+    return true;
+}
+
+bool bt_stack_hfp_call_remove_audio(uint8_t conidx, uint8_t reason)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    CLOGD("hfp remove audio, conidx:%d, reason:0x%x, sco state:%d", conidx, reason, stack_env->bt_call_sco_state);
+
+    if(stack_env->bt_call_sco_state == BT_CALL_SCO_STATE_IDLE)
+    {
+        CLOGD("hfp remove audio ignored, sco state:%d", stack_env->bt_call_sco_state);
+        return false;
+    }
+
+    stack_env->bt_call_sco_state = BT_CALL_SCO_STATE_IDLE;
+    app_hfp_call_remove_audio(conidx, reason);
+    return true;
+}
+
 /**
- * @brief HFP 连接状态更新
- * @param conidx 连接索引
- * @param connected true-连接，false-断开
+ * @brief HFP connect state update
+ * @param conidx 
+ * @param connected true-connected?false-disconnected
  */
 void bt_stack_hfp_connection_update(uint8_t conidx, bool connected)
 {
@@ -182,7 +216,7 @@ void bt_stack_hfp_connection_update(uint8_t conidx, bool connected)
     ev.msg_body->msg_id = AUD_OS_HFP_CONNECTION_UPDATE_EVT;
     ev.msg_body->param_len = 1;
     
-    // conidx (0xFF 表示断开)
+    // conidx (0xFF disconnect)
     *ev.msg_body->param = connected ? conidx : 0xFF;
     
     btos_send_event(OS_TASK_ID_AUD, &ev, BTOS_TASK_MAX_DELAY);

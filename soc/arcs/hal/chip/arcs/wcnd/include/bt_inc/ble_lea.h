@@ -38,7 +38,7 @@
  * DEFINES
  ****************************************************************************************
  */
- 
+
  /*
  * ENUMERATIONS
  ****************************************************************************************
@@ -82,17 +82,17 @@ enum app_lea_state
     APP_LEA_STATE_BMR_STARTED    = 42,
     APP_LEA_STATE_BMR_STOPPING   = 43,
     APP_LEA_STATE_BMR_STOPPED    = 44,
-    
+
     APP_LEA_STATE_BMS_STARTING   = 45,
     APP_LEA_STATE_BMS_STARTED    = 46,
     APP_LEA_STATE_BMS_STOPPING   = 47,
     APP_LEA_STATE_BMS_STOPPED    = 48,
-    
+
     APP_LEA_STATE_UMR_STARTING   = 49,
     APP_LEA_STATE_UMR_STARTED    = 50,
     APP_LEA_STATE_UMR_STOPPING   = 51,
     APP_LEA_STATE_UMR_STOPPED    = 52,
-    
+
     APP_LEA_STATE_UMS_STARTING   = 53,
     APP_LEA_STATE_UMS_STARTED    = 54,
     APP_LEA_STATE_UMS_STOPPING   = 55,
@@ -102,14 +102,14 @@ enum app_lea_state
     APP_LEA_STATE_CG_STARTED     = 58,
     APP_LEA_STATE_CG_STOPPING    = 59,
     APP_LEA_STATE_CG_STOPPED     = 60,
-    
+
     APP_LEA_STATE_CT_STARTING    = 61,
     APP_LEA_STATE_CT_STARTED     = 62,
     APP_LEA_STATE_CT_STOPPING    = 63,
     APP_LEA_STATE_CT_STOPPED     = 64,
 
 };
-    
+
 enum aud_codec_type
 {
     AUD_CODEC_LC3              = 0x06,

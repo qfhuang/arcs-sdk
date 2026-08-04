@@ -29,6 +29,13 @@
  * DEFINES
  ****************************************************************************************
  */
+
+#if BT_CALL_PRESENT
+#define BT_CALL_SCO_STATE_IDLE       (0)
+#define BT_CALL_SCO_STATE_OPENING    (1)
+#define BT_CALL_SCO_STATE_OPENED     (2)
+#endif
+
  enum bt_state
  {
      BT_STATE_CLOSED               = 0x00,
@@ -83,6 +90,7 @@ typedef struct bt_stack_if_env_tag
     uint8_t    bt_classic_conidx;
     uint8_t    bt_classic_bond;
     uint8_t    bt_classic_a2dp_connected;
+    uint8_t    bt_classic_avrcp_connected;
     uint8_t    bt_classic_hfp_connected;
     ///bt mode @see enum bt_sniff_mode
     uint8_t    bt_classic_sniff_mode;
@@ -91,10 +99,20 @@ typedef struct bt_stack_if_env_tag
 #if BT_MUSIC_PRESENT
     uint16_t bt_music_send_cnt;
     uint16_t bt_music_full;
+    /// AVRCP Target state owned by this device.
+    uint8_t  bt_avrcp_local_volume;
+    uint8_t  bt_avrcp_local_volume_before_mute;
+    uint8_t  bt_avrcp_local_play_status;
+    /// AVRCP Target state reported by the peer while this device acts as Controller.
+    uint8_t  bt_avrcp_peer_volume;
+    uint8_t  bt_avrcp_peer_play_status;
+    uint8_t  bt_avrcp_absolute_volume_support;
 #endif
 #if BT_CALL_PRESENT
     uint16_t bt_call_send_cnt;
     uint8_t  bt_call_codec_type;
+    uint8_t  bt_call_sco_state;
+    uint8_t  bt_call_volume;
 #endif
 
 #endif

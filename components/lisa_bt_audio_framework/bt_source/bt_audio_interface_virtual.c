@@ -1497,10 +1497,7 @@ bt_audio_error_t vintf_set_volume(uint8_t volume)
     /* 检查是否已连接A2DP */
     if (g_vintf_ctx.a2dp_conidx != VINTF_INVALID_CONIDX) {
         /* 发送绝对音量设置命令 (需要底层支持AVRCP) */
-        app_avrcp_press_req(g_vintf_ctx.a2dp_conidx, 
-                              BT_AVRCP_KEY_PRESS_SINGLE,
-                              BT_AVRCP_PRESS_ID_SET_ABSOLUTE_VOLUME,
-                              abs_volume);
+        app_avrcp_set_absolute_volume(g_vintf_ctx.a2dp_conidx, abs_volume);
         LISA_LOGI(TAG, "AVRCP absolute volume: %d (0x%02x)", abs_volume, abs_volume);
     } else {
         LISA_LOGW(TAG, "No A2DP connection, volume not sent to device");

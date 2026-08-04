@@ -264,6 +264,46 @@ typedef struct bt_avrcp_play_status_info
     uint8_t  play_status;
 } bt_avrcp_play_status_info_t;
 
+/// AVRCP passthrough/vendor press info
+typedef struct bt_avrcp_press_info
+{
+    ///
+    uint8_t  conidx;
+    ///
+    uint8_t  key_type;
+    ///
+    uint8_t  key_id;
+    ///
+    uint8_t  key_value;
+} bt_avrcp_press_info_t;
+
+/// AVRCP notification register info
+typedef struct bt_avrcp_notify_info
+{
+    ///
+    uint8_t  conidx;
+    ///
+    uint8_t  event_id;
+} bt_avrcp_notify_info_t;
+
+/// AVRCP metadata request info
+typedef struct bt_avrcp_meta_info
+{
+    ///
+    uint8_t  conidx;
+    ///
+    uint8_t  info_id;
+} bt_avrcp_meta_info_t;
+
+/// AVRCP absolute volume info
+typedef struct bt_avrcp_absolute_volume_info
+{
+    ///
+    uint8_t  conidx;
+    /// Absolute volume, valid range 0x00 ~ 0x7f.
+    uint8_t  volume;
+} bt_avrcp_absolute_volume_info_t;
+
 /// GAP auth request info
 typedef struct bt_gap_auth_req_info
 {

@@ -115,7 +115,7 @@ enum lsip_sleep_state
  *  - HW logic: 10us (worst case at 26Mhz)
  */
 #if (RF_MAX2830_SUPPORT == 1)
-#if (CHIP == vega || CHIP == vegap || CHIP == arcs || CHIP == vegah) 
+#if (CHIP == vega || CHIP == vegap || CHIP == arcs || CHIP == vegah)
 #define MAX2830_WRITE_SPI_CONSUME_TIME_US 30
 #define IP_PREFETCH_TIME_US       (100) //+32  max2830_write_spi_time_us
 #else
@@ -124,7 +124,7 @@ enum lsip_sleep_state
 #endif
 #else //(RF_MAX2830_SUPPORT == 1)
 #define MAX2830_WRITE_SPI_CONSUME_TIME_US 0
-#if (SINGLE_RUN_ON_DUAL)                                                                                                                                                        
+#if (SINGLE_RUN_ON_DUAL)
 #define IP_PREFETCH_TIME_US       (110)
 #else
 #define IP_PREFETCH_TIME_US       (100)
@@ -154,7 +154,7 @@ enum lsip_sleep_state
 
 
 
- 
+
 /// UART
 #define PLF_UART             1
 

@@ -99,7 +99,7 @@ enum a2dp_aud_err
     BT_AUD_ERR_FRAME_DUR,
 
 };
-    
+
 /// BT A2dp role
 enum bt_a2dp_role
 {
@@ -142,7 +142,7 @@ typedef enum
     uint8_t sbc_bitpool_min;
     uint8_t sbc_bitpool_max;
     ///aac cfg
-    
+
     uint8_t aac_object;
     /// 8kHz to 44.1kHz
     uint8_t aac_sample_freq1;
@@ -168,28 +168,28 @@ typedef struct bt_a2dp_cb
      ****************************************************************************************
      */
     void (*cb_a2dp_revoke_cmp)(uint16_t status);
-    
+
     /**
      ****************************************************************************************
      * @brief Reception of a2dp connect complete.
      ****************************************************************************************
      */
     void (*cb_a2dp_connect_cmp)(uint8_t conidx, uint16_t status);
-    
+
     /**
      ****************************************************************************************
      * @brief Reception of a2dp disconnect complete.
      ****************************************************************************************
      */
     void (*cb_a2dp_disconnect_cmp)(uint8_t conidx, uint16_t status);
-    
+
     /**
      ****************************************************************************************
      * @brief Reception of a2dp start complete.
      ****************************************************************************************
      */
     void (*cb_a2dp_start_cmp)(uint8_t conidx, uint16_t status);
-    
+
     /**
      ****************************************************************************************
      * @brief Reception of a2dp suspend complete.
@@ -297,6 +297,33 @@ void app_a2dp_connect(uint8_t conidx, uint8_t role);
  * @return None.
  */
 void app_a2dp_start(uint8_t conidx);
+
+/**
+ * a2dp suspend
+ *
+ * @param conidx
+ *
+ * @return None.
+ */
+void app_a2dp_suspend(uint8_t conidx);
+
+/**
+ * a2dp abort
+ *
+ * @param conidx
+ *
+ * @return None.
+ */
+void app_a2dp_abort(uint8_t conidx);
+
+/**
+ * a2dp close
+ *
+ * @param conidx
+ *
+ * @return None.
+ */
+void app_a2dp_close(uint8_t conidx);
 
 /**
  * a2dp set media caps

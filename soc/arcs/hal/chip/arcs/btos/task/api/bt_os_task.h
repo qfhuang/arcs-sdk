@@ -139,11 +139,18 @@ enum bt_os_msg_id
 
     /// AVRCP
     BT_OS_AVRCP_PLAY_STATUS_SET_EVT                         = OS_MSG_ID(BT, 0x60),
+    BT_OS_AVRCP_PRESS_EVT                                   = OS_MSG_ID(BT, 0x61),
+    BT_OS_AVRCP_NOTIFY_EVT                                  = OS_MSG_ID(BT, 0x62),
+    BT_OS_AVRCP_META_EVT                                    = OS_MSG_ID(BT, 0x63),
+    BT_OS_AVRCP_SET_ABSOLUTE_VOLUME_EVT                     = OS_MSG_ID(BT, 0x64),
 
     /// GAP
     BT_OS_GAP_AUTH_REQ_EVT                                  = OS_MSG_ID(BT, 0x65),
     BT_OS_GAP_SAVE_LK_EVT                                   = OS_MSG_ID(BT, 0x66),
     BT_OS_BT_SET_ASIC_CVSD_EVT                              = OS_MSG_ID(BT, 0x67),
+
+    /// AVRCP local state
+    BT_OS_AVRCP_LOCAL_VOLUME_CHANGED_EVT                    = OS_MSG_ID(BT, 0x68),
 
     /// Audio HAL
     BT_OS_AUD_A2DP_SEND_START_EVT                           = OS_MSG_ID(BT, 0x70),

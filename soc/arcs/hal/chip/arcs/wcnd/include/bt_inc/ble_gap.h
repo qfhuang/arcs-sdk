@@ -929,7 +929,7 @@ typedef struct gap_rolv_info
 {
     /// Identify address of device
     gap_bdaddr_t addr;
-    /// 
+    ///
     uint8_t irk[GAP_KEY_LEN];
 } gap_rolv_info_t;
 
@@ -1102,7 +1102,7 @@ enum ble_gapm_adv_report_info
     BLE_GAPM_REPORT_TYPE_SCAN_RSP_LEG,
     /// Periodic advertising report
     BLE_GAPM_REPORT_TYPE_PER_ADV,
-    
+
     BLE_GAPM_REPORT_INFO_REPORT_TYPE_MASK    = 0x07,
     /// Report is complete
     BLE_GAPM_REPORT_INFO_COMPLETE_BIT        = (1 << 3),
@@ -1142,7 +1142,7 @@ enum ble_gapm_scan_filter
     BLE_SCAN_FILTER_CONTROLLER_DUR_EN = 2,
 
     BLE_SCAN_FILTER_CONTROLLER_MASK = 0x0f,
-    
+
     BLE_SCAN_FILTER_HOST_ROUND_EN_BIT = (1 << 4),
 
 };
@@ -2037,7 +2037,7 @@ void ble_gap_scan_prepare(uint8_t scan_id);
  * @param type          Type of Periodic synchronization to be started (@see enum gapm_per_sync_type)
  * @param adv_addr      Periodic advertising address information
  * @param report_en     report enable bitfile @see enum gapm_report_en_bf
- * @param past_conidx   only valid for GAPM_PER_SYNC_TYPE_PAST 
+ * @param past_conidx   only valid for GAPM_PER_SYNC_TYPE_PAST
  * @param time_out      in unit of 10ms between 100ms and 163.84s
  *
  * @return None.
@@ -2134,6 +2134,14 @@ void ble_gap_save_temp_irk(uint8_t index);
  */
 void ble_gap_2m_phy_feature_set(uint8_t flag);
 
+/**
+ * gap get bt or ble addr.
+ *
+ * @param conidx.   addr:bt or ble addr.
+ *
+ * @return 0:sucess, 0xff:failed.
+ */
+uint8_t app_gapc_get_addr(uint8_t conidx, gap_bdaddr_t *addr);
 
 #if (BT_STACK_PRESENT)
 /**

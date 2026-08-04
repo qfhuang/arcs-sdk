@@ -15,6 +15,8 @@
 #include <stdint.h>    // standard integer definition
 #include <stdbool.h>   // boolean definition
 
+#include "FreeRTOS.h"
+#include "task.h"
 #include "log_print.h"
 #include "nvs.h"
 
@@ -29,6 +31,7 @@
 #include "bt_stack_cfg.h"
 #include "bt_stack_hal.h"
 #include "bt_classic_hal.h"
+#include "bt_a2dp_tx_counter.h"
 
 #if BT_STACK_PRESENT
 #include "bt_a2dp.h"
@@ -101,32 +104,35 @@ void bt_stack_bt_connect_cancel(void)
     bt_gap_connect_cancel();
 }
 
-void bt_stack_bt_send_a2dp_media_to_peer(uint8_t conidx, uint8_t frame_num, uint16_t len, uint8_t *data)
+#if BT_MUSIC_PRESENT
+int bt_stack_bt_send_a2dp_media_to_peer(uint8_t conidx, uint8_t frame_num, uint16_t len, uint8_t *data)
 {
-#if 0
-    extern uint32_t co_time_us_get();
-    static uint32_t last_time = 0;
-    uint32_t times = co_time_us_get();
-    CLOGD("s:%d-%d", times, times-last_time);
-    last_time = times;
-#endif
-
-    //static uint32_t time1 = 0, time2 = 0, time3 = 0;
+    bool reserved;
+    bool became_full = false;
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
-    if(stack_env->bt_music_send_cnt < BT_STACK_CLASSIC_BIG_ACL_SEND_MAX)
-    {
-        app_a2dp_send_media_to_peer(conidx, frame_num, len, data);
-        stack_env->bt_music_send_cnt++;
-    }
-    else
-    {
-        if(stack_env->bt_music_full == 0)
-        {
-            CLOGD("A2dp full");
-            stack_env->bt_music_full = 1;
-        }
-    }
-}
 
+    taskENTER_CRITICAL();
+    reserved = bt_a2dp_tx_counter_reserve(&stack_env->bt_music_send_cnt,
+                                          BT_STACK_CLASSIC_BIG_ACL_SEND_MAX);
+    if(!reserved && stack_env->bt_music_full == 0)
+    {
+        stack_env->bt_music_full = 1;
+        became_full = true;
+    }
+    taskEXIT_CRITICAL();
+
+    if(!reserved)
+    {
+        if(became_full)
+        {
+            CLOGW("A2dp full");
+        }
+        return -1;
+    }
+
+    app_a2dp_send_media_to_peer(conidx, frame_num, len, data);
+    return 0;
+}
+#endif
 #endif
 

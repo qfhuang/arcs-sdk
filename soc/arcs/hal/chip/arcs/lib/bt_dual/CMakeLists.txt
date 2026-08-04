@@ -35,4 +35,14 @@ if(CONFIG_BT_DUAL)
             lsble.o
         LOCATION SRAM_TEXT
     )
+
+    if(CONFIG_BT_DUAL_SRAM_TEXT)
+        listenai_code_relocate(
+            SECTIONS
+                .text.ld_acl_clk_isr
+                .text.sch_prog_clk_isr
+                .text.sch_prog_push
+            LOCATION SRAM_TEXT
+        )
+    endif()
 endif() # CONFIG_BT_DUAL

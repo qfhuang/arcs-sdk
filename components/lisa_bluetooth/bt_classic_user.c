@@ -15,6 +15,8 @@
 #include <stdint.h>    // standard integer definition
 #include <stdbool.h>   // boolean definition
 
+#include "FreeRTOS.h"
+#include "task.h"
 #include "log_print.h"
 #include "nvs.h"
 
@@ -31,6 +33,7 @@
 #include "bt_stack_cfg.h"
 #include "bt_stack_hal.h"
 #include "bt_stack_upper.h"
+#include "bt_a2dp_tx_counter.h"
 
 #if BT_STACK_PRESENT
 #include "bt_a2dp.h"
@@ -57,6 +60,11 @@ static uint8_t s_profile_connect_conidx;
  */
 
 #define BT_STACK_HFP_CODEC_TYPE    (BT_STACK_HFP_MSBC_SUPPORT + HFP_MEDIA_CODEC_CVSD)
+
+#define BT_STACK_HFP_VOLUME_DEFAULT    (8)
+
+#define BT_STACK_AVRCP_VOLUME_DEFAULT  (0x40)
+#define BT_STACK_AVRCP_VOLUME_STEP     (8)
 
 /* 角色配置（从 Kconfig 获取） */
 #ifdef CONFIG_BT_CLASSIC_ROLE_SOURCE
@@ -104,9 +112,15 @@ static void avrcp_disconnect_cmp(uint8_t conidx, uint16_t status);
 static void avrcp_avrcp_press_cmp(uint8_t conidx, uint16_t status);
 static void avrcp_notify_cmp(uint8_t conidx, uint16_t status);
 static void avrcp_media_cmp(uint8_t conidx, uint16_t status);
+static void avrcp_local_play_status_set(uint8_t conidx, uint8_t play_status);
 static void avrcp_avrcp_press_ind(uint8_t conidx, uint8_t key_type, uint8_t key_id, uint8_t key_value);
 static void avrcp_notify_ind(uint8_t conidx, uint8_t c_r, uint8_t event_id, uint8_t event_value);
-static void avrcp_media_ind(uint8_t conidx, uint8_t status);
+static void avrcp_media_ind(uint8_t conidx, uint8_t info_id);
+static void avrcp_absolute_volume_cfm(uint8_t conidx, uint16_t status, uint8_t volume);
+static void avrcp_set_absolute_volume_cmp(uint8_t conidx, uint16_t status);
+static void avrcp_absolute_volume_support_ind(uint8_t conidx, uint8_t support);
+static void avrcp_set_absolute_volume_ind(uint8_t conidx, uint8_t volume);
+static void avrcp_disconnect_ind(uint8_t conidx, uint16_t reason);
 #endif
 
 #if BT_CALL_PRESENT
@@ -163,7 +177,54 @@ const bt_avrcp_cb_t bt_avrcp_cb = {
     .cb_avrcp_press_ind         = avrcp_avrcp_press_ind,
     .cb_avrcp_notify_ind        = avrcp_notify_ind,
     .cb_avrcp_media_ind         = avrcp_media_ind,
+    .cb_avrcp_absolute_volume_cfm = avrcp_absolute_volume_cfm,
+    .cb_avrcp_set_absolute_volume_cmp = avrcp_set_absolute_volume_cmp,
+    .cb_avrcp_absolute_volume_support_ind = avrcp_absolute_volume_support_ind,
+    .cb_avrcp_set_absolute_volume_ind = avrcp_set_absolute_volume_ind,
+    .cb_avrcp_disconnect_ind    = avrcp_disconnect_ind,
 };
+
+/*
+ * AVRCP only defines the protocol volume range. It cannot know how the board
+ * maps that range to codec or amplifier gain, so products override this hook.
+ */
+void __attribute__((weak)) bt_stack_avrcp_volume_apply(uint8_t conidx, uint8_t volume)
+{
+    btos_event_t ev;
+
+    (void)conidx;
+#if (BT_STACK_CLASSIC_ROLE == BT_STACK_CLASSIC_SINK)
+    ev.msg_body = btos_malloc(sizeof(btos_msg_t) + 1);
+    if(ev.msg_body == NULL)
+    {
+        CLOGE("avrcp VOL_ALLOC");
+        return;
+    }
+
+    ev.msg_body->msg_id = AUD_OS_VOLUME_EVT;
+    ev.msg_body->param_len = 1;
+    ev.msg_body->param[0] = volume & 0x7f;
+    if(!btos_send_event(OS_TASK_ID_AUD, &ev, 0))
+    {
+        btos_free(ev.msg_body);
+        CLOGE("avrcp VOL_SEND,v:%u", volume & 0x7f);
+    }
+#else
+    (void)ev;
+    (void)volume;
+#endif
+}
+
+/*
+ * A2DP Sink products normally own a decoder/player outside the BT stack. This
+ * hook lets that player consume pass-through commands without coupling the
+ * generic AVRCP callback to one audio implementation.
+ */
+void __attribute__((weak)) bt_stack_avrcp_playback_apply(uint8_t conidx, uint8_t key_id)
+{
+    (void)conidx;
+    (void)key_id;
+}
 
 #endif
 
@@ -191,167 +252,7 @@ const bt_hfp_cb_t bt_hfp_cb = {
 };
 
 #endif
-/*
- * LOCAL FUNCTIONS
- ****************************************************************************************
- */
 
-/* ========================================================================
- * A2DP SOURCE 模式 - 虚拟数据发送
- * ======================================================================== */
-// #if BT_MUSIC_SOURCE_SEND_DUMMY
-#if 1
-
-static uint8_t sbc_dummy_data[] = {
-    0x9C, 0xF9, 0x21, 0x1E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xAA, 0xAA, 0xAA, 0xB5, 0x55, 0x55, 0x55, 0x5A, 0xAA, 0xAA, 0xAA, 0xAD, 0x55, 0x55, 0x55, 0x56, 0xAA, 0xAA, 0xAA, 0xAB, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA, 0xD5, 0x55, 0x55, 0x55, 0x6A, 0xAA, 0xAA, 0xAA, 0xB5, 0x55, 0x55, 0x55, 0x5A, 0xAA, 0xAA, 0xAA, 0xAD, 0x55, 0x55, 0x55, 0x56, 0xAA, 0xAA, 0xAA, 0xAB, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA, 0xD5, 0x55, 0x55, 0x55, 
-    0x9C, 0xF9, 0x21, 0x1E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xAA, 0xAA, 0xAA, 0xB5, 0x55, 0x55, 0x55, 0x5A, 0xAA, 0xAA, 0xAA, 0xAD, 0x55, 0x55, 0x55, 0x56, 0xAA, 0xAA, 0xAA, 0xAB, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA, 0xD5, 0x55, 0x55, 0x55, 0x6A, 0xAA, 0xAA, 0xAA, 0xB5, 0x55, 0x55, 0x55, 0x5A, 0xAA, 0xAA, 0xAA, 0xAD, 0x55, 0x55, 0x55, 0x56, 0xAA, 0xAA, 0xAA, 0xAB, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA, 0xD5, 0x55, 0x55, 0x55, 
-    0x9C, 0xF9, 0x21, 0x1E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xAA, 0xAA, 0xAA, 0xB5, 0x55, 0x55, 0x55, 0x5A, 0xAA, 0xAA, 0xAA, 0xAD, 0x55, 0x55, 0x55, 0x56, 0xAA, 0xAA, 0xAA, 0xAB, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA, 0xD5, 0x55, 0x55, 0x55, 0x6A, 0xAA, 0xAA, 0xAA, 0xB5, 0x55, 0x55, 0x55, 0x5A, 0xAA, 0xAA, 0xAA, 0xAD, 0x55, 0x55, 0x55, 0x56, 0xAA, 0xAA, 0xAA, 0xAB, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA, 0xD5, 0x55, 0x55, 0x55, 
-    0x9C, 0xF9, 0x21, 0x1E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xAA, 0xAA, 0xAA, 0xB5, 0x55, 0x55, 0x55, 0x5A, 0xAA, 0xAA, 0xAA, 0xAD, 0x55, 0x55, 0x55, 0x56, 0xAA, 0xAA, 0xAA, 0xAB, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA, 0xD5, 0x55, 0x55, 0x55, 0x6A, 0xAA, 0xAA, 0xAA, 0xB5, 0x55, 0x55, 0x55, 0x5A, 0xAA, 0xAA, 0xAA, 0xAD, 0x55, 0x55, 0x55, 0x56, 0xAA, 0xAA, 0xAA, 0xAB, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA, 0xD5, 0x55, 0x55, 0x55
-};
-
-static TimerHandle_t s_a2dp_timer = NULL;
-static uint8_t s_peer_conidx = 0;
-
-// #include "audio_sbc.h"
-extern const uint8_t audio_sbc[];
-extern const uint32_t audio_sbc_len;
-
-// SBC frame header sync byte
-#define SBC_SYNC_BYTE   0x9C
-
-// SBC frame info (all frames have same size in one file)
-static uint16_t sbc_frame_size = 0;
-static uint32_t total_frame_count = 0;
-
-// Detect SBC frame size by finding distance between first two sync bytes
-static void detect_sbc_frame_size(void)
-{
-    uint32_t i;
-    
-    if (sbc_frame_size > 0) {
-        return;  // Already detected
-    }
-    
-    // Find first frame
-    for (i = 0; i < audio_sbc_len; i++) {
-        if (audio_sbc[i] == SBC_SYNC_BYTE) {
-            // Find next frame
-            for (uint32_t j = i + 1; j < audio_sbc_len; j++) {
-                if (audio_sbc[j] == SBC_SYNC_BYTE) {
-                    sbc_frame_size = j - i;
-                    total_frame_count = audio_sbc_len / sbc_frame_size;
-                    CLOG("SBC frame size: %d bytes, total frames: %d", 
-                         sbc_frame_size, total_frame_count);
-                    return;
-                }
-            }
-            break;
-        }
-    }
-}
-
-void bt_a2dp_source_send_cb(TimerHandle_t time_id)
-{
-    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
-    static uint32_t current_frame_idx = 0;  // Current frame index
-    static uint32_t frames_per_packet = 0;  // Frames per packet (calculated once)
-    uint32_t start_offset;
-    uint32_t total_size;
-    
-    // Detect frame size on first call
-    if (sbc_frame_size == 0) {
-        detect_sbc_frame_size();
-        // Calculate max frames that fit in 1021 bytes
-        // Also limit max frames to avoid protocol limitations
-        if (sbc_frame_size > 0) {
-            frames_per_packet = 1021 / sbc_frame_size;
-            if (frames_per_packet > 8) {
-                frames_per_packet = 8;  // Limit to max 8 frames per packet
-            }
-            if (frames_per_packet == 0) {
-                frames_per_packet = 1;  // At least 1 frame
-            }
-            CLOG("Frames per packet: %d (packet size: %d bytes)", 
-                 frames_per_packet, frames_per_packet * sbc_frame_size);
-        }
-    }
-    
-    if(stack_env->bt_music_send_cnt <= 4 && sbc_frame_size > 0)
-    {
-        // Check if we have enough frames remaining
-        if (current_frame_idx + frames_per_packet > total_frame_count) {
-            current_frame_idx = 0;  // Loop back to start
-        }
-        
-        // Calculate offset and size (O(1) operation)
-        start_offset = current_frame_idx * sbc_frame_size;
-        total_size = frames_per_packet * sbc_frame_size;
-        
-        // Send frames from audio_sbc
-        app_a2dp_send_media_to_peer(s_peer_conidx, frames_per_packet, total_size, 
-                                     (uint8_t *)&audio_sbc[start_offset]);
-        
-        // Move to next frame
-        current_frame_idx += frames_per_packet;
-        
-        stack_env->bt_music_send_cnt++;
-    }
-}
-
- void bt_a2dp_source_send_dummy_start(uint8_t conidx, uint32_t milli_seconds)
-{
-    if (s_a2dp_timer == NULL) {
-        s_a2dp_timer = btos_timer_creat(TIMER_TYPE_PERIODIC, milli_seconds, bt_a2dp_source_send_cb);
-    }
-    s_peer_conidx = conidx;
-}
-
-static void bt_a2dp_source_send_dummy_stop(void)
-{
-    if (s_a2dp_timer != NULL) {
-        btos_timer_stop(s_a2dp_timer);
-        s_a2dp_timer = NULL;
-    }
-}
-
-#endif  // BT_MUSIC_SOURCE_SEND_DUMMY
-
-/* ========================================================================
- * HFP SOURCE 模式 - 虚拟呼叫
- * ======================================================================== */
-#if BT_HFP_SOURCE_SEND_DUMMY
-
-static uint8_t s_hfp_peer_conidx = 0xFF;
-
-static void bt_hfp_source_dummy_call_cb(TimerHandle_t time_id)
-{
-    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
-
-    if(hfp_peer_conidx != 0xff)
-    {
-        ///set codec type
-        app_hfp_set_codec_type(s_hfp_peer_conidx, stack_env->bt_call_codec_type);
-        ///active call
-        app_hfp_call_start(s_hfp_peer_conidx, 0);
-
-        app_bt_set_asic_cvsd_en(BT_USE_ASIC_CVSD);
-        #if 0
-        ///open sco
-        CLOGI("bt_call_codec_type:%d", stack_env->bt_call_codec_type);
-        app_hfp_call_add_audio(hfp_peer_conidx, stack_env->bt_call_codec_type);
-        #endif
-    }
-    
-    btos_timer_stop(time_id);
-}
-
-static void bt_hfp_source_dummy_call_start(uint8_t conidx, uint32_t milli_seconds)
-{
-    btos_timer_creat(TIMER_TYPE_SINGLE, milli_seconds, bt_hfp_source_dummy_call_cb);
-    s_hfp_peer_conidx = conidx;
-}
-
-#endif  // BT_HFP_SOURCE_SEND_DUMMY
 /* ========================================================================
  * GLOBAL FUNCTIONS - 蓝牙经典模式事件处理
  * ======================================================================== */
@@ -450,11 +351,22 @@ void bt_stack_classic_conn_ind(uint8_t conidx, uint16_t conhdl, gap_bdaddr_t *pe
 #if BT_MUSIC_PRESENT
     stack_env->bt_music_send_cnt = 0;
     stack_env->bt_music_full = 0;
+    stack_env->bt_avrcp_local_volume = BT_STACK_AVRCP_VOLUME_DEFAULT;
+    stack_env->bt_avrcp_local_volume_before_mute = BT_STACK_AVRCP_VOLUME_DEFAULT;
+    stack_env->bt_avrcp_local_play_status = BT_AVRCP_PLAYBACK_STATUS_STOPPED;
+    stack_env->bt_avrcp_peer_volume = BT_STACK_AVRCP_VOLUME_DEFAULT;
+    stack_env->bt_avrcp_peer_play_status = BT_AVRCP_PLAYBACK_STATUS_STOPPED;
+    stack_env->bt_avrcp_absolute_volume_support = BT_AVRCP_ABSOLUTE_VOLUME_UNKNOWN;
 #endif
 
 #if BT_CALL_PRESENT
     stack_env->bt_call_send_cnt = 0;
-    stack_env->bt_call_codec_type = BT_STACK_HFP_CODEC_TYPE;
+///default use cvsd, reselect codec type after codec feature excahnge.
+    stack_env->bt_call_codec_type = HFP_MEDIA_CODEC_CVSD;
+    stack_env->bt_call_volume = BT_STACK_HFP_VOLUME_DEFAULT;
+#if (BT_HFP_CALL_SOURCE_DUMMY || BT_CALL_SCO_SEND_DUMMY)
+    bt_hfp_dummy_reset_media_state();
+#endif
 #endif
     
     CLOGD("BT classic connected");
@@ -513,18 +425,30 @@ void bt_stack_classic_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
     // start adv
     gap_bdaddr_t peer = {0};
 
+#if BT_MUSIC_SOURCE_SEND_DUMMY
+    /* Stop the test stream even when A2DP disconnect indications are skipped. */
+    bt_music_dummy_a2dp_stop_ind();
+#endif
+
     stack_env->bt_classic_connected = 0;
     stack_env->bt_classic_a2dp_connected = 0;
+    stack_env->bt_classic_avrcp_connected = 0;
     stack_env->bt_classic_hfp_connected = 0;
 
-    bt_stack_nvs_get(NVS_ID_BT_PEER_ADDRESS, &len, (uint8_t*)&peer);
+#if BT_MUSIC_PRESENT
+    stack_env->bt_avrcp_local_play_status = BT_AVRCP_PLAYBACK_STATUS_STOPPED;
+    stack_env->bt_avrcp_peer_play_status = BT_AVRCP_PLAYBACK_STATUS_STOPPED;
+    stack_env->bt_avrcp_absolute_volume_support = BT_AVRCP_ABSOLUTE_VOLUME_UNKNOWN;
+#endif
 
-    CLOGD("DISCONNECT BDADDR: 0x%02x%02x%02x%02x%02x%02x, reason:0x%x", peer.addr[5], peer.addr[4], peer.addr[3], \
+    app_gapc_get_addr(conidx, &peer);
+
+    CLOGI("DISCONNECT BDADDR: 0x%02x%02x%02x%02x%02x%02x, reason:0x%x", peer.addr[5], peer.addr[4], peer.addr[3], \
             peer.addr[2], peer.addr[1], peer.addr[0], reason);
 
-    if(reason == BT_ERROR_AUTH_FAILURE)
+    if((reason == BT_ERROR_AUTH_FAILURE) || (reason == BT_ERROR_PIN_MISSING))
     {
-        bt_paired_remove(s_classic_peer_valid ? &s_classic_peer_addr : &peer);
+        bt_gap_delete_bond(&peer);
     }
     else
     {
@@ -602,7 +526,7 @@ void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status)
                         bt_stack_nvs_del(NVS_ID_BT_PEER_ADDRESS);
                     }
                 }
-                CLOGD("bt link auth failed, reason:0x%x", value);
+                CLOGI("bt link auth failed, reason:0x%x", value);
                 bt_stack_upper_classic_link_auth_failed(conidx, value);
             }
         }break;
@@ -622,7 +546,7 @@ void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status)
                 }
             }
             
-            CLOGD("bt pairing failed, reason:0x%x", value);
+            CLOGI("bt pairing failed, reason:0x%x", value);
         }break;
         case GAP_LK_EXCH :
         {
@@ -699,11 +623,7 @@ static void a2dp_connect_cmp(uint8_t conidx, uint16_t status)
 
     if (stack_env->bt_role == BT_STACK_CLASSIC_SOURCE && stack_env->bt_classic_a2dp_connected == 1)
     {
-#if BT_MUSIC_SOURCE_SEND_DUMMY
-        app_a2dp_start(conidx);
-#else
         bt_stack_a2dp_connection_update(conidx, true);
-#endif
     }
 
     bt_stack_upper_classic_profile(
@@ -726,42 +646,35 @@ static void a2dp_start_ind(uint8_t conidx, uint8_t codec, uint8_t ch, uint16_t s
 {
     CLOGI("a2dp start! codec:%d, ch:%d, sample_rate:%d", codec, ch, sample_rate);
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
-
+    
     if(stack_env->bt_role == BT_STACK_CLASSIC_SOURCE)
     {
         if(stack_env->bt_classic_sniff_mode == BT_SNIFF_MODE)
         {
             bt_gap_exit_sniff(conidx);
         }
-    }
-
-#if BT_MUSIC_SOURCE_SEND_DUMMY
-    bt_a2dp_source_send_dummy_start(conidx, 20);
-#else
-    bt_stack_a2dp_send_start(conidx, codec, ch, sample_rate);
+#if (BT_MUSIC_SOURCE_SEND_DUMMY)
+        bt_music_dummy_a2dp_start_ind(conidx);
 #endif
-
-    if(stack_env->bt_role == BT_STACK_CLASSIC_SOURCE)
-    {
-        app_avrcp_play_status_set(conidx, BT_AVRCP_PLAYBACK_STATUS_PLAYING);
+        avrcp_local_play_status_set(conidx, BT_AVRCP_PLAYBACK_STATUS_PLAYING);
     }
 
-
+    bt_stack_a2dp_send_start(conidx, codec, ch, sample_rate);
 }
 
 static void a2dp_stop_ind(uint8_t conidx, uint8_t status)
 {
     CLOGI("a2dp stop!, conidx:%d, sta:0x%x", conidx, status);
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
     
-#if BT_MUSIC_SOURCE_SEND_DUMMY
-    bt_a2dp_source_send_dummy_stop();
-#else
-    bt_stack_a2dp_send_stop(conidx, status);
+    if(stack_env->bt_role == BT_STACK_CLASSIC_SOURCE)
+    {
+#if (BT_MUSIC_SOURCE_SEND_DUMMY)
+        bt_music_dummy_a2dp_stop_ind();
 #endif
+    }
 
-#if (BT_STACK_CLASSIC_ROLE == BT_STACK_CLASSIC_SOURCE)
-    app_avrcp_play_status_set(conidx, BT_AVRCP_PLAYBACK_STATUS_PAUSED);
-#endif
+    bt_stack_a2dp_send_stop(conidx, status);
 }
 
 static void a2dp_media_ind(uint8_t conidx, uint8_t frame_num, uint16_t seq, uint16_t len, uint8_t *data)
@@ -782,23 +695,25 @@ static void a2dp_media_rsp(uint8_t conidx, uint8_t *data, uint16_t status)
     uint8_t stage = status >> 15;
     uint16_t send_status = status & 0x7f;
 
-    ///stage 0: push data to l2cap, 1:push data to controller.
+    ///stage 0: push data to l2cap, 1:push data to controller,l2cap release buf.
     if(stage == 1)
     {
-        bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
-        if(stack_env->bt_music_send_cnt > 0)
-        {
-            stack_env->bt_music_send_cnt--;
-        }
+        taskENTER_CRITICAL();
+        bt_a2dp_tx_counter_release(&stack_env->bt_music_send_cnt);
+        taskEXIT_CRITICAL();
+
         /// to do send message to app task release buf
         bt_audio_adapter_a2dp_media_rsp(conidx, data, status);
         if(send_status == 0)
         {
-            ///not wait timer, send data rigt now.
+            //release audio buf;
+            ///not wait send data timer, send data rigt now.
+            taskENTER_CRITICAL();
             if(stack_env->bt_music_full == 1)
             {
                 stack_env->bt_music_full = 0;
             }
+            taskEXIT_CRITICAL();
         }
     }
 
@@ -814,132 +729,319 @@ static void a2dp_media_rsp(uint8_t conidx, uint8_t *data, uint16_t status)
 
 static void avrcp_connect_cmp(uint8_t conidx, uint16_t status)
 {
-    CLOGI("avrcp connect cmp!,conidx:0x%x, status:0x%x", conidx, status);
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
 
-    if(stack_env->bt_classic_connected && stack_env->bt_open == BT_STATE_OPENED)
+    /*
+     * This demo supports one Classic ACL connection. Ignore a late AVRCP
+     * completion from an old ACL so it cannot mark the current peer connected.
+     */
+    if(!stack_env->bt_classic_connected || (conidx != stack_env->bt_classic_conidx))
     {
-        if(stack_env->bt_role == BT_STACK_CLASSIC_SOURCE)
-        {
-            uint16_t version;
-#if(BT_HFP_SOURCE_SEND_DUMMY)
-            bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
-
-            //app_hfp_connect(conidx, BT_STACK_HFP_PEER_ROLE);
-#if 0
-            app_hfp_set_status(conidx, BT_HF_SERVICE_IND, 1);
-            app_hfp_set_status(conidx, BT_HF_BATTCHG_IND, 5);
-            app_hfp_set_status(conidx, BT_HF_SIGNAL_IND, 5);
-            app_hfp_set_status(conidx, BT_HF_ROAM_IND, 0);
-            app_hfp_set_status(conidx, BT_HF_RING_INBAND, 0);
-            app_hfp_set_status(conidx, BT_HF_CME_ERROR, 0);
-#endif
-#endif
-            app_avrcp_get_peer_version(conidx, &version);
-
-            if(version >= 0x106)
-            {
-                app_avrcp_notify_req(conidx, BT_AVRCP_NOTIFI_VOLUME_CHANGED);
-            }
-        }
+        CLOGI("avrcp CON_STALE,c:%u,s:%x", conidx, status);
+        return;
     }
+
+    stack_env->bt_classic_avrcp_connected = (status == BT_ERROR_NO_ERROR);
+    if(status == BT_ERROR_NO_ERROR)
+    {
+        /* Capability discovery runs in the lower layer after AVCTP connects. */
+        stack_env->bt_avrcp_absolute_volume_support = BT_AVRCP_ABSOLUTE_VOLUME_UNKNOWN;
+    }
+
+    CLOGI("avrcp CON,c:%u,r:%u,s:%x", conidx, stack_env->bt_role, status);
 }
 
 static void avrcp_disconnect_cmp(uint8_t conidx, uint16_t status)
 {
-    CLOGI("avrcp disconnect cmp!");
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    /* A failed disconnect request does not mean that the AVCTP link is gone. */
+    if((conidx == stack_env->bt_classic_conidx) && (status == BT_ERROR_NO_ERROR))
+    {
+        stack_env->bt_classic_avrcp_connected = 0;
+        stack_env->bt_avrcp_absolute_volume_support = BT_AVRCP_ABSOLUTE_VOLUME_UNKNOWN;
+    }
+    CLOGI("avrcp DISC,c:%u,s:%x", conidx, status);
 }
 
 static void avrcp_avrcp_press_cmp(uint8_t conidx, uint16_t status)
 {
-    CLOGI("avrcp press cmp!");
+    /* This confirms command submission, not acceptance by the remote player. */
+    CLOGI("avrcp KEY_CMP,c:%u,s:%x", conidx, status);
 }
 
 static void avrcp_notify_cmp(uint8_t conidx, uint16_t status)
 {
-    CLOGI("avrcp notify cmp!");
+    /* The actual INTERIM/CHANGED response arrives through avrcp_notify_ind(). */
+    CLOGI("avrcp NTF_CMP,c:%u,s:%x", conidx, status);
 }
 
 static void avrcp_media_cmp(uint8_t conidx, uint16_t status)
 {
-    CLOGI("avrcp media cmp!");
+    /* This is the local submission result of a metadata/status query. */
+    CLOGI("avrcp META_CMP,c:%u,s:%x", conidx, status);
+}
+
+void bt_stack_avrcp_local_volume_set(uint8_t conidx, uint8_t volume)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    volume &= 0x7f;
+    stack_env->bt_avrcp_local_volume = volume;
+    if(volume != 0)
+    {
+        stack_env->bt_avrcp_local_volume_before_mute = volume;
+    }
+
+    /* Apply hardware gain first, then publish the effective Target volume. */
+    bt_stack_avrcp_volume_apply(conidx, volume);
+    app_avrcp_local_volume_set(conidx, volume);
+}
+
+static void avrcp_local_play_status_set(uint8_t conidx, uint8_t play_status)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    stack_env->bt_avrcp_local_play_status = play_status;
+    /* Complete a pending PlaybackStatusChanged registration, when present. */
+    app_avrcp_play_status_set(conidx, play_status);
 }
 
 static void avrcp_avrcp_press_ind(uint8_t conidx, uint8_t key_type, uint8_t key_id, uint8_t key_value)
 {
-    CLOGI("avrcp press ind,idx:%d,key:0x%x-0x%x-0x%x", conidx, key_type, key_id, key_value);
-    if (key_type == BT_AVRCP_KEY_RELEASED) {
-        bt_stack_upper_classic_avrcp_key(conidx, key_id);
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+    uint8_t volume;
+
+    if(!stack_env->bt_classic_avrcp_connected || (conidx != stack_env->bt_classic_conidx))
+    {
+        CLOGI("avrcp KEY_STALE,c:%u,k:%x", conidx, key_id);
+        return;
     }
+
+    CLOGI("avrcp KEY_IND,c:%u,t:%u,k:%x,v:%u", conidx, key_type, key_id, key_value);
+
+    /* Execute pass-through commands on release to avoid handling press twice. */
+    if(key_type != BT_AVRCP_KEY_RELEASED)
+    {
+        return;
+    }
+
+    bt_stack_upper_classic_avrcp_key(conidx, key_id);
+    
     switch(key_id)
     {
-        case BT_AVRCP_KEY_ID_PAUSE :
+        case BT_AVRCP_KEY_ID_PLAY:
+            /* The product player decides whether media is available to start. */
+            bt_stack_avrcp_playback_apply(conidx, key_id);
+            break;
+        case BT_AVRCP_KEY_ID_PAUSE:
+            bt_stack_avrcp_playback_apply(conidx, key_id);
+            if(stack_env->bt_role == BT_STACK_CLASSIC_SOURCE)
             {
-                if(key_type == BT_AVRCP_KEY_PRESSED)
-                {
-
-                }
-                else
-                {
-                    app_avrcp_play_status_set(conidx, BT_AVRCP_PLAYBACK_STATUS_PAUSED);
-                }
+#if BT_MUSIC_SOURCE_SEND_DUMMY
+                bt_music_dummy_stop();
+#else
+                app_a2dp_suspend(conidx);
+#endif
+            }
+            avrcp_local_play_status_set(conidx, BT_AVRCP_PLAYBACK_STATUS_PAUSED);
+            break;
+        case BT_AVRCP_KEY_ID_STOP:
+            bt_stack_avrcp_playback_apply(conidx, key_id);
+            if(stack_env->bt_role == BT_STACK_CLASSIC_SOURCE)
+            {
+#if BT_MUSIC_SOURCE_SEND_DUMMY
+                bt_music_dummy_stop();
+#else
+                app_a2dp_suspend(conidx);
+#endif
+            }
+            avrcp_local_play_status_set(conidx, BT_AVRCP_PLAYBACK_STATUS_STOPPED);
+            break;
+        case BT_AVRCP_KEY_ID_MUTE:
+            /* Mute is a toggle; retain the last non-zero level for unmute. */
+            volume = stack_env->bt_avrcp_local_volume;
+            volume = (volume == 0) ? stack_env->bt_avrcp_local_volume_before_mute : 0;
+            if(volume == 0 && stack_env->bt_avrcp_local_volume == 0)
+            {
+                volume = BT_STACK_AVRCP_VOLUME_DEFAULT;
+            }
+            bt_stack_avrcp_local_volume_set(conidx, volume);
+            break;
+        case BT_AVRCP_KEY_ID_VOLUME_UP:
+            volume = stack_env->bt_avrcp_local_volume;
+            volume = (volume > (0x7f - BT_STACK_AVRCP_VOLUME_STEP)) ? 0x7f :
+                     (volume + BT_STACK_AVRCP_VOLUME_STEP);
+            bt_stack_avrcp_local_volume_set(conidx, volume);
+            break;
+        case BT_AVRCP_KEY_ID_VOLUME_DOWN:
+            volume = stack_env->bt_avrcp_local_volume;
+            volume = (volume < BT_STACK_AVRCP_VOLUME_STEP) ? 0 :
+                     (volume - BT_STACK_AVRCP_VOLUME_STEP);
+            bt_stack_avrcp_local_volume_set(conidx, volume);
+            break;
+        case BT_AVRCP_KEY_ID_FORWARD:
+        case BT_AVRCP_KEY_ID_BACKWARD:
+        case BT_AVRCP_KEY_ID_FAST_FORWARD:
+        case BT_AVRCP_KEY_ID_REWIND:
+        case BT_AVRCP_KEY_ID_SKIP:
+            {
+                /* Track/seek behavior belongs to the local player implementation. */
+                bt_stack_avrcp_playback_apply(conidx, key_id);
             }
             break;
-        case BT_AVRCP_KEY_ID_PLAY :
-            {
-                if(key_type == BT_AVRCP_KEY_PRESSED)
-                {
-                
-                }
-                else
-                {
-                    app_avrcp_play_status_set(conidx, BT_AVRCP_PLAYBACK_STATUS_PLAYING);
-                }
-            }
+        default:
+            CLOGI("avrcp KEY_UNKNOWN,c:%u,k:%x", conidx, key_id);
             break;
-        case BT_AVRCP_KEY_ID_STOP :
-            {
-
-            }
-            break;
-        case BT_AVRCP_KEY_ID_MUTE :
-            {
-
-            }
-            break;
-        case BT_AVRCP_KEY_ID_VOLUME_UP :
-        case BT_AVRCP_KEY_ID_VOLUME_DOWN :
-            {
-
-            }
-            break;
-        default : break;
     }
 }
 
 static void avrcp_notify_ind(uint8_t conidx, uint8_t c_r, uint8_t event_id, uint8_t event_value)
 {
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    if(conidx != stack_env->bt_classic_conidx)
+    {
+        CLOGI("avrcp NTF_STALE,c:%u,e:%x", conidx, event_id);
+        return;
+    }
+    
     CLOGI("avrcp notify ind,c_r:%d,event_id:0x%x-0x%x", c_r, event_id, event_value);
     bt_stack_upper_classic_avrcp_event(
         conidx, c_r, event_id, event_value);
-    if(c_r == 1)//response
+
+    /*
+     * This callback always describes the peer Target while the local device is
+     * Controller. INTERIM is the initial state; CHANGED is a later transition.
+     * The lower layer automatically registers again after CHANGED.
+     */
+    switch(event_id)
     {
-        switch(event_id)
-        {
-            case BT_AVRCP_NOTIFI_VOLUME_CHANGED : 
-                {
-                    CLOGI("volume changed:0x%x", event_value);
-                }
-                break;
-            default : break;
-        }
+        case BT_AVRCP_NOTIFI_PLAYBACK_STATUS_CHANGED:
+            stack_env->bt_avrcp_peer_play_status = event_value;
+            CLOGI("avrcp NTF_PLAY,c:%u,r:%u,s:%u", conidx, c_r, event_value);
+            break;
+        case BT_AVRCP_NOTIFI_VOLUME_CHANGED:
+            /*
+             * INTERIM is only the state returned when registration succeeds.
+             * Some peers report 0 before media starts; do not let that become
+             * the desired source volume and mute the next SetAbsoluteVolume.
+             */
+            if(c_r == BT_AVRCP_NOTIFICATION_TYPE_CHANGED)
+            {
+                stack_env->bt_avrcp_peer_volume = event_value & 0x7f;
+            }
+            CLOGI("avrcp NTF_VOL,c:%u,r:%u,v:%u", conidx, c_r,
+                  event_value & 0x7f);
+            break;
+        default:
+            CLOGI("avrcp NTF_OTHER,c:%u,r:%u,e:%x,v:%x", conidx, c_r, event_id, event_value);
+            break;
     }
 }
 
-static void avrcp_media_ind(uint8_t conidx, uint8_t status)
+static void avrcp_media_ind(uint8_t conidx, uint8_t info_id)
 {
-    CLOGI("avrcp media ind!");
+    /* The current stack callback exposes the metadata info ID, not its payload. */
+    CLOGI("avrcp META_IND,c:%u,i:%x", conidx, info_id);
 }
+
+static void avrcp_absolute_volume_cfm(uint8_t conidx, uint16_t status, uint8_t volume)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    /*
+     * This is the peer Target's response to our SetAbsoluteVolume command. It
+     * is distinct from VolumeChanged notification and is authoritative only
+     * when the peer accepted the command.
+     */
+    if((conidx == stack_env->bt_classic_conidx) && (status == BT_ERROR_NO_ERROR))
+    {
+        stack_env->bt_avrcp_peer_volume = volume & 0x7f;
+    }
+    CLOGI("avrcp VOL_CFM,c:%u,s:%x,v:%u", conidx, status, volume & 0x7f);
+}
+
+static void avrcp_set_absolute_volume_cmp(uint8_t conidx, uint16_t status)
+{
+    /* Submission succeeded when the command was queued to AVCTP/L2CAP. */
+    CLOGI("avrcp VOL_CMP,c:%u,s:%x", conidx, status);
+}
+
+static void avrcp_absolute_volume_support_ind(uint8_t conidx, uint8_t support)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    if((conidx != stack_env->bt_classic_conidx) ||
+       (support > BT_AVRCP_ABSOLUTE_VOLUME_UNSUPPORTED))
+    {
+        CLOGI("avrcp CAP_STALE,c:%u,s:%u", conidx, support);
+        return;
+    }
+
+    stack_env->bt_avrcp_absolute_volume_support = support;
+
+    /*
+     * An A2DP Source normally controls the Sink/earphone volume. Wait until
+     * capability discovery is complete, then synchronize the desired remote
+     * level. An A2DP Sink is the volume Target and waits for SetAbsoluteVolume.
+     */
+    if((support == BT_AVRCP_ABSOLUTE_VOLUME_SUPPORTED) &&
+       (stack_env->bt_open == BT_STATE_OPENED) &&
+       stack_env->bt_classic_connected &&
+       stack_env->bt_classic_avrcp_connected &&
+       (stack_env->bt_role == BT_STACK_CLASSIC_SOURCE))
+    {
+        uint8_t volume = stack_env->bt_avrcp_local_volume & 0x7f;
+
+        if(volume == 0)
+        {
+            volume = BT_STACK_AVRCP_VOLUME_DEFAULT;
+            stack_env->bt_avrcp_local_volume = volume;
+            stack_env->bt_avrcp_local_volume_before_mute = volume;
+        }
+        stack_env->bt_avrcp_peer_volume = volume;
+        app_avrcp_set_absolute_volume(conidx, volume);
+        CLOGI("avrcp VOL_SYNC,c:%u,v:%u", conidx, volume);
+    }
+
+    CLOGI("avrcp CAP,c:%u,vol:%u", conidx, support);
+}
+
+static void avrcp_set_absolute_volume_ind(uint8_t conidx, uint8_t volume)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    /*
+     * This command is received while the local device is AVRCP Target. Keep it
+     * separate from Pass Through because PDU 0x50 and operation ID 0x50 are
+     * different protocol namespaces. Applying the effective volume through
+     * bt_stack_avrcp_local_volume_set() also completes a pending
+     * VolumeChanged request.
+     */
+    if(!stack_env->bt_classic_avrcp_connected ||
+       (conidx != stack_env->bt_classic_conidx))
+    {
+        CLOGI("avrcp VOL_SET_STALE,c:%u,v:%u", conidx, volume & 0x7f);
+        return;
+    }
+
+    bt_stack_avrcp_local_volume_set(conidx, volume & 0x7f);
+}
+
+static void avrcp_disconnect_ind(uint8_t conidx, uint16_t reason)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    /* A remote AVCTP close must clear AVRCP state even while ACL stays up. */
+    if(conidx == stack_env->bt_classic_conidx)
+    {
+        stack_env->bt_classic_avrcp_connected = 0;
+        stack_env->bt_avrcp_absolute_volume_support = BT_AVRCP_ABSOLUTE_VOLUME_UNKNOWN;
+    }
+    CLOGI("avrcp DISC_IND,c:%u,r:%x", conidx, reason);
+}
+
 #endif  // BT_MUSIC_PRESENT
 
 /* ========================================================================
@@ -963,67 +1065,65 @@ static void hfp_connect_cmp(uint8_t conidx, uint8_t type, uint16_t status)
 
     CLOGD("hfp connect cmp,conidx:%d,init:%d,type:%d,status:0x%x,err:%d", conidx, stack_env->bt_init_connect, type, status, error_cnt);
 
-    if(stack_env->bt_open != BT_STATE_OPENED ||
-       !stack_env->bt_classic_connected ||
-       stack_env->bt_classic_conidx != conidx)
+    if(stack_env->bt_classic_connected && stack_env->bt_open == BT_STATE_OPENED)
     {
-        CLOGD("drop hfp connect cmp,state:%d,connected:%d,current:%d",
-              stack_env->bt_open, stack_env->bt_classic_connected, stack_env->bt_classic_conidx);
-        return;
-    }
-
-    if(stack_env->bt_init_connect == 1)
-    {
-        if(status == 0)
+        if(stack_env->bt_init_connect == 1)
         {
-            app_a2dp_connect(conidx, a2dp_cfg.a2dp_role);
-            error_cnt = 0;
-            stack_env->bt_classic_hfp_connected = 1;
-        }
-        else
-        {
-            if(error_cnt++ >= 2)
+            ///status = BT_GAP_ERR_NOT_FOUND,peer not support hfp.
+            if(status == 0 || status == BT_GAP_ERR_NOT_FOUND)
             {
-                /// hfp connect failed,try to connect a2dp;
                 app_a2dp_connect(conidx, a2dp_cfg.a2dp_role);
                 error_cnt = 0;
+                if(status == 0)
+                {
+                    stack_env->bt_classic_hfp_connected = 1;
+                }
             }
             else
             {
-                /// hfp connect failed,try to connect hfp again;
-                app_hfp_connect(conidx, BT_STACK_HFP_PEER_ROLE);
-            }
-        }
-    }
-    else
-    {
-        if(status != 0)
-        {
-            ///retry 2
-            if(error_cnt++ <= 2)
-            {
-                /// hfp connect failed,try to connect hfp again;
-                app_hfp_connect(conidx, BT_STACK_HFP_PEER_ROLE);
-            }
-            else
-            {
-                ble_gap_disconnect(conidx, BT_ERROR_REMOTE_USER_TERM_CON);
-                error_cnt = 0;
+                if(error_cnt++ >= 2)
+                {
+                    /// hfp connect failed,try to connect a2dp;
+                    app_a2dp_connect(conidx, a2dp_cfg.a2dp_role);
+                    error_cnt = 0;
+                }
+                else
+                {
+                    /// hfp connect failed,try to connect hfp again;
+                    app_hfp_connect(conidx, BT_STACK_HFP_PEER_ROLE);
+                }
             }
         }
         else
         {
-            error_cnt = 0;
+            ///status = BT_GAP_ERR_NOT_FOUND,peer not support hfp.
+            if(status == 0 || status == BT_GAP_ERR_NOT_FOUND)
+            {
+                if(status == 0)
+                {
+                    stack_env->bt_classic_hfp_connected = 1;
+                }
+                error_cnt = 0;
+            }
+            else
+            {
+                ///retry 2
+                if(error_cnt++ <= 2)
+                {
+                    /// hfp connect failed,try to connect hfp again;
+                    app_hfp_connect(conidx, BT_STACK_HFP_PEER_ROLE);
+                }
+                else 
+                {
+                    ble_gap_disconnect(conidx, BT_ERROR_REMOTE_USER_TERM_CON);
+                    error_cnt = 0;
+                }
+            }
         }
     }
 
-#if BT_HFP_SOURCE_SEND_DUMMY
-    ///incomming call
-    app_hfp_call_req(conidx, 0, BT_HF_CALL_INCOMMING);
-    bt_hfp_source_dummy_call_start(conidx, 6000);
-#else
+
     bt_stack_hfp_connection_update(conidx, true);
-#endif
 
     bt_stack_upper_classic_profile(
         conidx, BT_STACK_UPPER_PROFILE_HFP, true);
@@ -1031,7 +1131,14 @@ static void hfp_connect_cmp(uint8_t conidx, uint8_t type, uint16_t status)
 
 static void hfp_disconnect_cmp(uint8_t conidx, uint16_t status)
 {
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
     CLOGD("hfp disconnect cmp,conidx:%d, status:0x%x", conidx, status);
+    stack_env->bt_classic_hfp_connected = 0;
+    stack_env->bt_call_sco_state = BT_CALL_SCO_STATE_IDLE;
+#if (BT_HFP_CALL_SOURCE_DUMMY || BT_CALL_SCO_SEND_DUMMY)
+    bt_hfp_dummy_audio_stop_ind();
+#endif
 
 #ifdef CONFIG_BT_CLASSIC_ROLE_SOURCE
     bt_stack_hfp_connection_update(conidx, false);
@@ -1048,17 +1155,33 @@ void hfp_aud_start_ind(uint8_t conidx, uint16_t codec, uint16_t status)
     CLOGD("hfp aud start! conidx:0x%x,codec:%d-%d,status:0x%x",conidx, codec,stack_env->bt_call_codec_type, status);
     if(status == 0)
     {
+        #if (BT_HFP_CALL_SOURCE_DUMMY || BT_CALL_SCO_SEND_DUMMY)
+        bt_hfp_dummy_audio_start_ind();
+        #endif
+        stack_env->bt_call_sco_state = BT_CALL_SCO_STATE_OPENED;
         if(stack_env->bt_classic_sniff_mode == BT_SNIFF_MODE)
         {
             bt_gap_exit_sniff(conidx);
         }
         bt_stack_hfp_send_start(conidx, stack_env->bt_call_codec_type);
+        
+    }
+    else
+    {
+        stack_env->bt_call_sco_state = BT_CALL_SCO_STATE_IDLE;
     }
 }
 
 void hfp_aud_stop_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
 {
-    CLOGD("hfp stop!, conidx:%d, reason:0x%x", conidx, reason);
+    CLOGD("hfp aud stop!, conidx:%d, reason:0x%x", conidx, reason);
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    stack_env->bt_call_send_cnt = 0;
+    stack_env->bt_call_sco_state = BT_CALL_SCO_STATE_IDLE;
+#if (BT_HFP_CALL_SOURCE_DUMMY || BT_CALL_SCO_SEND_DUMMY)
+    bt_hfp_dummy_audio_stop_ind();
+#endif
     bt_stack_hfp_send_stop(conidx, (uint8_t)reason);
 }
 
@@ -1067,26 +1190,14 @@ void hfp_aud_stop_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
  */
 static void hfp_receive_media_from_peer(uint8_t conidx, uint8_t pkt_sta, uint16_t len, uint8_t *data)
 {
-    // 让 bt_audio_adapter 处理 HFP 音频数据
-    bt_stack_hfp_send_data(conidx, pkt_sta, len, data);
-    
 #if BT_CALL_SCO_SEND_DUMMY
-    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
-    if(stack_env->bt_call_send_cnt <= 4)
+    if(bt_hfp_dummy_handle_media(conidx, pkt_sta, len, data))
     {
-        static uint8_t trans_buf[120];
-        if(pkt_sta == 0)
-        {
-            memcpy(trans_buf, data, len);
-        }
-        else
-        {
-            // memset(trans_buf, 0x55*(1-0), len);
-        }
-        app_hfp_send_aud_to_peer(conidx, len, trans_buf);
-        stack_env->bt_call_send_cnt++;
+        return;
     }
 #endif
+
+    bt_stack_hfp_send_data(conidx, pkt_sta, len, data);
 }
 
 /**
@@ -1095,10 +1206,24 @@ static void hfp_receive_media_from_peer(uint8_t conidx, uint8_t pkt_sta, uint16_
 static void hfp_send_media_cmp(uint8_t conidx, uint8_t status, uint8_t *data)
 {
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    ///to do 
+    ///if need to free data;
+    //CLOGD("cmp:0x%x-0x%x",status,data);
     if(stack_env->bt_call_send_cnt > 0)
     {
         stack_env->bt_call_send_cnt--;
     }
+    if(status != 0)
+    {
+        CLOGI("hfp call rsp,data:0x%x,sta:0x%x,cnt:%d", data, status, stack_env->bt_call_send_cnt);
+    }
+    #if 0
+    if(data != NULL)
+    {
+        ke_free(data);
+    }
+    #endif
 }
 
 static void hfp_status_ind(uint8_t conidx, uint8_t req_type, uint8_t status_type, uint16_t val)
@@ -1108,6 +1233,16 @@ static void hfp_status_ind(uint8_t conidx, uint8_t req_type, uint8_t status_type
     {
         switch(status_type)
         {
+            case BT_HF_SPK_GAIN :
+            {
+                bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+                if(val <= 15)
+                {
+                    stack_env->bt_call_volume = (uint8_t)val;
+                }
+                CLOGI("hfp speaker gain:%u", val);
+                break;
+            }
             case BT_HF_CODEC_TYPE :
                 bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
                 stack_env->bt_call_codec_type = val & 0xff;
@@ -1121,7 +1256,16 @@ static void hfp_status_ind(uint8_t conidx, uint8_t req_type, uint8_t status_type
                 else ///codec type select
                 {
 #if 1
-                    app_hfp_call_add_audio(conidx, stack_env->bt_call_codec_type);
+#if BT_HFP_CALL_SOURCE_DUMMY
+                    if(bt_hfp_dummy_is_call_active())
+                    {
+                        bt_hfp_dummy_request_audio(conidx, stack_env->bt_call_codec_type);
+                    }
+                    else
+#endif
+                    {
+                        bt_stack_hfp_call_add_audio(conidx, stack_env->bt_call_codec_type);
+                    }
 #endif
                 }
                 break;
@@ -1143,7 +1287,10 @@ static void hfp_call_ind(uint8_t conidx, uint8_t req_type, uint8_t call_type, ui
         {
             ///peer hang up call
             case BT_HF_CALL_RELEASE :
-                app_hfp_call_remove_audio(conidx, 0x13);
+#if (BT_HFP_CALL_SOURCE_DUMMY || BT_CALL_SCO_SEND_DUMMY)
+                bt_hfp_dummy_call_release_ind(conidx);
+#endif
+                bt_stack_hfp_call_remove_audio(conidx, BT_ERROR_REMOTE_USER_TERM_CON);
                 break;
             case BT_HF_CALL_ACTIVE :
                 break;
@@ -1157,7 +1304,7 @@ static void hfp_call_ind(uint8_t conidx, uint8_t req_type, uint8_t call_type, ui
 
                     app_bt_set_asic_cvsd_en(BT_USE_ASIC_CVSD);
                     ///open sco
-                    app_hfp_call_add_audio(conidx, stack_env->bt_call_codec_type);
+                    bt_stack_hfp_call_add_audio(conidx, stack_env->bt_call_codec_type);
                 }
                 break;
             default : break;

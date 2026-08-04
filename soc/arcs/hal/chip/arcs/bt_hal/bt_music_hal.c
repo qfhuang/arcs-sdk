@@ -174,11 +174,11 @@ void bt_stack_a2dp_send_stop(uint8_t conidx, uint8_t status)
 }
 
 /**
- * @brief A2DP 媒体数据发送完成通知
- * @param conidx 连接索引
+ * @brief A2DP media data send complete notify.
+ * @param conidx 
  * 
- * @note 当蓝牙协议栈确认媒体数据发送完成时调用此接口，
- *       通知 adapter 层可以继续发送下一包数据
+ * @note 
+ *       
  */
 void bt_stack_a2dp_send_media_rsp(uint8_t conidx)
 {
@@ -198,9 +198,9 @@ void bt_stack_a2dp_send_media_rsp(uint8_t conidx)
 }
 
 /**
- * @brief A2DP 连接状态更新
- * @param conidx 连接索引
- * @param connected true-连接，false-断开
+ * @brief A2DP connect update
+ * @param conidx 
+ * @param connected true-connected£¬false-disconnected
  */
 void bt_stack_a2dp_connection_update(uint8_t conidx, bool connected)
 {

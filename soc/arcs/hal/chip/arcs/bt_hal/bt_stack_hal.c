@@ -439,6 +439,7 @@ void bt_stack_if_power_off(void)
 #if BT_STACK_PRESENT
     stack_env->bt_classic_connected = 0;
     stack_env->bt_classic_a2dp_connected = 0;
+    stack_env->bt_classic_avrcp_connected = 0;
     stack_env->bt_classic_hfp_connected = 0;
 #endif
     stack_env->bt_notify_pending_num = 0;
@@ -549,7 +550,7 @@ uint8_t bt_stack_if_msg_handle(btos_event_t* msg)
     uint8_t msg_free = 1;
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
     if(event->msg_body->msg_id != BT_OS_NOTIFY_EVT && event->msg_body->msg_id != BT_OS_AUD_A2DP_SEND_DATA_EVT \
-        && event->msg_body->msg_id != BT_OS_AUD_HFP_SEND_DATA_EVT)
+        && event->msg_body->msg_id != BT_OS_AUD_HFP_SEND_DATA_EVT && event->msg_body->msg_id != BT_OS_DATA_SEND_CNF_EVT)
     {
         // CLOGD("bt_rcv_msg:0x%x", event->msg_body->msg_id);
     }
@@ -773,6 +774,36 @@ uint8_t bt_stack_if_msg_handle(btos_event_t* msg)
                 bt_avrcp_play_status_info_t *info = (bt_avrcp_play_status_info_t *)event->msg_body->param;
                 app_avrcp_play_status_set(info->conidx, info->play_status);
             } break;
+
+            case BT_OS_AVRCP_PRESS_EVT:
+            {
+                bt_avrcp_press_info_t *info = (bt_avrcp_press_info_t *)event->msg_body->param;
+                app_avrcp_press_req(info->conidx, info->key_type, info->key_id, info->key_value);
+            } break;
+
+            case BT_OS_AVRCP_NOTIFY_EVT:
+            {
+                bt_avrcp_notify_info_t *info = (bt_avrcp_notify_info_t *)event->msg_body->param;
+                app_avrcp_notify_req(info->conidx, info->event_id);
+            } break;
+
+            case BT_OS_AVRCP_META_EVT:
+            {
+                bt_avrcp_meta_info_t *info = (bt_avrcp_meta_info_t *)event->msg_body->param;
+                app_avrcp_meta_req(info->conidx, info->info_id);
+            } break;
+
+            case BT_OS_AVRCP_SET_ABSOLUTE_VOLUME_EVT:
+            {
+                bt_avrcp_absolute_volume_info_t *info = (bt_avrcp_absolute_volume_info_t *)event->msg_body->param;
+                app_avrcp_set_absolute_volume(info->conidx, info->volume & 0x7f);
+            } break;
+
+            case BT_OS_AVRCP_LOCAL_VOLUME_CHANGED_EVT:
+            {
+                bt_avrcp_absolute_volume_info_t *info = (bt_avrcp_absolute_volume_info_t *)event->msg_body->param;
+                bt_stack_avrcp_local_volume_set(info->conidx, info->volume & 0x7f);
+            } break;
             #endif
 
             #if (BT_CALL_PRESENT)
@@ -824,13 +855,13 @@ uint8_t bt_stack_if_msg_handle(btos_event_t* msg)
             case BT_OS_HFP_CALL_ADD_AUDIO_EVT:
             {
                 bt_hfp_call_add_audio_info_t *info = (bt_hfp_call_add_audio_info_t *)event->msg_body->param;
-                app_hfp_call_add_audio(info->conidx, info->codec_type);
+                bt_stack_hfp_call_add_audio(info->conidx, info->codec_type);
             } break;
 
             case BT_OS_HFP_CALL_REMOVE_AUDIO_EVT:
             {
                 bt_hfp_call_remove_audio_info_t *info = (bt_hfp_call_remove_audio_info_t *)event->msg_body->param;
-                app_hfp_call_remove_audio(info->conidx, info->reason);
+                bt_stack_hfp_call_remove_audio(info->conidx, info->reason);
             } break;
 
             case BT_OS_HFP_CALL_INCOMMING_EVT:

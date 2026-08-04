@@ -34,7 +34,7 @@ extern bool bt_stack_classic_connected(void);
 static uint8_t bt_audio_adapter_handle_data(void *data);
 static void bt_audio_adapter_send_data_confirm(const void *pkt_data, size_t len);
 static void bt_audio_adapter_clear_connection(uint8_t conidx);
-extern void bt_stack_bt_send_a2dp_media_to_peer(uint8_t conidx, uint8_t frame_num,
+extern int bt_stack_bt_send_a2dp_media_to_peer(uint8_t conidx, uint8_t frame_num,
                                                 uint16_t len, uint8_t *data);
 
 /**
@@ -327,24 +327,24 @@ os_task_cb_t *bt_audio_adapter_get_os_task_cb(void)
 }
 
 int bt_audio_adapter_send_frames(uint8_t conidx, const uint8_t *data, 
-                                    size_t frame_count, size_t total_bytes)
+    size_t frame_count, size_t total_bytes)
 {
+    int ret = 0;
+
     if (!data || total_bytes == 0 || conidx == BT_AUDIO_INVALID_CONIDX) {
+        LISA_LOGE(TAG, "Invalid audio frame params: data=%p frame_count=%u total_bytes=%u conidx=%u",
+                  data, (unsigned int)frame_count, (unsigned int)total_bytes,
+                  (unsigned int)conidx);
         return -1;
     }
     
     if (g_current_profile == BT_PROFILE_A2DP) {
 #if BT_MUSIC_PRESENT
-        bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
-        if (!stack_env) {
-            return -1;
-        }
-        if (stack_env->bt_music_send_cnt >= BT_STACK_CLASSIC_BIG_ACL_SEND_MAX) {
-            stack_env->bt_music_full = 1;
+        ret = bt_stack_bt_send_a2dp_media_to_peer(conidx, (uint8_t)frame_count,
+                                            (uint16_t)total_bytes, (uint8_t *)data);
+        if (ret != 0) {
             return -2;
         }
-        bt_stack_bt_send_a2dp_media_to_peer(conidx, (uint8_t)frame_count,
-                                            (uint16_t)total_bytes, (uint8_t *)data);
 #endif
     } else if (g_current_profile == BT_PROFILE_HFP) {
 #if BT_CALL_PRESENT
@@ -437,7 +437,6 @@ int bt_audio_adapter_stop_audio_stream(bt_audio_profile_e profile)
     
     if (profile == BT_PROFILE_A2DP) {
         /* A2DP Source: 停止音乐流 */
-        extern uint8_t app_a2dp_suspend(uint8_t conidx);
         app_a2dp_suspend(conidx);
         LISA_LOGI(TAG, "A2DP stream suspend requested");
         

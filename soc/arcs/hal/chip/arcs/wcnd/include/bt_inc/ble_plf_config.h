@@ -51,14 +51,14 @@ enum NVS_ID
     NVS_LEN_DEVICE_NAME               = 50,
     /// local IRK
     NVS_ID_LOC_IRK                    = 0x03,
-    
+
     /// bt class link key.
     NVS_ID_LK_INDEX                   = 0x50,
     NVS_COUNT_LK                      = 20,
     NVS_ID_LK_FIRST                   = 0x51,
     NVS_ID_LK_LAST                    = NVS_ID_LK_FIRST + NVS_COUNT_LK - 1,
     NVS_LEN_LK                        = 24,
-    
+
     NVS_ID_LTK_INDEX                  = 0x70,
     NVS_COUNT_LTK                     = 8,
     NVS_ID_LTK_FIRST                  = 0x71,
@@ -140,7 +140,7 @@ struct plf_mem_info {
 
 /// structure of adv type data
 struct plf_adv_type_data {
-    /// adv type data 
+    /// adv type data
     uint8_t  adv_type_data[3];
 };
 
