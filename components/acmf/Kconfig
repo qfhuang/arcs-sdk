@@ -14,6 +14,16 @@ config ACMF_TUNNER_AUDIO_PLAY
 	  Auto-selected by ACMF_CARD_DAC_USE_TUNNER, can also be enabled
 	  independently for direct external use (e.g. scan_xtts).
 
+config ACMF_TUNNER_AUDIO_BUFFER_MS
+	int "Tuner DAC buffer duration in milliseconds"
+	range 0 20
+	default 0
+	depends on ACMF_TUNNER_AUDIO_PLAY
+	help
+	  Set to 0 to keep the legacy fixed 512-sample DAC buffer. A positive
+	  value derives the buffer size from the active sample rate. The maximum
+	  keeps a 48 kHz, 16-bit mono buffer within the tuner flush chunk.
+
 config EQ_PARAM_BIN_ADDRESS
 	hex "EQ parameter resource address"
 	default 0x0

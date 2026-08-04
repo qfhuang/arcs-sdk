@@ -43,7 +43,9 @@
 struct dac_ctx {
     uint32_t rate;
 #ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
+    bool initialized;
     bool prepared;
+    bool first_write_logged;
 #else
     lisa_device_t *dev;
     bool playback_active;
@@ -139,14 +141,10 @@ static int dac_open(void *ctx)
         LISA_LOGE(TAG, "tunner_audio_play_init failed: %d", ret);
         return ret;
     }
-    ret = tunner_audio_direct_prepare(c->rate);
-    if (ret) {
-        LISA_LOGE(TAG, "tunner_audio_direct_prepare failed: %d", ret);
-        tunner_audio_play_deinit();
-        return ret;
-    }
-    c->prepared = true;
-    LISA_LOGI(TAG, "opened (tunner direct) %uHz", c->rate);
+    c->initialized = true;
+    c->prepared = false;
+    c->first_write_logged = false;
+    LISA_LOGI(TAG, "opened (tunner deferred) %uHz", c->rate);
 #else
     c->dev = lisa_device_get("audio0");
     if (!c->dev) {
@@ -171,8 +169,11 @@ static void dac_close(void *ctx)
     if (c->prepared) {
         (void)tunner_audio_play_drain(1000);
         (void)tunner_audio_play_stop();
-        tunner_audio_play_deinit();
         c->prepared = false;
+    }
+    if (c->initialized) {
+        tunner_audio_play_deinit();
+        c->initialized = false;
     }
 #else
     if (c->playback_started && c->dev) {
@@ -191,14 +192,37 @@ static int dac_write(void *ctx, const int16_t *data, int samples)
     int ret;
 
 #ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
-    if (!c->prepared) return -EINVAL;
+    if (!c->initialized) return -EINVAL;
+    if (!c->first_write_logged) {
+        LISA_LOGI(TAG, "first PCM write: samples=%d rate=%u",
+                  samples, c->rate);
+    }
+    if (!c->prepared) {
+        ret = tunner_audio_direct_prepare(c->rate);
+        if (ret != 0) {
+            LISA_LOGE(TAG, "tunner prepare on first write failed: %d", ret);
+            return ret;
+        }
+        c->prepared = true;
+        LISA_LOGI(TAG, "tunner prepared on first PCM write: rate=%u", c->rate);
+    }
     ret = tunner_audio_direct_write(data, (uint32_t)samples * sizeof(int16_t),
                                     c->rate);
     if (ret < 0) {
         LISA_LOGE(TAG, "tunner write failed: ret=%d samples=%d rate=%u",
                   ret, samples, c->rate);
+    } else if (!c->first_write_logged) {
+        LISA_LOGI(TAG, "first tunner write accepted: bytes=%u ret=%d",
+                  (unsigned)((uint32_t)samples * sizeof(int16_t)), ret);
     }
-    return ret;
+    c->first_write_logged = true;
+    if (ret < 0) {
+        return ret;
+    }
+    if ((ret % (int)sizeof(int16_t)) != 0) {
+        LISA_LOGW(TAG, "tunner write returned partial sample: bytes=%d", ret);
+    }
+    return ret / (int)sizeof(int16_t);
 #else
     if (!c->dev) return -EINVAL;
     if (!c->playback_active) {
@@ -243,14 +267,15 @@ static int dac_set_hw_config(void *ctx, const acmf_hw_config_t *cfg)
     }
 
 #ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
+    if (!tunner_audio_play_supports_sample_rate(cfg->sample_rate)) {
+        LISA_LOGW(TAG, "set_hw_config: unsupported rate=%u",
+                  cfg->sample_rate);
+        return -ENOTSUP;
+    }
     if (c->prepared) {
         (void)tunner_audio_play_drain(200);
         (void)tunner_audio_play_stop();
-        int ret = tunner_audio_direct_prepare(cfg->sample_rate);
-        if (ret) {
-            LISA_LOGE(TAG, "reprepare %uHz failed: %d", cfg->sample_rate, ret);
-            return ret;
-        }
+        c->prepared = false;
     }
     c->rate = cfg->sample_rate;
     LISA_LOGI(TAG, "hw rate set to %uHz", c->rate);

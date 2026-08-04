@@ -106,6 +106,20 @@ int tunner_audio_play_init(void)
     return result;
 }
 
+bool tunner_audio_play_supports_sample_rate(uint32_t sample_rate)
+{
+    switch (sample_rate) {
+    case 8000U:
+    case 16000U:
+    case 24000U:
+    case 32000U:
+    case 48000U:
+        return true;
+    default:
+        return false;
+    }
+}
+
 int tunner_audio_direct_prepare(uint32_t sample_rate)
 {
     int result;

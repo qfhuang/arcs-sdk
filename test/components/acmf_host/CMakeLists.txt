@@ -202,6 +202,7 @@ target_include_directories(acmf_tuner_host_tests BEFORE PRIVATE
 )
 target_compile_definitions(acmf_tuner_host_tests PRIVATE
     CONFIG_ACMF_TUNNER_AUDIO_PLAY=1
+    CONFIG_ACMF_TUNNER_AUDIO_BUFFER_MS=16
     CONFIG_ACOMP_TUNER=1
     CONFIG_ACOMP_TUNER_STREAM_BUFFER_SIZE=2560
     CONFIG_ACOMP_TUNER_STREAM_NUM_DESCS=16

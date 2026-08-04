@@ -5,6 +5,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
+static inline uint16_t tunner_audio_buffer_samples(uint32_t sample_rate,
+                                                   uint32_t buffer_ms)
+{
+    uint64_t samples = ((uint64_t)sample_rate * buffer_ms) / 1000U;
+
+    if (samples == 0U) {
+        samples = 1U;
+    } else if (samples > UINT16_MAX) {
+        samples = UINT16_MAX;
+    }
+
+    return (uint16_t)samples;
+}
+
 static inline size_t tunner_audio_output_flush_bytes(size_t buffered_bytes,
                                                      bool playback_started,
                                                      size_t prebuffer_bytes,

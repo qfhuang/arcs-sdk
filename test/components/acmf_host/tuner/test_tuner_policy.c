@@ -13,6 +13,27 @@ typedef struct {
     size_t expected;
 } flush_case_t;
 
+void test_tuner_policy_buffer_samples_cover_16_ms_at_supported_rates(void)
+{
+    TEST_ASSERT_EQUAL_UINT16(128U, tunner_audio_buffer_samples(8000U, 16U));
+    TEST_ASSERT_EQUAL_UINT16(256U, tunner_audio_buffer_samples(16000U, 16U));
+    TEST_ASSERT_EQUAL_UINT16(384U, tunner_audio_buffer_samples(24000U, 16U));
+    TEST_ASSERT_EQUAL_UINT16(512U, tunner_audio_buffer_samples(32000U, 16U));
+    TEST_ASSERT_EQUAL_UINT16(768U, tunner_audio_buffer_samples(48000U, 16U));
+    TEST_ASSERT_EQUAL_UINT16(1U, tunner_audio_buffer_samples(0U, 16U));
+    TEST_ASSERT_EQUAL_UINT16(UINT16_MAX,
+                             tunner_audio_buffer_samples(UINT32_MAX, 1000U));
+}
+
+void test_tuner_policy_max_buffer_duration_fits_flush_chunk_at_48k(void)
+{
+    uint32_t buffer_bytes =
+        (uint32_t)tunner_audio_buffer_samples(48000U, 20U) * sizeof(int16_t);
+
+    TEST_ASSERT_EQUAL_UINT32(1920U, buffer_bytes);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(2048U, buffer_bytes);
+}
+
 void test_tuner_policy_prebuffer_started_and_forced_boundaries(void)
 {
     static const flush_case_t cases[] = {
@@ -68,6 +89,8 @@ void test_tuner_policy_stall_boundary_and_pending_suppression(void)
 
 void run_tuner_policy_tests(void)
 {
+    RUN_TEST(test_tuner_policy_buffer_samples_cover_16_ms_at_supported_rates);
+    RUN_TEST(test_tuner_policy_max_buffer_duration_fits_flush_chunk_at_48k);
     RUN_TEST(test_tuner_policy_prebuffer_started_and_forced_boundaries);
     RUN_TEST(test_tuner_policy_budget_quantum_and_flush_all_boundaries);
     RUN_TEST(test_tuner_policy_stall_boundary_and_pending_suppression);

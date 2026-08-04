@@ -54,6 +54,7 @@ void test_tuner_set_param_validates_and_applies_preinit_and_live_overrides(void)
 {
     uint8_t first[512];
     uint8_t second[7] = {9U, 8U, 7U, 6U, 5U, 4U, 3U};
+    uint8_t rejected[3] = {0xdeU, 0xadU, 0x55U};
     fake_acomp_tuner_state_t tuner;
 
     memset(first, 0xa5, sizeof(first));
@@ -73,6 +74,24 @@ void test_tuner_set_param_validates_and_applies_preinit_and_live_overrides(void)
     TEST_ASSERT_EQUAL_INT(0, tunner_audio_play_set_param(second, sizeof(second)));
     fake_acomp_tuner_get_state(&tuner);
     TEST_ASSERT_EQUAL_UINT(2U, tuner.call_count[FAKE_ACOMP_OP_SET_PARAM]);
+    TEST_ASSERT_EQUAL_UINT32(sizeof(second), tuner.last_param_length);
+    TEST_ASSERT_EQUAL_MEMORY(second, tuner.last_param, sizeof(second));
+
+    fake_acomp_tuner_set_result(FAKE_ACOMP_OP_SET_PARAM, -77);
+    TEST_ASSERT_EQUAL_INT(-77,
+                          tunner_audio_play_set_param(rejected,
+                                                     sizeof(rejected)));
+    fake_acomp_tuner_set_result(FAKE_ACOMP_OP_SET_PARAM, 0);
+
+    TEST_ASSERT_TRUE(tuner_test_shutdown_production());
+    TEST_ASSERT_TRUE(tuner_test_runtime_model_is_clean());
+    fake_freertos_reset();
+    fake_acomp_tuner_reset();
+    tuner_test_reset_fakes();
+
+    TEST_ASSERT_EQUAL_INT(0, tunner_audio_play_prepare(16000U));
+    fake_acomp_tuner_get_state(&tuner);
+    TEST_ASSERT_EQUAL_UINT(1U, tuner.call_count[FAKE_ACOMP_OP_SET_PARAM]);
     TEST_ASSERT_EQUAL_UINT32(sizeof(second), tuner.last_param_length);
     TEST_ASSERT_EQUAL_MEMORY(second, tuner.last_param, sizeof(second));
 }

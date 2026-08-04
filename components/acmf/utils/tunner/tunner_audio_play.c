@@ -19,7 +19,7 @@
 
 #define TUNNER_AUDIO_DEVICE_NAME       "audio0"
 #define TUNNER_AUDIO_BUFFER_COUNT      16
-#define TUNNER_AUDIO_BUFFER_SAMPLES    512
+#define TUNNER_AUDIO_LEGACY_BUFFER_SAMPLES 512U
 #define TUNNER_INPUT_CHANNEL           0
 #define TUNNER_OUTPUT_CHANNEL          1
 #define TUNNER_STREAM_BUFFER_SIZE      CONFIG_ACOMP_TUNER_STREAM_BUFFER_SIZE
@@ -30,8 +30,6 @@
 #define TUNNER_OUTPUT_PREBUFFER_BYTES  4096U
 #define TUNNER_OUTPUT_CACHE_BYTES      8192U
 #define TUNNER_OUTPUT_FLUSH_CHUNK_BYTES 2048U
-#define TUNNER_OUTPUT_WRITE_QUANTUM_BYTES \
-    (TUNNER_AUDIO_BUFFER_SAMPLES * sizeof(int16_t))
 #define TUNNER_LOCAL_CACHE_BYTES       (192U * 1024U)
 #define TUNNER_TASK_STACK_SIZE         4096
 #define TUNNER_TASK_PRIORITY           8
@@ -61,6 +59,10 @@ typedef struct {
     bool direct_mode;
     bool rx_started;
     bool output_started;
+    bool trace_input_logged;
+    bool trace_tx_logged;
+    bool trace_rx_logged;
+    bool trace_dac_logged;
     uint32_t pending_len;
     uint32_t direct_pending_len;
     uint32_t output_pending_len;
@@ -82,6 +84,17 @@ __psram_bss__ static uint8_t g_tunner_output_pending[TUNNER_OUTPUT_CACHE_BYTES];
 __psram_bss__ static uint8_t g_tunner_param_override[TUNNER_PARAM_OVERRIDE_BYTES];
 
 static void tunner_audio_inflight_reset(void);
+
+static uint16_t tunner_audio_play_buffer_samples(uint32_t sample_rate)
+{
+#if CONFIG_ACMF_TUNNER_AUDIO_BUFFER_MS > 0
+    return tunner_audio_buffer_samples(sample_rate,
+                                       CONFIG_ACMF_TUNNER_AUDIO_BUFFER_MS);
+#else
+    (void)sample_rate;
+    return TUNNER_AUDIO_LEGACY_BUFFER_SAMPLES;
+#endif
+}
 
 static uint32_t tunner_audio_align_down(uint32_t len)
 {
@@ -109,6 +122,10 @@ static void tunner_audio_session_reset_locked(void)
     g_tunner_audio.last_rx_tick = 0;
     g_tunner_audio.rx_started = false;
     g_tunner_audio.output_started = false;
+    g_tunner_audio.trace_input_logged = false;
+    g_tunner_audio.trace_tx_logged = false;
+    g_tunner_audio.trace_rx_logged = false;
+    g_tunner_audio.trace_dac_logged = false;
     g_tunner_audio.bypass_active = false;
     g_tunner_audio.stop_requested = false;
     tunner_audio_inflight_reset();
@@ -137,6 +154,11 @@ static lisa_audio_rate_t tunner_audio_rate_from_hz(uint32_t sample_rate)
     }
 }
 
+bool tunner_audio_play_supports_sample_rate(uint32_t sample_rate)
+{
+    return (int)tunner_audio_rate_from_hz(sample_rate) >= 0;
+}
+
 static void tunner_audio_event_callback(uint32_t event, void *event_data,
                                         uint32_t event_data_len, void *priv)
 {
@@ -151,22 +173,34 @@ static void tunner_audio_event_callback(uint32_t event, void *event_data,
 
 static int tunner_audio_output_write_direct(const void *data, uint32_t len)
 {
+    int ret;
+
     if (g_tunner_audio.audio_dev == NULL || !g_tunner_audio.audio_started ||
         data == NULL || len == 0) {
         return -1;
     }
 
-    return lisa_audio_play_write(g_tunner_audio.audio_dev, data, len / sizeof(int16_t));
+    ret = lisa_audio_play_write(g_tunner_audio.audio_dev, data,
+                                len / sizeof(int16_t));
+    if (!g_tunner_audio.trace_dac_logged) {
+        LISA_LOGI(TAG, "first physical DAC write: bytes=%u samples=%u ret=%d",
+                  len, len / (uint32_t)sizeof(int16_t), ret);
+        g_tunner_audio.trace_dac_logged = true;
+    }
+    return ret;
 }
 
 static int tunner_audio_output_flush_locked(bool force_flush, bool flush_all)
 {
+    uint32_t write_quantum_bytes =
+        (uint32_t)tunner_audio_play_buffer_samples(
+            g_tunner_audio.audio_sample_rate) * sizeof(int16_t);
     uint32_t flush_len = (uint32_t)tunner_audio_output_flush_budget_bytes(
         g_tunner_audio.output_pending_len,
         g_tunner_audio.output_started,
         TUNNER_OUTPUT_PREBUFFER_BYTES,
         TUNNER_OUTPUT_FLUSH_CHUNK_BYTES,
-        TUNNER_OUTPUT_WRITE_QUANTUM_BYTES,
+        write_quantum_bytes,
         force_flush,
         flush_all);
     int ret;
@@ -199,6 +233,7 @@ static int tunner_audio_output_flush_locked(bool force_flush, bool flush_all)
 static int tunner_audio_output_prepare(uint32_t sample_rate)
 {
     lisa_audio_rate_t rate = tunner_audio_rate_from_hz(sample_rate);
+    uint16_t buffer_samples;
     if ((int)rate < 0) {
         LISA_LOGE(TAG, "unsupported sample_rate=%u", sample_rate);
         return -1;
@@ -225,6 +260,8 @@ static int tunner_audio_output_prepare(uint32_t sample_rate)
         g_tunner_audio.audio_started = false;
     }
 
+    buffer_samples = tunner_audio_play_buffer_samples(sample_rate);
+
     lisa_audio_play_config_t play_config = {
         .format = {
             .sample_rate = rate,
@@ -236,7 +273,7 @@ static int tunner_audio_output_prepare(uint32_t sample_rate)
             .digital_gain = -12,
         },
         .buffer_count = TUNNER_AUDIO_BUFFER_COUNT,
-        .buffer_samples = TUNNER_AUDIO_BUFFER_SAMPLES,
+        .buffer_samples = buffer_samples,
     };
 
     int ret = lisa_audio_play_config(g_tunner_audio.audio_dev, &play_config);
@@ -253,6 +290,8 @@ static int tunner_audio_output_prepare(uint32_t sample_rate)
 
     g_tunner_audio.audio_started = true;
     g_tunner_audio.audio_sample_rate = sample_rate;
+    LISA_LOGI(TAG, "audio0 playback configured and started: rate=%u buffers=%u samples=%u",
+              sample_rate, TUNNER_AUDIO_BUFFER_COUNT, buffer_samples);
     return 0;
 }
 
@@ -360,6 +399,9 @@ static int tunner_audio_prepare_tuner(uint32_t sample_rate)
     }
 
     g_tunner_audio.tuner_sample_rate = sample_rate;
+    LISA_LOGI(TAG, "tuner ready: rate=%u param_override=%u len=%u",
+              sample_rate, g_tunner_audio.param_override_valid ? 1U : 0U,
+              g_tunner_audio.param_override_len);
     return 0;
 
 err_stop:
@@ -472,6 +514,12 @@ static int tunner_audio_drain_available(void)
             continue;
         }
 
+        if (!g_tunner_audio.trace_rx_logged) {
+            LISA_LOGI(TAG, "first AP processed PCM received: bytes=%u desc=%u inflight=%u",
+                      rx_len, rx_desc_idx, g_tunner_audio.inflight_count);
+            g_tunner_audio.trace_rx_logged = true;
+        }
+
         if ((g_tunner_audio.output_pending_len + rx_len) > sizeof(g_tunner_output_pending)) {
             int flush_ret = tunner_audio_output_flush_locked(true, false);
             if (flush_ret < 0) {
@@ -518,11 +566,6 @@ static int tunner_audio_drain_available(void)
         flushed = true;
     }
 
-    if (total_drained > 0) {
-        LISA_LOGI(TAG, "drained %u bytes, inflight=%u",
-                  total_drained, g_tunner_audio.inflight_count);
-    }
-
     return (total_drained > 0U || flushed) ? 1 : 0;
 }
 
@@ -531,6 +574,7 @@ static int tunner_audio_process_frame(const uint8_t *data, uint32_t input_len,
 {
     uint32_t tx_len = 0;
     uint16_t tx_desc_idx = 0;
+    bool starts_inflight_batch;
     void *tx_buf;
 
     tx_buf = acomp_tuner_stream_tx_buffer_alloc(TUNNER_INPUT_CHANNEL, &tx_len,
@@ -546,9 +590,22 @@ static int tunner_audio_process_frame(const uint8_t *data, uint32_t input_len,
         return -1;
     }
 
+    if (!g_tunner_audio.trace_tx_logged) {
+        LISA_LOGI(TAG, "first PCM submitted to AP tuner: bytes=%u output=%u desc=%u",
+                  input_len, output_len, tx_desc_idx);
+        g_tunner_audio.trace_tx_logged = true;
+    }
+
+    starts_inflight_batch = g_tunner_audio.inflight_count == 0U;
     if (!tunner_audio_inflight_push((uint16_t)output_len)) {
         LISA_LOGW(TAG, "inflight queue full");
         return -1;
+    }
+    if (starts_inflight_batch) {
+        /* A persistent DAC reference can keep the tuner alive between media
+         * streams. Measure a stall from this request, not the previous
+         * stream's last response. */
+        g_tunner_audio.last_rx_tick = xTaskGetTickCount();
     }
 
     return 0;
@@ -927,15 +984,21 @@ int tunner_audio_play_set_param(const void *param, uint32_t len)
         return -1;
     }
 
-    memcpy(g_tunner_param_override, param, len);
-    g_tunner_audio.param_override_len = len;
-    g_tunner_audio.param_override_valid = true;
-
     if (g_tunner_audio.tuner_inited) {
-        ret = acomp_tuner_set_param(g_tunner_param_override,
-                                    g_tunner_audio.param_override_len);
+        ret = acomp_tuner_set_param((void *)param, len);
     } else {
         ret = 0;
+    }
+
+    if (ret == 0) {
+        memcpy(g_tunner_param_override, param, len);
+        g_tunner_audio.param_override_len = len;
+        g_tunner_audio.param_override_valid = true;
+        LISA_LOGI(TAG, "EQ parameter override committed: len=%u live=%u",
+                  len, g_tunner_audio.tuner_inited ? 1U : 0U);
+    } else {
+        LISA_LOGE(TAG, "EQ parameter override rejected: len=%u ret=%d; cache unchanged",
+                  len, ret);
     }
 
     xSemaphoreGive(g_tunner_audio.lock);
@@ -986,6 +1049,7 @@ int tunner_audio_play_prepare(uint32_t sample_rate)
     tunner_audio_session_reset_locked();
     g_tunner_audio.direct_mode = false;
     g_tunner_audio.last_rx_tick = xTaskGetTickCount();
+    LISA_LOGI(TAG, "playback session prepared: rate=%u mode=async", sample_rate);
     xSemaphoreGive(g_tunner_audio.lock);
     return 0;
 }
@@ -1007,6 +1071,7 @@ int tunner_audio_direct_prepare(uint32_t sample_rate)
     }
 
     g_tunner_audio.direct_mode = true;
+    LISA_LOGI(TAG, "playback session mode=direct rate=%u", sample_rate);
     xSemaphoreGive(g_tunner_audio.lock);
     return 0;
 }
@@ -1060,6 +1125,10 @@ int tunner_audio_direct_write(const void *data, uint32_t len, uint32_t sample_ra
     }
 
     g_tunner_audio.direct_mode = true;
+    if (!g_tunner_audio.trace_input_logged) {
+        LISA_LOGI(TAG, "first direct PCM input: bytes=%u rate=%u", len, sample_rate);
+        g_tunner_audio.trace_input_logged = true;
+    }
     written = tunner_audio_direct_write_locked((const uint8_t *)data, len);
     xSemaphoreGive(g_tunner_audio.lock);
 
@@ -1105,6 +1174,10 @@ int tunner_audio_play_write(const void *data, uint32_t len, uint32_t sample_rate
     }
 
     g_tunner_audio.direct_mode = false;
+    if (!g_tunner_audio.trace_input_logged) {
+        LISA_LOGI(TAG, "first async PCM input: bytes=%u rate=%u", len, sample_rate);
+        g_tunner_audio.trace_input_logged = true;
+    }
     /* Use blocking wait to handle tuner initialization latency */
     sent = xStreamBufferSend(g_tunner_audio.pcm_cache, data, len,
                              pdMS_TO_TICKS(TUNNER_WRITE_TIMEOUT_MS));

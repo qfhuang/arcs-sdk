@@ -91,7 +91,7 @@ void test_tuner_prepare_configures_audio_and_acomp_in_order(void)
     TEST_ASSERT_EQUAL_INT(LISA_AUDIO_BIT_16, audio.config.format.sample_bits);
     TEST_ASSERT_EQUAL_INT(-12, audio.config.gain.digital_gain);
     TEST_ASSERT_EQUAL_UINT(16U, audio.config.buffer_count);
-    TEST_ASSERT_EQUAL_UINT(512U, audio.config.buffer_samples);
+    TEST_ASSERT_EQUAL_UINT(256U, audio.config.buffer_samples);
     for (size_t i = 0; i < tuner.ordered_call_count; ++i) {
         if (tuner.ordered_calls[i] == FAKE_ACOMP_OP_RX_GET) {
             continue;
@@ -124,6 +124,7 @@ void test_tuner_prepare_rate_change_reuses_tuner_and_restarts_audio(void)
     TEST_ASSERT_EQUAL_UINT(1U, audio.stop_calls);
     TEST_ASSERT_EQUAL_UINT(1U, audio.flush_calls);
     TEST_ASSERT_EQUAL_INT(LISA_AUDIO_RATE_24K, audio.config.format.sample_rate);
+    TEST_ASSERT_EQUAL_UINT(384U, audio.config.buffer_samples);
     TEST_ASSERT_EQUAL_UINT(1U, tuner.call_count[FAKE_ACOMP_OP_INIT]);
     TEST_ASSERT_EQUAL_UINT(2U, tuner.call_count[FAKE_ACOMP_OP_STREAM_ENABLE]);
     TEST_ASSERT_EQUAL_UINT(1U, tuner.call_count[FAKE_ACOMP_OP_START]);

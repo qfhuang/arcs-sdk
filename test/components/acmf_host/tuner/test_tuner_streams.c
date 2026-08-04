@@ -148,6 +148,41 @@ void test_tuner_stall_switches_to_direct_audio_without_resubmit(void)
     TEST_ASSERT_TRUE(tuner_test_wait_for_audio_writes(3U, 200U));
 }
 
+void test_tuner_idle_gap_does_not_age_next_inflight_request(void)
+{
+    uint8_t pcm[512];
+    uint8_t output[4096];
+    fake_acomp_tuner_state_t before;
+    fake_acomp_tuner_state_t after;
+
+    fill_bytes(pcm, sizeof(pcm), 41U);
+    fill_bytes(output, sizeof(output), 83U);
+    TEST_ASSERT_EQUAL_INT(0, tunner_audio_direct_prepare(16000U));
+    TEST_ASSERT_EQUAL_INT(512, tunner_audio_direct_write(pcm, sizeof(pcm),
+                                                        16000U));
+    TEST_ASSERT_TRUE(fake_acomp_tuner_inject_rx(1, output, sizeof(output), 62U));
+    tuner_test_wake_worker();
+    TEST_ASSERT_TRUE(tuner_test_wait_for_audio_writes(2U, 200U));
+
+    /* The DAC may stay referenced for echo capture while media is idle. */
+    vTaskDelay(2501U);
+    fake_acomp_tuner_get_state(&before);
+
+    TEST_ASSERT_EQUAL_INT(512, tunner_audio_direct_write(pcm, sizeof(pcm),
+                                                        16000U));
+    tuner_test_wake_worker();
+    vTaskDelay(1U);
+    fake_acomp_tuner_get_state(&after);
+    TEST_ASSERT_EQUAL_UINT(before.call_count[FAKE_ACOMP_OP_STOP],
+                           after.call_count[FAKE_ACOMP_OP_STOP]);
+    TEST_ASSERT_EQUAL_UINT(before.call_count[FAKE_ACOMP_OP_TX_SUBMIT] + 1U,
+                           after.call_count[FAKE_ACOMP_OP_TX_SUBMIT]);
+
+    TEST_ASSERT_TRUE(fake_acomp_tuner_inject_rx(1, output, sizeof(output), 63U));
+    tuner_test_wake_worker();
+    TEST_ASSERT_TRUE(tuner_test_wait_for_audio_writes(4U, 200U));
+}
+
 void test_tuner_direct_write_falls_back_when_acomp_init_fails(void)
 {
     uint8_t pcm[512];
@@ -171,5 +206,6 @@ void run_tuner_stream_tests(void)
     RUN_TEST(test_tuner_drain_succeeds_after_rx_and_times_out_without_rx);
     RUN_TEST(test_tuner_stop_wakes_worker_and_stops_active_session);
     RUN_TEST(test_tuner_stall_switches_to_direct_audio_without_resubmit);
+    RUN_TEST(test_tuner_idle_gap_does_not_age_next_inflight_request);
     RUN_TEST(test_tuner_direct_write_falls_back_when_acomp_init_fails);
 }

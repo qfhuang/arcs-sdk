@@ -1,6 +1,7 @@
 #ifndef TUNNER_AUDIO_PLAY_H
 #define TUNNER_AUDIO_PLAY_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -8,6 +9,7 @@ extern "C" {
 #endif
 
 int tunner_audio_play_init(void);
+bool tunner_audio_play_supports_sample_rate(uint32_t sample_rate);
 int tunner_audio_play_prepare(uint32_t sample_rate);
 int tunner_audio_play_write(const void *data, uint32_t len, uint32_t sample_rate);
 int tunner_audio_direct_prepare(uint32_t sample_rate);
