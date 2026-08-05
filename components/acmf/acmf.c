@@ -1795,9 +1795,15 @@ static void card_capture_dispatch(const acmf_card_capture_event_t *card_event, v
         return;
     }
 
-    /* Keep the ACMF lock across snapshot use, resampling, and user callbacks.
-     * Migration may otherwise free these buffers or close the card context. */
-    ACMF_LOCK();
+    /* Capture runs under lisa_audio's dispatcher lock.  Never wait here for a
+     * concurrent ACMF lifecycle operation: the close path may hold the ACMF
+     * lock while synchronously stopping lisa_audio, which would invert those
+     * two locks and prevent ADC DMA from stopping.  Dropping the frame is safe
+     * because lifecycle operations unregister capture before releasing any
+     * handle buffers. */
+    if (lisa_mutex_lock(s_acmf.mutex, 0) != LISA_OK) {
+        return;
+    }
     if (!card->in_use) {
         ACMF_UNLOCK();
         return;
