@@ -42,6 +42,17 @@
 /* 串口发送帧数限制 */
 #define MAX_SEND_FRAMES  20
 
+/* VenusA: keep DVP on CMNDMA and avoid contention by using UART interrupts. */
+#if defined(CONFIG_BOARD_VENUSA_RD_EVB)
+#define CAMERA_UART_BAUDRATE 460800U
+#define CAMERA_UART_TRANSFER_MODE LISA_UART_TRANSFER_MODE_INTERRUPT
+#define CAMERA_WARMUP_FRAMES 20U
+#else
+#define CAMERA_UART_BAUDRATE 3000000U
+#define CAMERA_UART_TRANSFER_MODE LISA_UART_TRANSFER_MODE_DMA
+#define CAMERA_WARMUP_FRAMES 0U
+#endif
+
 /* ========================================================================
  * 串口配置
  * ======================================================================== */
@@ -71,14 +82,14 @@ static int serial_init(void)
         return -1;
     }
 
-    /* 配置 UART: 3Mbps, 8N1, DMA 模式 */
+    /* 配置 UART: 8N1 */
     lisa_uart_config_t uart_cfg = {
-        .baudrate = 3000000,
+        .baudrate = CAMERA_UART_BAUDRATE,
         .data_bits = LISA_UART_DATA_BITS_8,
         .stop_bits = LISA_UART_STOP_BITS_1,
         .parity = LISA_UART_PARITY_NONE,
         .flow_ctrl = LISA_UART_FLOW_CONTROL_NONE,
-        .transfer_mode = LISA_UART_TRANSFER_MODE_DMA,
+        .transfer_mode = CAMERA_UART_TRANSFER_MODE,
         .dma_tx_channel = 0xFF,  /* 自动分配 */
         .dma_rx_channel = 0xFF,
     };
@@ -227,7 +238,8 @@ void lisa_uart1_pinmux()
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, 11, CSK_IOMUX_FUNC_ALTER3);
 }
 
-void lisa_i2c0_pinmux(void)
+/* VenusA: camera sensor is connected to I2C1. */
+void lisa_i2c1_pinmux(void)
 {
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, 2, 8);
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, 1, 8);
@@ -260,7 +272,7 @@ int main(int argc, char **argv)
         LOGE("Serial init failed");
         return -1;
     }
-    LOGI("Serial initialized (3Mbps)");
+    LOGI("Serial initialized (%u baud)", CAMERA_UART_BAUDRATE);
 
     /* 获取摄像头设备 */
     lisa_device_t *camera_dev = lisa_device_get(CAMERA_DEVICE);
@@ -359,6 +371,7 @@ int main(int argc, char **argv)
 
     /* 主循环：捕获图像并通过串口发送 */
     int send_cnt = 0;
+    uint32_t warmup_cnt = 0;
     while (1) {
         lisa_camera_fb_t *fb = NULL;
 
@@ -372,6 +385,14 @@ int main(int argc, char **argv)
 
         LOGI("Captured frame: %ux%u, len=%u, ts=%u",
                 fb->width, fb->height, fb->len, fb->timestamp);
+
+        /* VenusA: discard unstable frames immediately after sensor startup. */
+        if (warmup_cnt < CAMERA_WARMUP_FRAMES) {
+            warmup_cnt++;
+            LOGI("Warm-up frame %u/%u discarded", warmup_cnt, CAMERA_WARMUP_FRAMES);
+            lisa_camera_release_fb(camera_dev, fb);
+            continue;
+        }
 
         /* 通过串口发送图像数据 (限制发送帧数) */
         if (send_cnt < MAX_SEND_FRAMES && serial_tx_ready()) {

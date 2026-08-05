@@ -16,10 +16,18 @@
 
 常见的 I2C 设备：EEPROM (AT24Cxx)、传感器 (BME280)、RTC (DS1307) 等。
 
+Venusa RD EVB 使用 I2C1，连接引脚如下：
+
+- **PB1**: I2C1 SDA（连接到 I2C 设备的 SDA，需上拉）
+- **PB2**: I2C1 SCL（连接到 I2C 设备的 SCL，需上拉）
+- **GND**: 与 I2C 设备共地
+
+示例中的设备地址默认为 `0x50`，适用于常见的 AT24Cxx EEPROM；如果实际从机地址不同，请修改 `DEVICE_ADDR`。
+
 ## 示例步骤
 
-1. 获取 `i2c0` 设备并配置为标准速率主机模式
-2. 配置 I2C 引脚复用（PA22=SDA, PA23=SCL，通过 pinmux 重定向）
+1. 根据板型获取 `i2c0`（ARCS EVB）或 `i2c1`（Venusa RD EVB）设备，并配置为标准速率主机模式
+2. 由驱动初始化阶段调用对应的 `lisa_i2c0_pinmux()` 或 `lisa_i2c1_pinmux()`，完成 I2C 引脚复用
 3. 演示 `lisa_i2c_write()` API：写数据到 I2C 设备
 4. 演示 `lisa_i2c_read()` API：从 I2C 设备读数据
 5. 演示 `lisa_i2c_transfer()` API：组合传输（写寄存器地址后读数据）
@@ -28,6 +36,16 @@
 
 ```{eval-rst}
 .. include:: /sample_build.rst
+```
+
+构建时只需选择板型，板型专用配置会自动启用对应的 I2C 控制器：
+
+```bash
+# ARCS EVB：I2C0（PA22/PA23）
+./build.sh -C -S samples/drivers/devices/lisa_i2c/basic_write_read -DBOARD=arcs_evb
+
+# Venusa RD EVB：I2C1（PB1/PB2）
+./build.sh -C -S samples/drivers/devices/lisa_i2c/basic_write_read -DBOARD=venusa_rd_evb
 ```
 
 ## 烧录
@@ -39,6 +57,8 @@
 ## 预期输出
 
 **终端输出：**
+
+ARCS EVB：
 
 ```
 === LISA I2C basic write/read example ===
@@ -73,6 +93,17 @@ Data read: [0x00 0x00 0x00 0x00]
 All API examples completed
 ========================================
 ```
+
+Venusa RD EVB 的前几行输出为：
+
+```
+=== LISA I2C basic write/read example ===
+I2C1 SDA@PB01 / SCL@PB02 configured
+i2c1 device ready
+I2C configured (speed: 100000 Hz)
+```
+
+后续 API 调用输出与 ARCS EVB 相同；如果总线上没有地址为 `0x50` 的设备，读写操作会返回 NACK。
 
 > **注意**：如果总线上没有设备，会显示 "Device not responding (NACK)"，这是正常的。
 
@@ -132,13 +163,20 @@ int ret = lisa_i2c_transfer(dev, msgs, 2);
 
 ## 配置说明
 
-示例已在 `prj.conf` 中配置：
+公共配置位于 `prj.conf`，板型专用配置位于 `board_configs/<BOARD>.conf`，构建时会自动合并：
 
 ```ini
 CONFIG_LISA_DEVICE=y      # 使能 LISA 设备框架
 CONFIG_LISA_I2C=y         # 使能 I2C 驱动
-CONFIG_LISA_I2C0=y        # 使能 I2C0 控制器
 CONFIG_LOG=y              # 使能日志功能
+```
+
+```ini
+# board_configs/arcs_evb.conf
+CONFIG_LISA_I2C0=y
+
+# board_configs/venusa_rd_evb.conf
+CONFIG_LISA_I2C1=y
 ```
 
 ## 注意事项
@@ -154,7 +192,7 @@ CONFIG_LOG=y              # 使能日志功能
 
 4. **引脚上拉**：I2C 总线需要外接上拉电阻（通常 4.7kΩ），或确认开发板已提供默认上拉
 
-5. **引脚配置**：示例中通过 pinmux 重定向自定义引脚配置，会覆盖 `boards/arcs_evb/pinmux.c` 中的默认实现（默认实现仅配置了 PA23，缺少 PA22）
+5. **引脚配置**：I2C 驱动初始化时会调用示例中对应的 pinmux 函数。ARCS EVB 使用 `lisa_i2c0_pinmux()` 配置 PA22/PA23，Venusa RD EVB 使用 `lisa_i2c1_pinmux()` 配置 PB1/PB2
 
 6. **设备地址**：修改 `DEVICE_ADDR` 宏以匹配实际设备地址
 

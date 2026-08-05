@@ -47,7 +47,7 @@
 
 /* Play 增益配置 */
 #define PLAY_ANALOG_GAIN     0       /* 6 dB */
-#define PLAY_DIGITAL_GAIN    -18
+#define PLAY_DIGITAL_GAIN    -12
 
 /* 录音缓冲区大小(单声道) - 与播放的 clip 大小一致 */
 #define TOTAL_SAMPLES       AUDIO_CLIP_SAMPLES
@@ -357,7 +357,7 @@ int main(int argc, char **argv)
         .format = { .sample_rate = SAMPLE_RATE, .channels = CHANNELS, .sample_bits = SAMPLE_BITS },
         .gain = { .analog_gain = RECORD_ANALOG_GAIN, .digital_gain = RECORD_DIGITAL_GAIN },
         .differential_input = true,
-        .enable_hpf = false,
+        .enable_hpf = true,
     };
     ret = lisa_audio_record_config(audio_dev, &record_config);
     if (ret != LISA_DEVICE_OK) {

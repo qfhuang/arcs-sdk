@@ -22,13 +22,22 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
-#define GPIO_DEVICE "gpioa"
-#define GPIO_PIN  23
+
 
 /*
     为满足不同板型示例场景，重定向gpioa设备的pinmux配置
 */
 #ifdef CONFIG_BOARD_ARCS_EVB
+#define GPIO_DEVICE "gpioa"
+#define GPIO_PIN  23
+void lisa_gpioa_pinmux()
+{
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, GPIO_PIN, CSK_IOMUX_FUNC_DEFAULT);
+}
+#endif
+#ifdef CONFIG_BOARD_VENUSA_RD_EVB
+#define GPIO_DEVICE "gpioa"
+#define GPIO_PIN  13
 void lisa_gpioa_pinmux()
 {
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, GPIO_PIN, CSK_IOMUX_FUNC_DEFAULT);
@@ -39,9 +48,8 @@ static void button_irq_callback(uint32_t pin, void *user_data)
 {
     lisa_device_t *gpio_dev = (lisa_device_t *)user_data;
 
-    LISA_LOGI(LOG_TAG, "Interrupt triggered on %s pin %d", gpio_dev->name, pin);
-
     lisa_gpio_disable_irq(gpio_dev, pin);
+    LISA_LOGI(LOG_TAG, "Interrupt triggered on %s pin %d", gpio_dev->name, pin);
 }
 
 int main(int argc, char **argv)

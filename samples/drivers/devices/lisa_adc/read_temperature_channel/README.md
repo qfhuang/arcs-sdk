@@ -32,6 +32,8 @@
 
 ## 预期输出
 
+ARCS EVB：
+
 ```
 [I][sample] === LISA ADC Temperature Sensor Read Example ===
 [I][sample] adc0 device ready
@@ -44,14 +46,28 @@
 ...
 ```
 
+Venusa RD EVB：
+
+```
+[I][sample] === LISA ADC Temperature Sensor Read Example ===
+[I][sample] adc0 device ready
+[I][sample] Temperature sensor channel 7 configured: VDD_IO_AUTO reference, 10-bit resolution
+[I][sample] Start reading temperature sensor (channel 7)...
+
+[I][sample] Temperature: raw=0x28d (653), voltage=0.701465V, temp=24.77 C
+[I][sample] Temperature: raw=0x28e (654), voltage=0.702539V, temp=25.23 C
+[I][sample] Temperature: raw=0x28b (651), voltage=0.699316V, temp=23.86 C
+...
+```
+
 ## 参数说明
 
 - **ARCS 参考电压**: 1.2V（`LISA_ADC_REF_VDD_1V2`）
 - **Venusa 参考电压**: VDD_IO/3（`LISA_ADC_REF_VDD_IO_AUTO`，3.3V VDD_IO 时为 1.1V）
 - **分辨率**: 10-bit（0-1023）
 - **测量范围**: ARCS 为 0-1.2V；Venusa 为 0-VDD_IO/3（3.3V VDD_IO 时为 0-1.1V）
-- **校准温度**: 29.8℃（示例值，需根据实际环境调整）
-- **校准电压**: 0.73125V（示例值，需根据实际测量调整）
+- **ARCS 校准参数**: 29.8℃ / 0.73125V（示例值，需根据实际测量调整）
+- **Venusa 校准参数**: 21.0℃ / 0.692578125V（平台典型值，需根据实际测量调整）
 - **温度计算公式**: `temperature = temp_cal + (temp_cal + 273.15) / voltage_cal × (voltage - voltage_cal)`
 
 ## 核心 API
@@ -72,11 +88,21 @@ lisa_adc_channel_config_t temp_config = {
 };
 lisa_adc_channel_setup(adc_dev, 7, &temp_config);
 
-/* 设置校准参数 */
+/* ARCS EVB 校准参数 */
+#ifdef CONFIG_BOARD_ARCS_EVB
 temp_calibration_t temp_cal = {
     .temp_cal = 29.8f,          // 校准温度
     .voltage_cal = 0.73125f     // 校准点电压
 };
+#endif
+
+/* Venusa RD EVB 校准参数 */
+#ifdef CONFIG_BOARD_VENUSA_RD_EVB
+temp_calibration_t temp_cal = {
+    .temp_cal = 21.0f,              // 校准温度
+    .voltage_cal = 0.692578125f     // 校准点电压
+};
+#endif
 
 /* 读取并计算温度 */
 uint16_t temp_raw = 0;
@@ -94,3 +120,4 @@ float die_temp = calc_temperature(&temp_cal, voltage);
 4. **自热效应**: 芯片工作时会产生热量，测得的温度高于环境温度
 5. **单点校准**: 本示例使用单点校准，精度有限，如需更高精度可使用多点校准
 6. **平台支持**: ARCS / Venusa 均支持内部温度通道 7
+7. **Venusa 校准**: 21.0℃ / 0.692578125V 为典型校准点，量产或高精度场景应使用实际芯片的校准数据

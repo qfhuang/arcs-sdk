@@ -27,7 +27,7 @@
 #include "task.h"
 
 #define RTC_DEVICE "rtc0"
-#define ALARM_DELAY_SECONDS 3
+#define ALARM_DELAY_SECONDS 2
 
 static volatile bool alarm_triggered = false;
 
@@ -65,12 +65,12 @@ int main(int argc, char **argv)
 
     /* 设置当前时间: 2025-01-15 Wednesday 12:00:00 */
     lisa_rtc_time_t time = {
-        .year = 25,     /* 2025 年 */
-        .month = 1,     /* 1 月 */
-        .day = 15,      /* 15 日 */
+        .year = 26,     /* 2025 年 */
+        .month = 7,     /* 1 月 */
+        .day = 28,      /* 15 日 */
         .weekday = LISA_RTC_WEEKDAY_WEDNESDAY,
-        .hour = 12,
-        .minute = 0,
+        .hour = 18,
+        .minute = 35,
         .second = 0
     };
 

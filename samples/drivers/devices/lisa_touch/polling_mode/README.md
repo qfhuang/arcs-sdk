@@ -116,16 +116,26 @@ vTaskDelay(pdMS_TO_TICKS(50));  /* 50ms采样间隔 */
 
 ## 配置说明
 
-在 `prj.conf` 中启用相关驱动：
+在 `prj.conf` 中启用公共驱动：
 
 ```ini
 CONFIG_LISA_DEVICE=y
 CONFIG_LISA_TOUCH_DEVICE=y
-CONFIG_LISA_TOUCH_ARCS_CST328=y    # 启用 CST328 芯片
 CONFIG_LISA_I2C=y
-CONFIG_LISA_I2C0=y
 CONFIG_LISA_GPIO_DEVICE=y
 CONFIG_LISA_GPIOA=y
+```
+
+构建时会根据板型自动合并 `board_configs/<BOARD>.conf`：
+
+```ini
+# board_configs/arcs_evb.conf
+CONFIG_LISA_TOUCH_ARCS_CST328=y
+CONFIG_LISA_I2C0=y
+
+# board_configs/venusa_rd_evb.conf
+CONFIG_LISA_TOUCH_ARCS_FT6236=y
+CONFIG_LISA_I2C1=y
 ```
 
 ## 轮询模式说明

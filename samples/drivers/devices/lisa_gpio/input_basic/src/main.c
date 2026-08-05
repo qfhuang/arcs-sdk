@@ -22,16 +22,26 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
-#define GPIO_DEVICE "gpioa"
-#define INPUT_PIN   23
+
 
 /*
     为满足不同板型示例场景，重定向gpioa设备的pinmux配置
 */
 #ifdef CONFIG_BOARD_ARCS_EVB
+#define GPIO_DEVICE "gpioa"
+#define INPUT_PIN   23
 void lisa_gpioa_pinmux()
 {
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, INPUT_PIN, CSK_IOMUX_FUNC_DEFAULT);
+}
+#endif
+
+#ifdef CONFIG_BOARD_VENUSA_RD_EVB
+#define GPIO_DEVICE "gpiob"
+#define INPUT_PIN   8
+void lisa_gpiob_pinmux()
+{
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, INPUT_PIN, CSK_IOMUX_FUNC_DEFAULT);
 }
 #endif
 

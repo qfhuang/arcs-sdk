@@ -2,7 +2,7 @@
 
 ## 功能说明
 
-演示如何使用 LISA GPIO 驱动控制 LED 闪烁，通过配置引脚为输出模式，周期性输出高低电平实现 LED 的亮灭切换。
+演示如何使用 LISA GPIO 驱动控制 LED 闪烁，通过配置引脚为输出模式，周期性输出高低电平实现 LED 的亮灭切换。示例支持 ARCS EVB 和 Venusa RD EVB，构建时会根据 `BOARD` 选择对应的 GPIO 设备和引脚。
 
 ## 硬件连接
 
@@ -59,6 +59,15 @@ LED is OFF
 ## 关键代码
 
 ```c
+/* 根据板型选择 GPIO 设备和 LED 引脚 */
+#if defined(CONFIG_BOARD_ARCS_EVB)
+#define LED_PIN     9
+#define GPIO_DEVICE "gpiob"
+#elif defined(CONFIG_BOARD_VENUSA_RD_EVB)
+#define LED_PIN     16
+#define GPIO_DEVICE "gpioa"
+#endif
+
 /* 配置为输出模式，初始电平为低 */
 int ret = lisa_gpio_configure(gpio_dev, LED_PIN,
                               LISA_GPIO_OUTPUT | LISA_GPIO_OUTPUT_INIT_LOW);
@@ -76,6 +85,22 @@ while (1) {
 
 ## 配置说明
 
+`prj.conf` 需启用 LISA 设备框架、GPIO 驱动以及两块开发板所用的 GPIOA/GPIOB 设备：
+
+```kconfig
+CONFIG_LISA_DEVICE=y
+CONFIG_LISA_GPIO_DEVICE=y
+CONFIG_LISA_GPIOB=y
+CONFIG_LISA_GPIOA=y
+```
+
+`CONFIG_LISA_GPIOB` 供 ARCS EVB 使用，`CONFIG_LISA_GPIOA` 供 Venusa RD EVB 使用。如果只保留其中一项，切换到另一块开发板时对应的 GPIO 设备不会被编译进固件。
+
+| 开发板 | `BOARD` 值 | 板型宏 | GPIO 设备 | LED 引脚 |
+|----------|--------------|--------|-----------|----------|
+| ARCS EVB | `arcs_evb` | `CONFIG_BOARD_ARCS_EVB` | `gpiob` | PB09 |
+| Venusa RD EVB | `venusa_rd_evb` | `CONFIG_BOARD_VENUSA_RD_EVB` | `gpioa` | PA16 |
+
 ### GPIO 输出模式配置
 
 - **`LISA_GPIO_OUTPUT`**: 配置引脚为输出模式
@@ -92,3 +117,4 @@ while (1) {
 1. **限流电阻**：外接 LED 时必须串联限流电阻，防止电流过大损坏引脚或 LED
 2. **电流能力**：GPIO 引脚输出电流有限（通常为 4-8mA），确保 LED 工作电流在允许范围内
 3. **电压兼容**：确认 LED 的正向电压与引脚输出电压兼容
+4. **板型选择**：编译时的 `BOARD` 必须与实际开发板一致，切换板型时应使用 `-C` 清理旧的构建配置

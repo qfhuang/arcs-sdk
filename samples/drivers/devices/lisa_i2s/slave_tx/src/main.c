@@ -20,14 +20,17 @@
 #define TAG "main"
 #include <lisa_log.h>
 
+#if CONFIG_LISA_I2S0
 #define I2S_DEVICE  "i2s0"
+#endif
+
+#if CONFIG_LISA_I2S1
+#define I2S_DEVICE  "i2s1"
+#endif
 
 #define BLOCK_SIZE     1024
 
-#define I2S0_BCK    CSK_IOMUX_PAD_A, 12, 9
-#define I2S0_LRCK   CSK_IOMUX_PAD_A, 13, 9
-#define I2S0_DIN    CSK_IOMUX_PAD_A, 14, 9
-#define I2S0_DOUT   CSK_IOMUX_PAD_A, 15, 9
+
 
 static uint8_t tx_buffer[BLOCK_SIZE];
 
@@ -35,6 +38,40 @@ static uint8_t tx_buffer[BLOCK_SIZE];
  * @brief 为满足不同板型示例场景，重定向i2s设备的pinmux配置
  */
 #ifdef CONFIG_BOARD_ARCS_EVB
+#if CONFIG_LISA_I2S0
+#define I2S0_BCK    CSK_IOMUX_PAD_A, 12, 9
+#define I2S0_LRCK   CSK_IOMUX_PAD_A, 13, 9
+#define I2S0_DIN    CSK_IOMUX_PAD_A, 14, 9
+#define I2S0_DOUT   CSK_IOMUX_PAD_A, 15, 9
+void lisa_i2s0_pinmux()
+{
+    IOMuxManager_PinConfigure(I2S0_LRCK);   // LRCK (FS, WS)
+    IOMuxManager_PinConfigure(I2S0_BCK);    // BCK
+    IOMuxManager_PinConfigure(I2S0_DOUT);   // DOUT
+    IOMuxManager_PinConfigure(I2S0_DIN);    // DIN
+}
+#endif
+#endif
+
+#if CONFIG_LISA_I2S1
+#define I2S1_BCK    CSK_IOMUX_PAD_A, 12, 10
+#define I2S1_LRCK   CSK_IOMUX_PAD_A, 13, 10
+#define I2S1_DIN    CSK_IOMUX_PAD_A, 14, 10
+#define I2S1_DOUT   CSK_IOMUX_PAD_A, 15, 10
+void lisa_i2s1_pinmux()
+{
+    IOMuxManager_PinConfigure(I2S1_LRCK);   // LRCK (FS, WS)
+    IOMuxManager_PinConfigure(I2S1_BCK);    // BCK
+    IOMuxManager_PinConfigure(I2S1_DOUT);   // DOUT
+    IOMuxManager_PinConfigure(I2S1_DIN);    // DIN
+}
+#endif
+#ifdef CONFIG_BOARD_VENUSA_RD_EVB
+#define I2S0_BCK    CSK_IOMUX_PAD_A, 4, 9
+#define I2S0_LRCK   CSK_IOMUX_PAD_A, 5, 9
+#define I2S0_DIN    CSK_IOMUX_PAD_A, 6, 9
+#define I2S0_DOUT   CSK_IOMUX_PAD_A, 7, 9
+
 void lisa_i2s0_pinmux()
 {
     IOMuxManager_PinConfigure(I2S0_LRCK);   // LRCK (FS, WS)

@@ -18,6 +18,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #if CONFIG_LISA_PM
 #include "lisa_pm.h"
@@ -679,7 +680,7 @@ static int venusa_gpt_timer_deinit(void)
 
     if (priv->gpt_handler) {
         HAL_GPT_PowerControl(priv->gpt_handler, CSK_POWER_OFF);
-        HAL_GPT_Uninitialize(priv->gpt_handler);
+        // HAL_GPT_Uninitialize(priv->gpt_handler);
     }
 
     if (priv->mutex) {

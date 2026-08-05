@@ -35,23 +35,33 @@
 #define CIRC_BUF_COUNT    2     /* Ping-Pong 缓冲区数量 */
 #define CIRC_BUF_SIZE     APP_RX_BUF_SIZE   /* 每个循环缓冲区大小 */
 
+
+
+/*
+    为满足不同板型示例场景，重定向uart设备的pinmux配置
+*/
+#ifdef CONFIG_BOARD_ARCS_EVB
 /* UART1 引脚: PB2=TX, PB3=RX */
 #define UART1_TX_PAD   CSK_IOMUX_PAD_B
 #define UART1_TX_PIN   2
 #define UART1_RX_PAD   CSK_IOMUX_PAD_B
 #define UART1_RX_PIN   3
 #define UART1_FUNC     CSK_IOMUX_FUNC_ALTER3
+#endif
+#ifdef CONFIG_BOARD_VENUSA_RD_EVB
+/* UART1 引脚: PA4=TX, PA5=RX */
+#define UART1_TX_PAD   CSK_IOMUX_PAD_A
+#define UART1_TX_PIN   4
+#define UART1_RX_PAD   CSK_IOMUX_PAD_A
+#define UART1_RX_PIN   5
+#define UART1_FUNC     CSK_IOMUX_FUNC_ALTER3
+#endif
 
-/*
-    为满足不同板型示例场景，重定向uart设备的pinmux配置
-*/
-#ifdef CONFIG_BOARD_ARCS_EVB
 void lisa_uart1_pinmux()
 {
     IOMuxManager_PinConfigure(UART1_TX_PAD, UART1_TX_PIN, UART1_FUNC);
     IOMuxManager_PinConfigure(UART1_RX_PAD, UART1_RX_PIN, UART1_FUNC);
 }
-#endif
 
 static uint8_t rx_buffer[APP_RX_BUF_SIZE];
 

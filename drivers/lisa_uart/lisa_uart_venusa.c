@@ -468,13 +468,6 @@ static void uart_hal_event_callback(uint32_t event, void *workspace)
                       rx_count, circ->active_idx, circ->ready_idx,
                       circ->buffers_len[0], circ->buffers_len[1]);
 
-            /* Cache invalidate (DMA 模式) */
-#if CONFIG_DCACHE_ENABLE
-            if (priv->current_config.transfer_mode == LISA_UART_TRANSFER_MODE_DMA) {
-                dcache_invalidate_range((uint32_t)circ->buffers[circ->active_idx],
-                                        (uint32_t)circ->buffers[circ->active_idx] + rx_count);
-            }
-#endif
 
             /* 记录当前 active_idx 缓冲区的接收长度 (不带空闲标志) */
             circ->buffers_len[circ->active_idx] = rx_count;
@@ -507,8 +500,8 @@ static void uart_hal_event_callback(uint32_t event, void *workspace)
 
 #if CONFIG_DCACHE_ENABLE
             if (priv->current_config.transfer_mode == LISA_UART_TRANSFER_MODE_DMA) {
-                dcache_invalidate_range((uint32_t)circ->buffers[next_idx],
-                                        (uint32_t)circ->buffers[next_idx] + circ->buffer_size);
+                HAL_InvalidateDCache_by_Addr((uint32_t *)circ->buffers[next_idx], circ->buffer_size);
+                __DSB();
             }
 #endif
 
@@ -544,13 +537,6 @@ static void uart_hal_event_callback(uint32_t event, void *workspace)
                  */
                 UART_Control(priv->hal_handler, CSK_UART_ABORT_RECEIVE, 1);
 
-                /* Cache invalidate (DMA 模式) */
-#if CONFIG_DCACHE_ENABLE
-                if (priv->current_config.transfer_mode == LISA_UART_TRANSFER_MODE_DMA) {
-                    dcache_invalidate_range((uint32_t)circ->buffers[circ->active_idx],
-                                            (uint32_t)circ->buffers[circ->active_idx] + rx_count);
-                }
-#endif
 
                 /* 记录当前 active_idx 缓冲区的接收长度，并设置空闲标志 */
                 circ->buffers_len[circ->active_idx] = rx_count | BUFFER_IDLE_FLAG;
@@ -577,8 +563,9 @@ static void uart_hal_event_callback(uint32_t event, void *workspace)
 
 #if CONFIG_DCACHE_ENABLE
                 if (priv->current_config.transfer_mode == LISA_UART_TRANSFER_MODE_DMA) {
-                    dcache_invalidate_range((uint32_t)circ->buffers[next_idx],
-                                            (uint32_t)circ->buffers[next_idx] + circ->buffer_size);
+                    /* 当前代码：仅在即将复用下一个空闲 DMA 缓冲区前同步 cache。 */
+                    HAL_InvalidateDCache_by_Addr((uint32_t *)circ->buffers[next_idx], circ->buffer_size);
+                    __DSB();
                 }
 #endif
 
@@ -864,7 +851,7 @@ static int arcs_uart_write_sync(lisa_device_t *dev, const uint8_t *buf, uint32_t
                       (uint32_t)aligned_buf, aligned_len);
         }
 
-        dcache_flush_range((uint32_t)send_buf, (uint32_t)send_buf + aligned_len);
+        HAL_FlushDCache_by_Addr((uint32_t *)send_buf, aligned_len);
     }
 #endif
 
@@ -932,7 +919,8 @@ static int arcs_uart_read_sync(lisa_device_t *dev, uint8_t *buf, uint32_t len, u
 #if CONFIG_DCACHE_ENABLE
         if (priv->current_config.transfer_mode == LISA_UART_TRANSFER_MODE_DMA) {
             CHECK_DMA_BUFFER_ALIGNMENT(buf, len, "read_sync");
-            dcache_invalidate_range((uint32_t)buf, (uint32_t)buf + len);
+            HAL_InvalidateDCache_by_Addr((uint32_t *)buf, len);
+            __DSB();
         }
 #endif
 
@@ -952,11 +940,6 @@ static int arcs_uart_read_sync(lisa_device_t *dev, uint8_t *buf, uint32_t len, u
 
         uint32_t rx_count = UART_GetRxCount(priv->hal_handler);
 
-#if CONFIG_DCACHE_ENABLE
-        if (priv->current_config.transfer_mode == LISA_UART_TRANSFER_MODE_DMA) {
-            dcache_invalidate_range((uint32_t)buf, (uint32_t)buf + rx_count);
-        }
-#endif
 
         return rx_count;
     }
@@ -996,7 +979,7 @@ static int arcs_uart_read_sync(lisa_device_t *dev, uint8_t *buf, uint32_t len, u
             uint32_t available = buf_len - circ->read_offset;
             uint32_t copy_len = (remaining < available) ? remaining : available;
 
-            /* 复制数据 */
+            /* 复制数据。Venusa DMA 完成后保留 cache 中的 DMA 新数据。 */
             memcpy(buf + total_read, circ->buffers[circ->ready_idx] + circ->read_offset, copy_len);
 
             total_read += copy_len;
@@ -1343,7 +1326,11 @@ static int arcs_uart_rx_enable(lisa_device_t *dev)
     /* Cache invalidate (DMA 模式) */
 #if CONFIG_DCACHE_ENABLE
     if (priv->current_config.transfer_mode == LISA_UART_TRANSFER_MODE_DMA) {
-        dcache_invalidate_range((uint32_t)circ->buffers[0], (uint32_t)circ->buffers[0] + circ->buffer_size);
+        /* 当前代码：启动 DMA 前同步所有循环缓冲区，避免复用旧 cache。 */
+        for (uint32_t i = 0; i < circ->buffer_count; i++) {
+            HAL_InvalidateDCache_by_Addr((uint32_t *)circ->buffers[i], circ->buffer_size);
+            __DSB();
+        }
     }
 #endif
 
@@ -1473,7 +1460,7 @@ static int arcs_uart_write_async(lisa_device_t *dev, const uint8_t *buf, uint32_
                       (uint32_t)aligned_buf, aligned_len);
         }
 
-        dcache_flush_range((uint32_t)send_buf, (uint32_t)send_buf + aligned_len);
+        HAL_FlushDCache_by_Addr((uint32_t *)send_buf, aligned_len);
     }
 #endif
 

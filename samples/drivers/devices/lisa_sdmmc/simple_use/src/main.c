@@ -30,6 +30,14 @@
 /* Use an offset to avoid overwriting filesystem area, similar to driver tests */
 #define TEST_SECTOR_START   2048
 
+
+/* Aligned buffer for DMA operations */
+static uint8_t buffer[SECTOR_SIZE] __attribute__((aligned(64)));
+
+/*
+    为满足不同板型示例场景，重定向sdmmc设备的pinmux配置
+*/
+#ifdef CONFIG_BOARD_ARCS_EVB
 /* SDMMC 引脚定义 (根据硬件原理图配置) */
 #define SDMMC_CLK_PAD       CSK_IOMUX_PAD_A
 #define SDMMC_CLK_PIN       6
@@ -44,14 +52,6 @@
 #define SDMMC_DAT3_PAD      CSK_IOMUX_PAD_A
 #define SDMMC_DAT3_PIN      8
 #define SDMMC_FUNC          CSK_IOMUX_FUNC_ALTER15
-
-/* Aligned buffer for DMA operations */
-static uint8_t buffer[SECTOR_SIZE] __attribute__((aligned(64)));
-
-/*
-    为满足不同板型示例场景，重定向sdmmc设备的pinmux配置
-*/
-#ifdef CONFIG_BOARD_ARCS_EVB
 void lisa_sdio_pinmux()
 {
     IOMuxManager_PinConfigure(SDMMC_CLK_PAD, SDMMC_CLK_PIN, SDMMC_FUNC);
@@ -62,6 +62,7 @@ void lisa_sdio_pinmux()
     IOMuxManager_PinConfigure(SDMMC_DAT3_PAD, SDMMC_DAT3_PIN, SDMMC_FUNC);
 }
 #endif
+
 
 int main(int argc, char **argv)
 {
@@ -96,7 +97,7 @@ int main(int argc, char **argv)
     LISA_LOGI(LOG_TAG, "  Total size:   %llu MB",
               (uint64_t)sector_count * sector_size / (1024 * 1024));
 
-    uint8_t test_data[] = {0x01, 0x02, 0x03, 0x04};
+    uint8_t test_data[] = {0x01, 0x02, 0x03, 0x34};
 
     ret = lisa_sdmmc_write(sdmmc, test_data, TEST_SECTOR_START, 1);
     if (ret != LISA_DEVICE_OK) {
@@ -120,6 +121,7 @@ int main(int argc, char **argv)
     }
 
     LISA_LOGI(LOG_TAG, "LISA SDMMC Sample OK");
+
     return 0;
 }
 

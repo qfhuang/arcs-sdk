@@ -14,8 +14,8 @@
 1. 初始化 ADC 设备
 2. 配置板级 ADC 引脚为模拟输入（ARCS EVB: PB04，Venusa RD EVB: PB03）
 3. 查询 ADC 平台能力并检查目标参考电压
-4. 配置 ADC 通道2参数（ARCS: 3.6V；Venusa: VDD_IO/3 + 3倍缓冲）
-5. 循环读取 ADC 通道2的原始值并转换为电压值
+4. 配置 ADC 通道参数（ARCS 通道2: 3.6V；Venusa 通道2: VDD_IO/3 + 3倍缓冲）
+5. 循环读取对应 ADC 通道的原始值并转换为电压值
 
 ## 编译
 
@@ -31,6 +31,8 @@
 
 ## 预期输出
 
+ARCS EVB：
+
 ```
 [I][sample] === LISA ADC read example ===
 [I][sample] adc0 device ready
@@ -41,6 +43,21 @@
 [I][sample] Channel 2: raw=0x0123 ( 291), voltage=1022 mV
 [I][sample] Channel 2: raw=0x0125 ( 293), voltage=1029 mV
 [I][sample] Channel 2: raw=0x0124 ( 292), voltage=1025 mV
+...
+```
+
+Venusa RD EVB：
+
+```
+[I][sample] === LISA ADC read example ===
+[I][sample] adc0 device ready
+[I][sample] Capabilities: channels=0x000000c7, references=0x0000006c, default=2
+[I][sample] Channel 2 configured: VDD_IO/3 with 3x buffer reference, 10-bit resolution
+[I][sample] Start reading ADC channel 2...
+
+[I][sample] Channel 2: raw=0x0123 ( 291), voltage= 937 mV
+[I][sample] Channel 2: raw=0x0125 ( 293), voltage= 944 mV
+[I][sample] Channel 2: raw=0x0124 ( 292), voltage= 941 mV
 ...
 ```
 

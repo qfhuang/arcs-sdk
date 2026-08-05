@@ -1,7 +1,8 @@
 tests:
   samples.lisa_pwm_output:
-    programmer: arcs
-    runner: uart
+    platform:
+      - arcs_evb
+      - venusa_rd_evb
     log_analyzer:
       type: "regex"
       pattern: "PWM enabled: 5kHz, 50% duty cycle"

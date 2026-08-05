@@ -25,6 +25,13 @@
 #include "task.h"
 
 #define SPI0_DEVICE         "spi0"
+#define SPI1_DEVICE         "spi1"
+
+/*
+ * SPI0/SPI1 are connected together by jumpers in this master/slave sample.
+ * Keep pin assignments explicit per board: using a generic #else here would
+ * silently apply the ARCS EVB pins to any future board.
+ */
 #if defined(CONFIG_BOARD_VENUSA_RD_EVB)
 #define SPI0_CLK_PAD        CSK_IOMUX_PAD_A
 #define SPI0_CLK_PIN        16
@@ -41,7 +48,6 @@
 #define SPI0_CS_PIN         17
 #define SPI0_CS_FUNC        CSK_IOMUX_FUNC_ALTER5
 
-#define SPI1_DEVICE         "spi1"
 #define SPI1_CLK_PAD        CSK_IOMUX_PAD_A
 #define SPI1_CLK_PIN        22
 #define SPI1_CLK_FUNC       CSK_IOMUX_FUNC_ALTER6
@@ -56,7 +62,7 @@
 #define SPI1_CS_PAD         CSK_IOMUX_PAD_A
 #define SPI1_CS_PIN         21
 #define SPI1_CS_FUNC        CSK_IOMUX_FUNC_ALTER6
-#else
+#elif defined(CONFIG_BOARD_ARCS_EVB)
 #define SPI0_CLK_PAD        CSK_IOMUX_PAD_A
 #define SPI0_CLK_PIN        15
 #define SPI0_CLK_FUNC       CSK_IOMUX_FUNC_ALTER5
@@ -72,7 +78,6 @@
 #define SPI0_CS_PIN         12
 #define SPI0_CS_FUNC        CSK_IOMUX_FUNC_ALTER5
 
-#define SPI1_DEVICE         "spi1"
 #define SPI1_CLK_PAD        CSK_IOMUX_PAD_A
 #define SPI1_CLK_PIN        25
 #define SPI1_CLK_FUNC       CSK_IOMUX_FUNC_ALTER6
@@ -87,7 +92,10 @@
 #define SPI1_CS_PAD         CSK_IOMUX_PAD_A
 #define SPI1_CS_PIN         22
 #define SPI1_CS_FUNC        CSK_IOMUX_FUNC_ALTER6
+#else
+#error "lisa_spi master_slave sample has no SPI0/SPI1 pin map for this board"
 #endif
+
 
 static lisa_semaphore_t *tx_complete_sem = NULL;
 static lisa_semaphore_t *slave_transfer_complete_sem = NULL;

@@ -172,6 +172,12 @@ static int audio_ioctl(lisa_device_t *dev, uint8_t cmd, void *arg)
             }
             lisa_mutex_lock(priv->mutex, -1);
             priv->phase_comp = *(lisa_audio_phase_compensation_t *)arg;
+            priv->record_drop_samples = 0;
+            priv->pending_record_drops = 0;
+#if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
+            priv->echo_drop_samples = 0;
+            priv->pending_echo_drops = 0;
+#endif
             lisa_mutex_unlock(priv->mutex);
             return LISA_DEVICE_OK;
 
@@ -258,6 +264,27 @@ static const lisa_audio_api_t audio_api = {
 
 static lisa_audio_priv_t audio_priv = { 0 };
 
+/* Consume the requested number of leading samples without dropping the rest of the DMA block. */
+static bool audio_consume_phase_skip(internal_audio_event_t *event,
+                                     uint16_t target,
+                                     uint32_t *dropped)
+{
+    if (!event || !event->buffer || event->samples == 0 || *dropped >= target) {
+        return false;
+    }
+
+    uint32_t remaining = (uint32_t)target - *dropped;
+    if (remaining >= event->samples) {
+        *dropped += event->samples;
+        return true;
+    }
+
+    event->buffer = (uint8_t *)event->buffer + remaining * sizeof(int16_t);
+    event->samples -= remaining;
+    *dropped = target;
+    return false;
+}
+
 int audio_submit_event_from_isr(internal_audio_event_t *event)
 {
     int ret = 0;
@@ -273,8 +300,9 @@ int audio_submit_event_from_isr(internal_audio_event_t *event)
             return 0;
         }
 
-        if(audio_priv.phase_comp.record_skip_samples > audio_priv.record_drop_samples){
-            audio_priv.record_drop_samples += event->samples;
+        if (audio_consume_phase_skip(event,
+                                     audio_priv.phase_comp.record_skip_samples,
+                                     &audio_priv.record_drop_samples)) {
             return 0;
         }
             /* Send to target queue */
@@ -299,8 +327,9 @@ int audio_submit_event_from_isr(internal_audio_event_t *event)
             return 0;
         }
 
-        if(audio_priv.phase_comp.echo_skip_samples > audio_priv.echo_drop_samples){
-            audio_priv.echo_drop_samples += event->samples;
+        if (audio_consume_phase_skip(event,
+                                     audio_priv.phase_comp.echo_skip_samples,
+                                     &audio_priv.echo_drop_samples)) {
             return 0;
         }
 

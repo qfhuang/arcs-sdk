@@ -2,7 +2,7 @@
 
 ## 功能说明
 
-演示如何使用 GPIO 中断功能实现事件驱动的引脚状态检测，通过配置下降沿中断，在引脚电平由高变低时自动触发中断回调，无需 CPU 轮询，降低功耗。
+演示如何使用 GPIO 中断功能实现事件驱动的引脚状态检测，通过配置下降沿中断，在引脚电平由高变低时自动触发中断回调，无需 CPU 轮询，降低功耗。示例支持 ARCS EVB 和 Venusa RD EVB，构建时会根据 `BOARD` 选择对应的中断引脚。
 
 ### 新特性
 
@@ -13,9 +13,10 @@
 
 ## 硬件连接
 
-- **PA23**: GPIO 输入引脚（配置为上拉输入，下降沿中断）
+- **ARCS EVB PA23**: GPIO 输入引脚（配置为上拉输入，下降沿中断）
+- **Venusa RD EVB PA13**: GPIO 输入引脚（配置为上拉输入，下降沿中断）
 
-可通过外接按钮连接 PA23 引脚到 GND，按下按钮时引脚电平由高变低，触发下降沿中断。
+可通过外接按钮将当前板型的中断引脚与 GND 连接。按下按钮或将引脚稳定接地时，引脚电平由高变低，触发下降沿中断。
 
 ## 使用场景
 
@@ -23,10 +24,10 @@
 
 ## 示例步骤
 
-1. 获取 GPIOA 设备
-2. 配置 PA23 引脚为输入模式，启用上拉电阻
+1. 根据板型获取 GPIOA 设备和对应的中断引脚（ARCS EVB 使用 PA23，Venusa RD EVB 使用 PA13）
+2. 配置板型对应的引脚为输入模式，启用上拉电阻
 3. 配置下降沿中断，设置中断回调函数
-4. 使能 PA23 引脚中断
+4. 使能板型对应的引脚中断
 5. 等待中断触发（主循环进入低功耗等待）
 6. 中断触发时执行回调函数，打印日志并禁用中断
 
@@ -44,12 +45,24 @@
 
 ## 预期输出
 
-```
+**ARCS EVB 终端输出：**
+
+```text
 === LISA GPIO interrupt example ===
 Waiting for interrupt...
 Waiting for interrupt...
 Interrupt triggered on gpioa pin 23
 Waiting for interrupt...
+...
+```
+
+**Venusa RD EVB 终端输出：**
+
+```text
+=== LISA GPIO interrupt example ===
+Waiting for interrupt...
+Waiting for interrupt...
+Interrupt triggered on gpioa pin 13
 Waiting for interrupt...
 ...
 ```
@@ -85,14 +98,23 @@ GPIO 中断支持多种触发模式，可根据应用场景选择：
 ## 关键代码
 
 ```c
+/* 根据板型选择 GPIO 设备和中断引脚 */
+#if defined(CONFIG_BOARD_ARCS_EVB)
+#define GPIO_DEVICE "gpioa"
+#define GPIO_PIN    23
+#elif defined(CONFIG_BOARD_VENUSA_RD_EVB)
+#define GPIO_DEVICE "gpioa"
+#define GPIO_PIN    13
+#endif
+
 /* 中断回调函数 */
 static void button_irq_callback(uint32_t pin, void *user_data)
 {
     lisa_device_t *gpio_dev = (lisa_device_t *)user_data;
-    LISA_LOGI(LOG_TAG, "Interrupt triggered on %s pin %d", gpio_dev->name, pin);
 
     /* 处理完中断后禁用中断，防止重复触发 */
     lisa_gpio_disable_irq(gpio_dev, pin);
+    LISA_LOGI(LOG_TAG, "Interrupt triggered on %s pin %d", gpio_dev->name, pin);
 }
 
 /* 配置为输入模式，启用上拉 */
@@ -110,6 +132,21 @@ ret = lisa_gpio_enable_irq(gpio_dev, GPIO_PIN);
 ```
 
 ## 配置说明
+
+公共的 `prj.conf` 启用 LISA 设备框架和 GPIOA 驱动：
+
+```kconfig
+CONFIG_LISA_DEVICE=y
+CONFIG_LISA_GPIO_DEVICE=y
+CONFIG_LISA_GPIOA=y
+```
+
+`sample.yaml` 中已配置 `arcs_evb` 和 `venusa_rd_evb` 两个测试平台。构建时根据 `BOARD` 宏选择引脚，两块开发板均使用 GPIOA，无需额外的板型专用 GPIO 配置。
+
+| 开发板 | `BOARD` 值 | 板型宏 | GPIO 设备 | 中断引脚 |
+|----------|--------------|--------|-----------|------------|
+| ARCS EVB | `arcs_evb` | `CONFIG_BOARD_ARCS_EVB` | `gpioa` | PA23 |
+| Venusa RD EVB | `venusa_rd_evb` | `CONFIG_BOARD_VENUSA_RD_EVB` | `gpioa` | PA13 |
 
 ### 中断回调函数
 
@@ -136,6 +173,6 @@ lisa_gpio_configure_irq(gpio_dev, GPIO_PIN,
 
 1. **回调上下文**：中断回调函数在中断上下文中执行，应尽快返回，避免耗时操作
 2. **中断嵌套**：避免在回调函数中执行可能引发中断嵌套的操作
-3. **禁用中断**：示例中在回调函数中禁用中断，防止重复触发。实际应用中可根据需求决定是否禁用
+3. **禁用中断**：示例中在回调函数开始时禁用中断，因此每次启动后只处理一次中断。如需再次触发，应在完成事件处理和去抖后重新使能中断
 4. **线程安全**：如需在回调中访问共享资源，注意使用合适的同步机制
-5. **去抖动**：按键等机械触点可能产生抖动，建议在应用层实现软件去抖动
+5. **去抖动**：按键或飞线手动短接 GND 时可能因机械触点不稳定产生多个下降沿，建议使用稳定连接，并在需要持续使能中断的应用中增加软件去抖

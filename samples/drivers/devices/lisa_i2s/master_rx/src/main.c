@@ -18,15 +18,22 @@
 
 #define I2S_DEVICE  "i2s0"
 
-#define I2S0_BCK    CSK_IOMUX_PAD_A, 12, 9
-#define I2S0_LRCK   CSK_IOMUX_PAD_A, 13, 9
-#define I2S0_DIN    CSK_IOMUX_PAD_A, 14, 9
-#define I2S0_DOUT   CSK_IOMUX_PAD_A, 15, 9
-
 /*
     为满足不同板型示例场景，重定向i2s设备的pinmux配置
 */
 #ifdef CONFIG_BOARD_ARCS_EVB
+#define I2S0_BCK    CSK_IOMUX_PAD_A, 12, 9
+#define I2S0_LRCK   CSK_IOMUX_PAD_A, 13, 9
+#define I2S0_DIN    CSK_IOMUX_PAD_A, 14, 9
+#define I2S0_DOUT   CSK_IOMUX_PAD_A, 15, 9
+#endif
+
+#ifdef CONFIG_BOARD_VENUSA_RD_EVB
+#define I2S0_BCK    CSK_IOMUX_PAD_A, 4, 9
+#define I2S0_LRCK   CSK_IOMUX_PAD_A, 5, 9
+#define I2S0_DIN    CSK_IOMUX_PAD_A, 6, 9
+#define I2S0_DOUT   CSK_IOMUX_PAD_A, 7, 9
+#endif
 void lisa_i2s0_pinmux()
 {
     IOMuxManager_PinConfigure(I2S0_LRCK);   // LRCK (FS, WS)
@@ -34,7 +41,8 @@ void lisa_i2s0_pinmux()
     IOMuxManager_PinConfigure(I2S0_DOUT);   // DOUT
     IOMuxManager_PinConfigure(I2S0_DIN);    // DIN
 }
-#endif
+
+
 
 static void i2s_event_callback(lisa_i2s_event_t event, void *user_data)
 {

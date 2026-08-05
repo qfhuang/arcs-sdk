@@ -26,32 +26,41 @@
 #include "lisa_device.h"
 #include "lisa_i2c.h"
 #include "IOMuxManager.h"
-#include "arcs_ap.h"
 #include "pinmux.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
 
-#define I2C_DEVICE       "i2c0"
-#define IIC0_GPIO_SCL    23
-#define IIC0_GPIO_SDA    22
-
 /* 示例设备地址（用于演示，实际使用时需根据设备手册修改） */
 #define DEVICE_ADDR      0x50
 
-/*
-    为满足不同板型示例场景，重定向 I2C0 设备的 pinmux 配置
-    
-    注意：此重定向会覆盖 boards/arcs_evb/pinmux.c 中的默认实现（使用 weak 符号机制）
-    - 默认实现仅配置了 PA23 (SCL)，缺少 PA22 (SDA) 配置
-    - 示例中需要完整配置 I2C0 的 SDA 和 SCL 引脚（PA22=SDA, PA23=SCL，功能码 8）
-*/
-#ifdef CONFIG_BOARD_ARCS_EVB
+/* 按板型重定向对应 I2C 控制器的 pinmux 配置。 */
+#if defined(CONFIG_BOARD_ARCS_EVB)
+#define I2C_DEVICE       "i2c0"
+#define I2C_LOG_NAME     "I2C0"
+#define I2C_LOG_PORT     "PA"
+#define IIC0_GPIO_SCL    23
+#define IIC0_GPIO_SDA    22
+
 void lisa_i2c0_pinmux()
 {
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, IIC0_GPIO_SDA, CSK_IOMUX_FUNC_ALTER8);
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, IIC0_GPIO_SCL, CSK_IOMUX_FUNC_ALTER8);
 }
+#elif defined(CONFIG_BOARD_VENUSA_RD_EVB)
+#define I2C_DEVICE       "i2c1"
+#define I2C_LOG_NAME     "I2C1"
+#define I2C_LOG_PORT     "PB"
+#define IIC1_GPIO_SCL    2
+#define IIC1_GPIO_SDA    1
+
+void lisa_i2c1_pinmux()
+{
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, IIC1_GPIO_SDA, CSK_IOMUX_FUNC_ALTER8);
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, IIC1_GPIO_SCL, CSK_IOMUX_FUNC_ALTER8);
+}
+#else
+#error "lisa_i2c_basic_write_read supports only arcs_evb and venusa_rd_evb"
 #endif
 
 /**
@@ -148,8 +157,16 @@ int main(int argc, char **argv)
 {
     LISA_LOGI(LOG_TAG, "=== LISA I2C basic write/read example ===");
 
-    /* I2C0 引脚复用配置已由驱动初始化时自动完成（调用示例中重写的 lisa_i2c0_pinmux） */
-    LISA_LOGI(LOG_TAG, "I2C0 SDA@PA%02d / SCL@PA%02d configured", IIC0_GPIO_SDA, IIC0_GPIO_SCL);
+    /* 引脚复用配置已由驱动初始化时自动完成（调用上方对应的 pinmux 重写函数）。 */
+#if defined(CONFIG_BOARD_ARCS_EVB)
+    LISA_LOGI(LOG_TAG, "%s SDA@%s%02d / SCL@%s%02d configured",
+              I2C_LOG_NAME, I2C_LOG_PORT, IIC0_GPIO_SDA,
+              I2C_LOG_PORT, IIC0_GPIO_SCL);
+#elif defined(CONFIG_BOARD_VENUSA_RD_EVB)
+    LISA_LOGI(LOG_TAG, "%s SDA@%s%02d / SCL@%s%02d configured",
+              I2C_LOG_NAME, I2C_LOG_PORT, IIC1_GPIO_SDA,
+              I2C_LOG_PORT, IIC1_GPIO_SCL);
+#endif
 
     /* 获取 I2C 设备 */
     lisa_device_t *i2c_dev = lisa_device_get(I2C_DEVICE);
@@ -195,4 +212,3 @@ int main(int argc, char **argv)
     
     return 0;
 }
-

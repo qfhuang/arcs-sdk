@@ -72,10 +72,18 @@ int main(int argc, char **argv)
      * - temp_cal: 校准时的环境温度，需考虑芯片自热效应
      * - voltage_cal: 校准温度下测得的传感器电压值
      */
+     #ifdef CONFIG_BOARD_ARCS_EVB
     temp_calibration_t temp_cal = {
         .temp_cal = 29.8f,          // 校准温度
         .voltage_cal = 0.73125f // 校准点传感器电压 (V)
     };
+    #endif
+    #ifdef CONFIG_BOARD_VENUSA_RD_EVB
+    temp_calibration_t temp_cal = {
+      .temp_cal = 21.0f,
+      .voltage_cal = 0.692578125f,
+    };
+    #endif
 
     LISA_LOGI(LOG_TAG, "Start reading temperature sensor (channel %d)...\n\n", ADC_CHANNEL_TEMP);
 

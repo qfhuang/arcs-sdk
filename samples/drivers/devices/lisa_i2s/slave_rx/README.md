@@ -4,15 +4,27 @@
 
 演示如何使用 I2S 从模式接收音频数据。从设备接收主设备产生的时钟信号（BCK 和 LRCK），并通过 DIN 引脚接收数据。
 
+示例支持 ARCS EVB 和 Venusa RD EVB，构建时会根据 `BOARD` 选择对应的 I2S 设备、引脚、内部 SRAM 堆大小和 DMA 缓冲模式。
+
 配置为标准 I2S 协议，16kHz 采样率、16位数据宽度、立体声模式。
 
 ## 硬件连接
+
+### ARCS EVB
 
 - **PA12**: I2S1_BCK（位时钟输入，由主设备提供）
 - **PA13**: I2S1_LRCK（帧时钟/字选择输入，由主设备提供）
 - **PA14**: I2S1_DIN（数据输入）
 
 使用I2S1驱动，连接到外部 I2S 主设备。从设备必须连接到主设备才能正常工作。
+
+### Venusa RD EVB
+
+- **PA4**: I2S0_BCK（位时钟输入，由主设备提供）
+- **PA5**: I2S0_LRCK（帧时钟/字选择输入，由主设备提供）
+- **PA6**: I2S0_DIN（数据输入）
+
+使用 I2S0 驱动，将 BCK、LRCK、DIN 和 GND 连接到外部 I2S 主设备。示例同时配置了 PA7 作为 I2S0_DOUT，从模式接收场景无需连接该引脚。
 
 ## 使用场景
 
@@ -30,10 +42,22 @@
 5. 启动 I2S 接收
 6. 创建接收任务，循环接收数据并与预期数据比对
 
+Venusa RD EVB 的执行步骤相同，但使用 I2S0 设备；板型对应的设备和引脚由 `board_configs/venusa_rd_evb.conf` 与 `CONFIG_BOARD_VENUSA_RD_EVB` 自动选择。
+
 ## 编译
 
 ```{eval-rst}
 .. include:: /sample_build.rst
+```
+
+在 SDK 根目录使用以下命令选择目标板型：
+
+```bash
+# ARCS EVB
+./build.sh -C -S samples/drivers/devices/lisa_i2s/slave_rx -DBOARD=arcs_evb
+
+# Venusa RD EVB
+./build.sh -C -S samples/drivers/devices/lisa_i2s/slave_rx -DBOARD=venusa_rd_evb
 ```
 
 ## 烧录
@@ -78,6 +102,20 @@ I/main            [1034:42:46.661 1 main] [0] 0 [1] 1 [2] 2 [3] 3
 ...
 ```
 
+**Venusa RD EVB 终端输出：**
+
+Venusa RD EVB 正常接收时的应用层关键日志与 ARCS EVB 一致：
+
+```text
+I/main            LISA I2S SLAVE RX Example
+I/main            RX completed
+I/main            Received 1024 bytes data
+I/main            [0] 0 [1] 1 [2] 2 [3] 3
+[4] 4 [5] 5 [6] 6 [7] 7
+```
+
+如果外部 I2S 主设备尚未输出 BCK、LRCK 和数据，`lisa_i2s_read()` 会在等待 100 ms 后返回 `-7`，主设备开始发送后即可正常接收。
+
 ## 核心 API
 
 | API | 说明 |
@@ -121,7 +159,49 @@ while (1) {
 }
 ```
 
+### Venusa RD EVB 关键配置
+
+```c
+/* Venusa RD EVB 使用 I2S0 */
+#define I2S0_BCK    CSK_IOMUX_PAD_A, 4, 9
+#define I2S0_LRCK   CSK_IOMUX_PAD_A, 5, 9
+#define I2S0_DIN    CSK_IOMUX_PAD_A, 6, 9
+#define I2S0_DOUT   CSK_IOMUX_PAD_A, 7, 9
+
+lisa_device_t *i2s_dev = lisa_device_get("i2s0");
+```
+
 ## 配置说明
+
+### 板型配置
+
+公共配置位于 `prj.conf`，其中启用了 LISA I2S 设备框架和 PSRAM 堆：
+
+```kconfig
+CONFIG_LISA_DEVICE=y
+CONFIG_LISA_I2S_DEVICE=y
+CONFIG_PSRAM_HEAP_SIZE=0x680000
+```
+
+板型专用配置位于 `board_configs/<BOARD>.conf`，构建时会根据 `BOARD` 自动加载：
+
+```kconfig
+# board_configs/arcs_evb.conf
+CONFIG_HEAP_SIZE=0x10000
+CONFIG_LISA_I2S1=y
+
+# board_configs/venusa_rd_evb.conf
+CONFIG_HEAP_SIZE=0x5000
+CONFIG_LISA_I2S_PIPO=n
+CONFIG_LISA_I2S0=y
+```
+
+| 开发板 | `BOARD` 值 | I2S 设备 | BCK | LRCK | DIN | DOUT | 内部 SRAM 堆 | DMA 缓冲模式 |
+|----------|--------------|----------|-----|------|-----|------|----------------|------------------|
+| ARCS EVB | `arcs_evb` | `i2s1` | PA12 | PA13 | PA14 | PA15 | 64 KiB | PiPo |
+| Venusa RD EVB | `venusa_rd_evb` | `i2s0` | PA4 | PA5 | PA6 | PA7 | 20 KiB | 普通模式 |
+
+当前 Venusa I2S 适配通过 `CONFIG_LISA_I2S_PIPO=n` 关闭 PiPo 双缓冲，使用普通 DMA 模式接收数据。ARCS EVB 保持 Kconfig 默认的 PiPo 模式。
 
 ### I2S 配置参数
 
@@ -144,3 +224,5 @@ while (1) {
 2. **接收缓冲区**：`lisa_i2s_read()` 返回的缓冲区指针指向驱动内部循环缓冲区，应及时拷贝数据
 3. **时钟输入**：从模式下，BCK 和 LRCK 为输入，由主设备产生
 4. **阻塞接收**：`lisa_i2s_read()` 会阻塞直到接收到数据或超时
+5. **板型选择**：编译时的 `BOARD` 必须与实际开发板一致，在 ARCS EVB 和 Venusa RD EVB 之间切换时应使用 `-C` 清理旧的构建配置
+6. **Venusa DMA 模式**：Venusa RD EVB 通过板型配置关闭 PiPo，使用普通 DMA 模式接收数据

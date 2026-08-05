@@ -26,16 +26,26 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
-#define LED_PIN        9
-#define GPIO_DEVICE    "gpiob"
+
 
 /*
     为满足不同板型示例场景，重定向gpiob设备的pinmux配置
 */
 #ifdef CONFIG_BOARD_ARCS_EVB
+#define LED_PIN        9
+#define GPIO_DEVICE    "gpiob"
 void lisa_gpiob_pinmux()
 {
     IOMuxManager_PinConfigure(CSK_IOMUX_PAD_B, LED_PIN, CSK_IOMUX_FUNC_DEFAULT);
+}
+#endif
+
+#ifdef CONFIG_BOARD_VENUSA_RD_EVB
+#define LED_PIN        9
+#define GPIO_DEVICE    "gpioa"
+void lisa_gpioa_pinmux()
+{
+    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, LED_PIN, CSK_IOMUX_FUNC_DEFAULT);
 }
 #endif
 

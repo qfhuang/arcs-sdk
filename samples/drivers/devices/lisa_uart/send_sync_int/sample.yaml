@@ -1,7 +1,8 @@
 tests:
   samples.lisa_uart.send_sync_int:
-    programmer: arcs
-    runner: uart
+    platform:
+      - arcs_evb
+      - venusa_rd_evb
     log_analyzer:
       type: "regex"
       pattern: "Sent: Hello UART"

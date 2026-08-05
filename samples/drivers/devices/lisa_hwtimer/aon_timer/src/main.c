@@ -16,6 +16,7 @@
  * 示例通过 get_capabilities 查询实际频率，然后启动 1 秒周期定时器。
  */
 
+ 
 #define LOG_TAG "sample"
 #include <lisa_log.h>
 

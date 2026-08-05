@@ -46,6 +46,22 @@ void ipc_utils_after_resume_by_peer_core(void)
     LISA_LOGI(TAG, "%s", __func__);
 }
 
+#ifdef CONFIG_BOARD_VENUSA_RD_EVB
+/* UART1 引脚: PA4=TX, PA5=RX */
+#define UART1_TX_PAD   CSK_IOMUX_PAD_A
+#define UART1_TX_PIN   4
+#define UART1_RX_PAD   CSK_IOMUX_PAD_A
+#define UART1_RX_PIN   5
+#define UART1_FUNC     CSK_IOMUX_FUNC_ALTER3
+void lisa_uart1_pinmux()
+{
+    IOMuxManager_PinConfigure(UART1_TX_PAD, UART1_TX_PIN, UART1_FUNC);
+    IOMuxManager_PinConfigure(UART1_RX_PAD, UART1_RX_PIN, UART1_FUNC);
+}
+#endif
+
+
+
 int main(int argc, char **argv)
 {
     uint32_t heartbeat = 0;
