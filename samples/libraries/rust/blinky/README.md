@@ -6,9 +6,14 @@ of the Rust HAL on top of the ARCS SDK.
 
 ## Board
 
-`arcs_evb`. The on-board LED is wired to **`gpiob` pin 9** (PAD_B[9],
-labelled "LED" / "I/O 电源指示灯" on the silkscreen). Update the constants
-in `src/lib.rs` if you port the sample to a board with a different LED pin.
+- `arcs_evb`: the on-board LED is wired to **`gpiob` pin 9** (PAD_B[9])
+  and is active high.
+- `venusa_rd_evb`: the red channel (`PA14_LEDR`) of the on-board D134 RGB LED
+  is routed through J47 5-6 to TF_D1 (SDIO_DAT1), which the sample drives as
+  **`gpiob` pin 13**. The LED is active low.
+
+On `venusa_rd_evb`, remove the TF card and do not enable SDMMC while running
+this sample because the RGB LED shares the TF_D1/TF_D2/TF_D3 signals.
 
 ## Prerequisites
 
@@ -33,7 +38,8 @@ bash build.sh -b arcs_evb samples/libraries/rust/blinky
 
 ## Expected behaviour
 
-- LED on `gpiob:9` toggles every 500 ms (visible blink)
+- The selected board's LED toggles every 500 ms (visible blink). On
+  `venusa_rd_evb`, the red channel is used and low level means ON.
 - Serial log shows `blinky:tick:N` every 4 toggles (every 2 s):
 
 ```
@@ -44,5 +50,5 @@ bash build.sh -b arcs_evb samples/libraries/rust/blinky
 ...
 ```
 
-If the LED does not toggle, double-check the pin assignment against
-`boards/arcs_evb/README.md` before suspecting code or toolchain issues.
+If the VenusA LED does not toggle, check that J47 5-6 is installed and confirm
+that the TF card and SDMMC are not using the shared signals.

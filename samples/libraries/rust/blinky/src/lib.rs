@@ -4,17 +4,21 @@ extern crate alloc;
 
 use arcs::{Gpio, Level, OutputOpts, Thread};
 
-/// On-board LED on arcs_evb is wired to PAD_B[9]. Update if porting to a
-/// board with a different LED pin (see boards/<board>/README.md).
 const LED_GPIO: &core::ffi::CStr = c"gpiob";
-const LED_PIN: u32 = 9;
+
+extern "C" {
+    fn rust_blinky_board_led_pin() -> u32;
+    fn rust_blinky_board_led_active_low() -> u32;
+}
 
 arcs::entry!(rust_blinky_main, {
+    let led_pin = unsafe { rust_blinky_board_led_pin() };
+    let active_low = unsafe { rust_blinky_board_led_active_low() } != 0;
     let gpio = Gpio::open(LED_GPIO)?;
     gpio.configure_output(
-        LED_PIN,
+        led_pin,
         OutputOpts {
-            init_high: false,
+            init_high: active_low,
             ..Default::default()
         },
     )?;
@@ -23,7 +27,12 @@ arcs::entry!(rust_blinky_main, {
     let mut tick: u32 = 0;
     loop {
         on = !on;
-        gpio.write(LED_PIN, if on { Level::High } else { Level::Low })?;
+        let level = if on != active_low {
+            Level::High
+        } else {
+            Level::Low
+        };
+        gpio.write(led_pin, level)?;
         if tick % 4 == 0 {
             arcs::log::info!("blinky:tick:{}", tick);
         }
