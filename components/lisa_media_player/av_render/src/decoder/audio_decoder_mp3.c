@@ -198,21 +198,18 @@ static uint32_t calc_pcm_pts_ms(const av_render_t *r, const mp3_state_t *st)
     return st->base_pts_ms + (uint32_t)ms;
 }
 
-static int push_pcm_to_audio_q(av_render_t *r, const int16_t *pcm, uint32_t samples, uint32_t pts_ms)
+/* Consumes pcm ownership on every return path. */
+static int push_pcm_to_audio_q(av_render_t *r, int16_t *pcm,
+                               uint32_t samples, uint32_t pts_ms)
 {
-    if (!r || !pcm || samples == 0) {
+    if (!r || !r->audio_q || !pcm || samples == 0) {
+        lisa_mem_free(pcm);
         return -EINVAL;
     }
 
     size_t bytes = (size_t)samples * sizeof(int16_t);
-    uint8_t *buf = (uint8_t *)lisa_mem_alloc(bytes);
-    if (!buf) {
-        return -ENOMEM;
-    }
-    memcpy(buf, pcm, bytes);
-
     av_render_audio_frame_t frame = {
-        .data = buf,
+        .data = (uint8_t *)pcm,
         .size = (uint32_t)bytes,
         .pts_ms = pts_ms,
         .free_fn = NULL,
@@ -222,7 +219,7 @@ static int push_pcm_to_audio_q(av_render_t *r, const int16_t *pcm, uint32_t samp
     /* 行为与 PCM push 类似：允许短暂等待，降低音频 underrun 概率。 */
     lisa_err_t err = lisa_queue_push(r->audio_q, &frame, sizeof(frame), 200);
     if (err != LISA_OK) {
-        lisa_mem_free(buf);
+        lisa_mem_free(pcm);
         return -EAGAIN;
     }
     return 0;
@@ -340,11 +337,29 @@ static void adec_thread_entry(void *arg)
             unsigned char *inbuf = (unsigned char *)st.bs;
             int bytes_left = (int)frame_length;
 
-            /* 最坏情况下的输出采样数：MAX_NSAMP * MAX_NGRAN * MAX_NCHAN */
-            int16_t pcm[MAX_NSAMP * MAX_NGRAN * MAX_NCHAN];
+            const size_t max_output_samples =
+                (size_t)MAX_NSAMP * MAX_NGRAN * MAX_NCHAN;
+            size_t output_samples = max_output_samples;
+            MP3FrameInfo next_fi = {0};
+            if (MP3GetNextFrameInfo(st.dec, &next_fi, inbuf) ==
+                    ERR_MP3_NONE &&
+                next_fi.outputSamps > 0 &&
+                (size_t)next_fi.outputSamps <= max_output_samples) {
+                output_samples = (size_t)next_fi.outputSamps;
+            }
+
+            int16_t *pcm = lisa_mem_alloc(output_samples * sizeof(*pcm));
+            if (pcm == NULL) {
+                if (should_log_every(&last_err_log_ms, 1000)) {
+                    LISA_LOGW(LOG_TAG, "mp3 pcm alloc failed samples=%u",
+                              (unsigned)output_samples);
+                }
+                break;
+            }
             int dec_ret = MP3Decode(st.dec, &inbuf, &bytes_left, pcm, 0);
 
             if (dec_ret == ERR_MP3_INDATA_UNDERFLOW) {
+                lisa_mem_free(pcm);
                 if (should_log_every(&last_err_log_ms, 1000)) {
                     LISA_LOGW(LOG_TAG,
                               "mp3 frame underflow len=%u left=%d",
@@ -357,6 +372,7 @@ static void adec_thread_entry(void *arg)
                 continue;
             }
             if (dec_ret == ERR_MP3_MAINDATA_UNDERFLOW) {
+                lisa_mem_free(pcm);
                 /* A complete frame can still lack reservoir data at stream start. */
                 mp3_consume_bytes(&st, frame_length);
                 if (should_log_every(&last_err_log_ms, 1000)) {
@@ -368,6 +384,7 @@ static void adec_thread_entry(void *arg)
             }
 
             if (dec_ret != ERR_MP3_NONE) {
+                lisa_mem_free(pcm);
                 if (should_log_every(&last_err_log_ms, 1000)) {
                     LISA_LOGW(LOG_TAG,
                               "mp3 decode err=%d frame_len=%u bs_len=%u",
@@ -382,6 +399,7 @@ static void adec_thread_entry(void *arg)
             MP3GetLastFrameInfo(st.dec, &fi);
 
             if (fi.outputSamps <= 0) {
+                lisa_mem_free(pcm);
                 /* The decoder accepted this complete frame but produced no
                  * PCM.  Consume it so the next packet cannot retry forever. */
                 mp3_consume_bytes(&st, frame_length);
@@ -408,7 +426,7 @@ static void adec_thread_entry(void *arg)
             }
             uint32_t frames = (uint32_t)fi.outputSamps / (uint32_t)ch;
             st.decoded_frames_total += (uint64_t)frames;
-            /* 把 PCM 推给音频渲染线程 */
+            /* Queue success transfers pcm ownership to the audio renderer. */
             (void)push_pcm_to_audio_q(r, pcm, (uint32_t)fi.outputSamps, pcm_pts);
 
             /* Continue decoding if there are remaining bytes */

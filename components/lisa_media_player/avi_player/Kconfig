@@ -25,21 +25,28 @@ config AVI_PLAYER_MJPEG_POOL_SLOT_BYTES
 	depends on AVI_PLAYER_MJPEG_POOL
 
 config AVI_PLAYER_AUDIO_POOL
-	bool "Enable PCM audio block pool"
+	bool "Enable AVI audio packet buffer pool"
+	default y
 	help
-	  Use a dedicated buffer pool for decoded PCM audio blocks.
+	  Reuse buffers for AVI PCM or compressed audio packets instead of
+	  allocating and freeing every packet. Buffers that exceed the configured
+	  slot size, or arrive while all slots are busy, fall back to the heap.
 
 config AVI_PLAYER_AUDIO_POOL_SLOTS
-	int "PCM pool slot count"
-	range 1 8
-	default 4
+	int "Audio packet pool slot count"
+	range 1 16
+	default 10
 	depends on AVI_PLAYER_AUDIO_POOL
 
 config AVI_PLAYER_AUDIO_POOL_SLOT_BYTES
-	int "PCM pool slot size (bytes)"
+	int "Minimum audio packet pool slot size (bytes)"
 	range 256 65536
-	default 4096
+	default 1024
 	depends on AVI_PLAYER_AUDIO_POOL
+	help
+	  Minimum size reserved for each audio packet slot. The player grows the
+	  slot size to the first packet length plus 128 bytes when needed, up to
+	  65536 bytes. Later packets that still exceed the slot use the heap.
 
 comment "--- HTTP Data Source ---"
 
@@ -49,6 +56,78 @@ config AVI_PLAYER_HTTP_RANGE
 	select WIFI_MANAGER
 	help
 	  Enable a minimal HTTP Range-based AVI data source.
+
+config AVI_PLAYER_HTTP_PREFETCH
+	bool "Enable asynchronous HTTP prefetch"
+	depends on AVI_PLAYER_HTTP_RANGE
+	help
+	  Read HTTP data in a dedicated producer thread and buffer the compressed
+	  AVI stream in a ring so network jitter does not block demux and decode.
+
+config AVI_PLAYER_HTTP_CACHE_SIZE
+	int "HTTP read-ahead cache size"
+	range 4096 262144
+	default 32768
+	depends on AVI_PLAYER_HTTP_RANGE
+
+config AVI_PLAYER_HTTP_START_BUFFER_SIZE
+	int "HTTP startup/rebuffer watermark"
+	range 1024 262144
+	default 24576
+	depends on AVI_PLAYER_HTTP_RANGE && AVI_PLAYER_HTTP_PREFETCH
+	help
+	  Playback waits for this many compressed bytes at startup and after cache
+	  starvation. Values above the cache capacity are clamped.
+
+config AVI_PLAYER_HTTP_READ_SIZE
+	int "HTTP single read size"
+	range 1024 32768
+	default 8192
+	depends on AVI_PLAYER_HTTP_RANGE
+
+config AVI_PLAYER_HTTP_PREFETCH_THREAD_STACK_SIZE
+	int "HTTP prefetch thread stack size"
+	range 4096 16384
+	default 8192
+	depends on AVI_PLAYER_HTTP_RANGE && AVI_PLAYER_HTTP_PREFETCH
+
+config AVI_PLAYER_HTTP_PREFETCH_THREAD_PRIORITY
+	int "HTTP prefetch thread priority"
+	range 1 10
+	default 7
+	depends on AVI_PLAYER_HTTP_RANGE && AVI_PLAYER_HTTP_PREFETCH
+
+config AVI_PLAYER_HTTP_SEEK_REOPEN_THRESHOLD
+	int "HTTP Range reopen threshold for forward skip"
+	range 512 4194304
+	default 524288
+	depends on AVI_PLAYER_HTTP_RANGE
+	help
+	  Stream and discard smaller forward skips on the existing HTTP connection.
+	  AVI demuxers commonly skip interleaved audio or video chunks larger than
+	  a few kilobytes; reopening Range for each chunk causes playback stalls.
+
+config AVI_PLAYER_HTTP_CONNECT_RETRIES
+	int "HTTP connect/request retry count"
+	range 1 5
+	default 3
+	depends on AVI_PLAYER_HTTP_RANGE
+
+config AVI_PLAYER_HTTP_CONNECT_RETRY_DELAY_MS
+	int "HTTP connect/request retry base delay (ms)"
+	range 20 1000
+	default 200
+	depends on AVI_PLAYER_HTTP_RANGE
+
+config AVI_PLAYER_HTTP_TIMEOUT_S
+	int "HTTP operation timeout (seconds)"
+	range 1 30
+	default 3
+	depends on AVI_PLAYER_HTTP_RANGE
+	help
+	  Maximum time for one HTTP connect, request, or receive operation. A
+	  short timeout keeps stop and seek recovery bounded when the network
+	  connection stops delivering data.
 
 config AVI_PLAYER_HTTP_URL
 	string "HTTP URL for AVI playback"

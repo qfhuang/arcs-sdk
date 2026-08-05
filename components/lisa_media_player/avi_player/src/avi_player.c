@@ -236,7 +236,7 @@ static void heap_free_cb(void *data, void *user)
  * - 目标：减少 malloc/free 抖动，并支持 demux->render 的零拷贝传递。
  * - 所有权：由 av_render 通过 free_fn 释放。
  */
-#define AVI_POOL_MAX_SLOTS 8
+#define AVI_POOL_MAX_SLOTS 16
 
 typedef struct {
     lisa_mutex_t *lock;
@@ -374,6 +374,26 @@ static uint8_t *mjpeg_alloc(size_t size, av_render_free_fn_t *out_free_fn, void 
 #if defined(CONFIG_AVI_PLAYER_AUDIO_POOL)
 static avi_fixed_pool_t s_audio_pool;
 
+#define AVI_AUDIO_POOL_PACKET_HEADROOM 128U
+#define AVI_AUDIO_POOL_SLOT_BYTES_MAX  65536U
+
+static void audio_pool_disable(void)
+{
+    for (uint32_t i = 0; i < s_audio_pool.slots; i++) {
+        if (s_audio_pool.buf[i]) {
+            lisa_mem_free(s_audio_pool.buf[i]);
+            s_audio_pool.buf[i] = NULL;
+        }
+        s_audio_pool.used[i] = false;
+    }
+    if (s_audio_pool.lock) {
+        lisa_mutex_delete(s_audio_pool.lock);
+        s_audio_pool.lock = NULL;
+    }
+    s_audio_pool.inited = false;
+    s_audio_pool.disabled = true;
+}
+
 static void audio_pool_free_cb(void *data, void *user)
 {
     (void)data;
@@ -389,7 +409,7 @@ static void audio_pool_free_cb(void *data, void *user)
     lisa_mutex_unlock(s_audio_pool.lock);
 }
 
-static void audio_pool_init_if_needed(void)
+static void audio_pool_init_if_needed(size_t first_packet_size)
 {
     if (s_audio_pool.inited || s_audio_pool.disabled) {
         return;
@@ -412,12 +432,24 @@ static void audio_pool_init_if_needed(void)
         s_audio_pool.slot_bytes = 512;
     }
 
+    if (first_packet_size <= (size_t)AVI_AUDIO_POOL_SLOT_BYTES_MAX) {
+        size_t first_packet_slot_size =
+            first_packet_size + AVI_AUDIO_POOL_PACKET_HEADROOM;
+        uint32_t first_packet_slot =
+            first_packet_slot_size > AVI_AUDIO_POOL_SLOT_BYTES_MAX
+                ? AVI_AUDIO_POOL_SLOT_BYTES_MAX
+                : (uint32_t)first_packet_slot_size;
+        if (first_packet_slot > s_audio_pool.slot_bytes) {
+            s_audio_pool.slot_bytes = first_packet_slot;
+        }
+    }
+
     for (uint32_t i = 0; i < s_audio_pool.slots; i++) {
         s_audio_pool.buf[i] = (uint8_t *)lisa_mem_alloc(s_audio_pool.slot_bytes);
         s_audio_pool.used[i] = false;
         if (!s_audio_pool.buf[i]) {
-            s_audio_pool.disabled = true;
-            break;
+            audio_pool_disable();
+            return;
         }
     }
 
@@ -433,7 +465,7 @@ static uint8_t *audio_alloc(size_t size, av_render_free_fn_t *out_free_fn, void 
         *out_free_user = NULL;
     }
 
-    audio_pool_init_if_needed();
+    audio_pool_init_if_needed(size);
     if (!s_audio_pool.inited || s_audio_pool.disabled || !s_audio_pool.lock) {
         uint8_t *p = (uint8_t *)lisa_mem_alloc(size);
 #if defined(CONFIG_AVI_PLAYER_POOL_STATS_LOG)
@@ -790,7 +822,9 @@ static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
         if (video_frame_interval_ms == 0) {
             video_frame_interval_ms = 1;
         }
-        effective_fps = 1000U / video_frame_interval_ms;
+        effective_fps =
+            (1000U + video_frame_interval_ms / 2U) /
+            video_frame_interval_ms;
         if (effective_fps == 0) {
             effective_fps = 1;
         }

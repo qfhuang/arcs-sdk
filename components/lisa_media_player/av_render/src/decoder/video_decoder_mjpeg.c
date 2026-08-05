@@ -179,33 +179,84 @@ static bool should_log_every(uint64_t *last_ms, uint32_t period_ms)
     return false;
 }
 
+static int renderer_acquire_rgb565(av_render_t *render,
+                                   uint32_t size,
+                                   uint16_t width,
+                                   uint16_t height,
+                                   uint32_t pts_ms,
+                                   uint8_t **rgb565,
+                                   av_render_free_fn_t *release_fn,
+                                   void **release_user)
+{
+    const av_render_video_renderer_ops_t *ops = NULL;
+    void *user = NULL;
+
+    if (!render || !rgb565 || !release_fn || !release_user) {
+        return -EINVAL;
+    }
+
+    if (render->state_lock) {
+        lisa_mutex_lock(render->state_lock, LISA_WAIT_FOREVER);
+        ops = render->video_renderer_ops;
+        user = render->video_renderer_user;
+        lisa_mutex_unlock(render->state_lock);
+    }
+    if (!ops || !ops->acquire_rgb565) {
+        return -ENOTSUP;
+    }
+
+    *rgb565 = NULL;
+    *release_fn = NULL;
+    *release_user = NULL;
+    int ret = ops->acquire_rgb565(render, size, width, height, pts_ms,
+                                  rgb565, release_fn, release_user, user);
+    if (ret != 0) {
+        return ret;
+    }
+    return *rgb565 != NULL && *release_fn != NULL ? 0 : -EINVAL;
+}
+
 static int decode_mjpeg_to_rgb565(av_render_t *r,
                                  const uint8_t *jpeg_data,
                                  uint32_t jpeg_size,
+                                 uint32_t pts_ms,
                                  uint8_t **out_rgb,
                                  uint16_t *out_w,
                                  uint16_t *out_h,
-                                 bool *out_from_pool)
+                                 bool *out_from_pool,
+                                 av_render_free_fn_t *out_release_fn,
+                                 void **out_release_user)
 {
 #if !AV_RENDER_HAVE_JPEGLIB
     (void)jpeg_data;
     (void)jpeg_size;
+    (void)pts_ms;
     (void)r;
     (void)out_rgb;
     (void)out_w;
     (void)out_h;
     (void)out_from_pool;
+    (void)out_release_fn;
+    (void)out_release_user;
     return -ENOTSUP;
 #else
     struct jpeg_decompress_struct cinfo;
     mjpeg_jpeg_error_t jerr;
-    JSAMPROW row_pointer[1];
+    JSAMPROW row_pointer[16];
     uint8_t *volatile rgb = NULL;
     bool volatile from_pool = false;
+    av_render_free_fn_t volatile release_fn = NULL;
+    void *volatile release_user = NULL;
     bool volatile decompressor_created = false;
 
     if (out_from_pool) {
         *out_from_pool = false;
+    }
+    if (out_release_fn) {
+        *out_release_fn = NULL;
+    }
+    if (out_release_user) {
+        *out_release_user = NULL;
     }
 
     memset(&cinfo, 0, sizeof(cinfo));
@@ -216,7 +267,9 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
             jpeg_destroy_decompress(&cinfo);
         }
         if (rgb) {
-            if (from_pool) {
+            if (release_fn) {
+                release_fn((void *)rgb, (void *)release_user);
+            } else if (from_pool) {
                 rgb565_pool_release((uint8_t *)rgb, r);
             } else {
                 lisa_mem_free((uint8_t *)rgb);
@@ -254,9 +307,28 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
     uint16_t w = (uint16_t)cinfo.output_width;
     uint16_t h = (uint16_t)cinfo.output_height;
     size_t out_size = (size_t)w * (size_t)h * 2;
+    if (out_size == 0U || out_size > UINT32_MAX) {
+        jpeg_destroy_decompress(&cinfo);
+        return out_size == 0U ? -EINVAL : -EOVERFLOW;
+    }
+
+    uint8_t *renderer_rgb = NULL;
+    av_render_free_fn_t renderer_release_fn = NULL;
+    void *renderer_release_user = NULL;
+    int acquire_ret = renderer_acquire_rgb565(
+        r, (uint32_t)out_size, w, h, pts_ms, &renderer_rgb,
+        &renderer_release_fn, &renderer_release_user);
+    if (acquire_ret == 0) {
+        rgb = renderer_rgb;
+        release_fn = renderer_release_fn;
+        release_user = renderer_release_user;
+    } else if (acquire_ret != -ENOTSUP) {
+        jpeg_destroy_decompress(&cinfo);
+        return acquire_ret;
+    }
 
     /* 优先使用缓存池 buffer，避免每帧分配/释放 */
-    if (r && r->video_stream_set && r->video_info.width == w && r->video_info.height == h) {
+    if (!rgb && r && r->video_stream_set && r->video_info.width == w && r->video_info.height == h) {
         int pool_ret = rgb565_pool_init_if_needed(r, w, h);
         if (pool_ret == 0 && r->video_rgb_pool_q) {
             rgb = (uint8_t *)rgb565_pool_take(r);
@@ -280,8 +352,14 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
 
     int row_stride = (int)w * 2;
     while (cinfo.output_scanline < cinfo.output_height) {
-        row_pointer[0] = &rgb[cinfo.output_scanline * row_stride];
-        (void)jpeg_read_scanlines(&cinfo, row_pointer, 1);
+        JDIMENSION lines = cinfo.output_height - cinfo.output_scanline;
+        if (lines > (JDIMENSION)(sizeof(row_pointer) / sizeof(row_pointer[0]))) {
+            lines = (JDIMENSION)(sizeof(row_pointer) / sizeof(row_pointer[0]));
+        }
+        for (JDIMENSION i = 0; i < lines; i++) {
+            row_pointer[i] = &rgb[(cinfo.output_scanline + i) * row_stride];
+        }
+        (void)jpeg_read_scanlines(&cinfo, row_pointer, lines);
     }
 
     jpeg_finish_decompress(&cinfo);
@@ -292,6 +370,12 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
     *out_h = h;
     if (out_from_pool) {
         *out_from_pool = from_pool;
+    }
+    if (out_release_fn) {
+        *out_release_fn = release_fn;
+    }
+    if (out_release_user) {
+        *out_release_user = release_user;
     }
     return 0;
 #endif
@@ -335,10 +419,14 @@ static void vdec_thread_entry(void *arg)
         uint8_t *rgb565 = NULL;
         uint16_t w = 0, h = 0;
         bool from_pool = false;
+        av_render_free_fn_t release_fn = NULL;
+        void *release_user = NULL;
     #if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
         uint64_t t0 = lisa_os_get_tick_ms();
     #endif
-        int ret = decode_mjpeg_to_rgb565(r, pkt.jpeg, pkt.size, &rgb565, &w, &h, &from_pool);
+        int ret = decode_mjpeg_to_rgb565(
+            r, pkt.jpeg, pkt.size, pkt.pts_ms, &rgb565, &w, &h,
+            &from_pool, &release_fn, &release_user);
     #if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
         uint64_t t1 = lisa_os_get_tick_ms();
         uint32_t dms = (t1 >= t0) ? (uint32_t)(t1 - t0) : 0;
@@ -357,7 +445,9 @@ static void vdec_thread_entry(void *arg)
 
         if (ret != 0) {
             if (rgb565) {
-                if (from_pool) {
+                if (release_fn) {
+                    release_fn(rgb565, release_user);
+                } else if (from_pool) {
                     rgb565_pool_release(rgb565, r);
                 } else {
                     lisa_mem_free(rgb565);
@@ -375,8 +465,10 @@ static void vdec_thread_entry(void *arg)
             .width = w,
             .height = h,
             .pts_ms = pkt.pts_ms,
-            .free_fn = from_pool ? rgb565_pool_release : NULL,
-            .free_user = from_pool ? (void *)r : NULL,
+            .free_fn = release_fn ? release_fn
+                                  : (from_pool ? rgb565_pool_release : NULL),
+            .free_user = release_fn ? release_user
+                                    : (from_pool ? (void *)r : NULL),
         };
         /*
          * 当 A/V 同步暂存 pending frame 时，video_q 可能会在一段时间内保持满。
@@ -384,7 +476,9 @@ static void vdec_thread_entry(void *arg)
          */
         lisa_err_t qerr = lisa_queue_push(r->video_q, &frame, sizeof(frame), 30);
         if (qerr != LISA_OK) {
-            if (from_pool) {
+            if (release_fn) {
+                release_fn(rgb565, release_user);
+            } else if (from_pool) {
                 rgb565_pool_release(rgb565, r);
             } else {
                 lisa_mem_free(rgb565);

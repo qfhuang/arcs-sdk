@@ -59,44 +59,12 @@ static void release_buf(uint8_t *data, av_render_free_fn_t free_fn, void *free_u
     }
 }
 
-static bool calc_audio_clock_ms_if_ready(const av_render_t *render, uint32_t *out_audio_ms)
-{
-    if (!render || !out_audio_ms) {
-        return false;
-    }
-    if (render->cfg.sync_mode != AV_RENDER_SYNC_AUDIO) {
-        return false;
-    }
-    if (!render->audio_started || render->audio_start_tick_ms == 0) {
-        return false;
-    }
-    uint64_t now = lisa_os_get_tick_ms();
-    if (now < render->audio_start_tick_ms) {
-        return false;
-    }
-    *out_audio_ms = (uint32_t)(now - render->audio_start_tick_ms);
-    return true;
-}
-
 static void video_ahead_backpressure(av_render_t *render, uint32_t video_pts_ms)
 {
     if (!render || render->cfg.max_video_ahead_ms == 0) {
         return;
     }
 
-    uint32_t audio_ms = 0;
-    if (!calc_audio_clock_ms_if_ready(render, &audio_ms)) {
-        return;
-    }
-
-    int32_t ahead = (int32_t)video_pts_ms - (int32_t)audio_ms;
-
-    /*
-        * 把“已缓冲”考虑进去，但要克制：
-        * - 用当前 video_q 占用来估算已经缓冲的时间。
-        * - 最多只扣掉 max_video_ahead_ms 的一半；否则可能把 video 线程饿死
-        *   （ahead 变得太小，pop 超时增多）。
-     */
     uint32_t max_ms = render->cfg.max_video_ahead_ms;
     uint32_t effective_max = max_ms;
     if (render->video_stream_set && render->video_info.fps > 0) {
@@ -117,20 +85,38 @@ static void video_ahead_backpressure(av_render_t *render, uint32_t video_pts_ms)
         effective_max = max_ms - sub;
     }
 
-    int32_t excess = ahead - (int32_t)effective_max;
-    if (excess <= 0) {
-        return;
-    }
-
     /*
-        * 重要：每个包在这里都不要阻塞 demux 线程太久。
-        * 如果 sleep 太长，会导致 chunk 吞吐下降，从而饿死 decoder/video 线程。
+     * demux 本身不按帧率读取，这里是压缩帧进入解码队列前的唯一节拍点。
+     * 只等待一次最多 50 ms 会在输入吞吐略高于源帧率时持续积累 PTS
+     * 超前，最终让 video_q 被未来帧占满，解码结果大量丢弃。
+     *
+     * 用小切片重新计算音频时钟，直到回到允许窗口。每 20 ms 检查 stop，
+     * 避免长 sleep 导致退出不及时。
      */
-    uint32_t wait_ms = (uint32_t)excess;
-    if (wait_ms > 50) {
-        wait_ms = 50;
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+    uint32_t total_wait_ms = 0;
+#endif
+    while (!render->should_stop) {
+        uint32_t audio_ms = 0;
+        if (!av_render_sync_get_audio_clock_ms(render, &audio_ms)) {
+            break;
+        }
+
+        int32_t ahead = (int32_t)video_pts_ms - (int32_t)audio_ms;
+        int32_t excess = ahead - (int32_t)effective_max;
+        if (excess <= 0) {
+            break;
+        }
+
+        uint32_t wait_ms = (uint32_t)excess;
+        if (wait_ms > 20U) {
+            wait_ms = 20U;
+        }
+        lisa_thread_mdelay(wait_ms);
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+        total_wait_ms += wait_ms;
+#endif
     }
-    lisa_thread_mdelay(wait_ms);
 
 #if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
     static uint64_t s_last_ms = 0;
@@ -143,10 +129,12 @@ static void video_ahead_backpressure(av_render_t *render, uint32_t video_pts_ms)
         s_last_ms = now;
     }
 
-    s_cnt++;
-    s_sum += wait_ms;
-    if (wait_ms > s_max) {
-        s_max = wait_ms;
+    if (total_wait_ms > 0U) {
+        s_cnt++;
+        s_sum += total_wait_ms;
+        if (total_wait_ms > s_max) {
+            s_max = total_wait_ms;
+        }
     }
 
     if ((now - s_last_ms) >= 1000) {
@@ -256,15 +244,10 @@ static void video_thread_entry(void *arg)
             continue;
         }
 
-        const bool sync_enabled = (r->cfg.sync_mode == AV_RENDER_SYNC_AUDIO && r->audio_started && r->audio_start_tick_ms != 0);
+        uint32_t audio_cur_ms = 0;
+        const bool sync_enabled = av_render_sync_get_audio_clock_ms(r, &audio_cur_ms);
 
-        /*
-         * Queue draining policy:
-         * - No sync: keep newest frame (latest-frame, low latency).
-         * - Audio sync: do NOT drain.
-         *   Keep FIFO order so we can render consecutive frames (50ms apart).
-         *   Draining in sync mode discards future frames and can collapse output to ~1fps.
-         */
+        /* Without an external clock, keep the newest frame for low latency. */
         if (!sync_enabled) {
             while (lisa_queue_waiting(r->video_q) > 0) {
                 av_render_video_frame_t newer = {0};
@@ -277,8 +260,8 @@ static void video_thread_entry(void *arg)
             }
         }
 
-        /* 可选的帧率限制（尽力而为） */
-        if (r->cfg.video_fps_limit > 0) {
+        /* 音频同步已经由 PTS 定时；额外限帧会把渲染耗时叠加到帧周期。 */
+        if (r->cfg.video_fps_limit > 0 && !sync_enabled) {
             uint32_t min_interval_ms = 1000U / (uint32_t)r->cfg.video_fps_limit;
             if (min_interval_ms == 0) {
                 min_interval_ms = 1;
@@ -306,8 +289,6 @@ static void video_thread_entry(void *arg)
         bool is_late = false;
         if (sync_enabled) {
             uint32_t interval_ms = (r->video_info.fps > 0) ? (1000U / r->video_info.fps) : 40;
-            uint64_t now = lisa_os_get_tick_ms();
-            uint32_t audio_cur_ms = (uint32_t)(now - r->audio_start_tick_ms);
             int32_t ahead = (int32_t)pending.pts_ms - (int32_t)audio_cur_ms;
 
 #if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
@@ -343,7 +324,10 @@ static void video_thread_entry(void *arg)
             }
 
             if ((-ahead) > (int32_t)(interval_ms * 3U)) {
-                /* 已明显落后：立即渲染（不丢帧），否则屏幕可能“卡住不动” */
+                /* Render late frames in FIFO order. The application renderer
+                 * can coalesce a frame that the UI has not dequeued yet, while
+                 * draining here unconditionally halves visible cadence when
+                 * decode throughput is only slightly below the source FPS. */
                 is_late = true;
             }
         }
@@ -358,8 +342,23 @@ static void video_thread_entry(void *arg)
             lisa_mutex_unlock(r->state_lock);
         }
 
-        if (vops && vops->write_rgb565) {
-            (void)vops->write_rgb565(r, pending.data, pending.size, pending.width, pending.height, pending.pts_ms, vuser);
+        bool renderer_owns_frame = false;
+        if (vops && vops->write_rgb565_owned && pending.free_fn) {
+            int ret = vops->write_rgb565_owned(
+                r, pending.data, pending.size, pending.width, pending.height,
+                pending.pts_ms, pending.free_fn, pending.free_user, vuser);
+            renderer_owns_frame = ret == 0;
+            if (ret == -ENOTSUP && vops->write_rgb565) {
+                (void)vops->write_rgb565(r, pending.data, pending.size,
+                                         pending.width, pending.height,
+                                         pending.pts_ms, vuser);
+            } else if (ret == -ENOTSUP) {
+                (void)video_render_write_rgb565(r, &pending);
+            }
+        } else if (vops && vops->write_rgb565) {
+            (void)vops->write_rgb565(r, pending.data, pending.size,
+                                     pending.width, pending.height,
+                                     pending.pts_ms, vuser);
         } else {
             (void)video_render_write_rgb565(r, &pending);
         }
@@ -368,7 +367,13 @@ static void video_thread_entry(void *arg)
             late_render++;
         }
         rendered++;
-        free_video_frame(&pending);
+        if (renderer_owns_frame) {
+            pending.data = NULL;
+            pending.free_fn = NULL;
+            pending.free_user = NULL;
+        } else {
+            free_video_frame(&pending);
+        }
         have_pending = false;
 
         if (stat_last_ms == 0) {
@@ -550,8 +555,6 @@ static void audio_thread_entry(void *arg)
             continue;
         }
 
-        av_render_sync_on_audio_frame(r, frame.pts_ms);
-
         /* 每帧快照 ops：支持运行期动态注册/替换 */
         const av_render_audio_renderer_ops_t *aops = NULL;
         void *auser = NULL;
@@ -570,13 +573,23 @@ static void audio_thread_entry(void *arg)
             break;
         }
 
+        int wret;
         if (aops && aops->write_pcm_s16le) {
-            int wret = aops->write_pcm_s16le(r, frame.data, frame.size, frame.pts_ms, auser);
+            wret = aops->write_pcm_s16le(r, frame.data, frame.size, frame.pts_ms, auser);
             if (wret == 0) {
+                if (r->state_lock) {
+                    lisa_mutex_lock(r->state_lock, LISA_WAIT_FOREVER);
+                }
                 r->audio_started = true;
+                if (r->state_lock) {
+                    lisa_mutex_unlock(r->state_lock);
+                }
             }
         } else {
-            (void)audio_render_write_pcm_s16le(r, &frame);
+            wret = audio_render_write_pcm_s16le(r, &frame);
+        }
+        if (wret == 0) {
+            av_render_sync_on_audio_frame(r, frame.pts_ms);
         }
         free_audio_frame(&frame);
     }
@@ -654,15 +667,23 @@ int av_render_open(const av_render_cfg_t *cfg, av_render_t **out)
         return -ENOMEM;
     }
 
+    uint32_t video_priority = 3;
+#if defined(CONFIG_AVI_PLAYER_VIDEO_RENDER_THREAD_PRIORITY)
+    video_priority = (uint32_t)CONFIG_AVI_PLAYER_VIDEO_RENDER_THREAD_PRIORITY;
+#endif
     lisa_thread_attr_t vattr = {
         .name = (uint8_t *)"av_video",
         .stack_size = 6 * 1024,
-        .priority = 3,
+        .priority = video_priority,
     };
+    uint32_t audio_priority = 4;
+#if defined(CONFIG_AVI_PLAYER_AUDIO_RENDER_THREAD_PRIORITY)
+    audio_priority = (uint32_t)CONFIG_AVI_PLAYER_AUDIO_RENDER_THREAD_PRIORITY;
+#endif
     lisa_thread_attr_t aattr = {
         .name = (uint8_t *)"av_audio",
         .stack_size = 6 * 1024,
-        .priority = 4,
+        .priority = audio_priority,
     };
     r->video_thread = lisa_thread_create(&vattr, video_thread_entry, r);
     r->audio_thread = lisa_thread_create(&aattr, audio_thread_entry, r);
@@ -907,7 +928,15 @@ int av_render_reset(av_render_t *render)
 
     lisa_queue_clear(render->video_q);
     lisa_queue_clear(render->audio_q);
-    render->audio_start_tick_ms = 0;
+    if (render->state_lock) {
+        lisa_mutex_lock(render->state_lock, LISA_WAIT_FOREVER);
+    }
+    render->audio_start_tick_ms = 0U;
+    render->audio_start_pts_ms = 0U;
+    render->audio_clock_initialized = false;
+    if (render->state_lock) {
+        lisa_mutex_unlock(render->state_lock);
+    }
     return 0;
 }
 

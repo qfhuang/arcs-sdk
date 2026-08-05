@@ -91,6 +91,8 @@ struct av_render {
     uint16_t video_rgb_pool_slots;
 
     uint64_t audio_start_tick_ms;
+    uint32_t audio_start_pts_ms;
+    bool audio_clock_initialized;
     bool audio_started;
     bool audio_cfg_done;
     bool audio_renderer_stop_called;
@@ -121,6 +123,7 @@ int video_render_init(av_render_t *render);
 int video_render_write_rgb565(av_render_t *render, const av_render_video_frame_t *frame);
 
 void av_render_sync_on_audio_frame(av_render_t *render, uint32_t audio_pts_ms);
+bool av_render_sync_get_audio_clock_ms(av_render_t *render, uint32_t *audio_clock_ms);
 void av_render_sync_wait_video(av_render_t *render, uint32_t video_pts_ms);
 
 /* MJPEG 解码器（内部使用） */

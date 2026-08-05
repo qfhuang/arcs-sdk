@@ -35,7 +35,23 @@ config AVI_PLAYER_MP3_DECODE_THREAD_PRIORITY
 	default 3
 	depends on AVI_PLAYER_AUDIO_MP3
 
+config AVI_PLAYER_AUDIO_RENDER_THREAD_PRIORITY
+	int "Audio render thread priority"
+	range 1 10
+	default 4
+	help
+	  Priority of the PCM output thread. Raise this together with the MP3
+	  decoder priority so decoded audio is consumed before its queue fills.
+
 comment "--- Video ---"
+
+config AVI_PLAYER_VIDEO_RENDER_THREAD_PRIORITY
+	int "Video render thread priority"
+	range 1 10
+	default 3
+	help
+	  Priority of the decoded-frame output thread. Keep this above the MJPEG
+	  decoder when low queue latency is more important than decode bursts.
 
 choice
 	prompt "Video rotation mode"

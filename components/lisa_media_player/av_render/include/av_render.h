@@ -126,6 +126,17 @@ typedef struct {
     /* 可选：视频线程在输出首帧前调用 */
     int (*init)(av_render_t *render, void *user);
 
+    /* 可选：由 renderer 提供可写 RGB565 缓冲，解码失败时由 release_fn 归还。 */
+    int (*acquire_rgb565)(av_render_t *render,
+                          uint32_t size,
+                          uint16_t width,
+                          uint16_t height,
+                          uint32_t pts_ms,
+                          uint8_t **rgb565,
+                          av_render_free_fn_t *release_fn,
+                          void **release_user,
+                          void *user);
+
     /* 必选：输出一帧 RGB565 */
     int (*write_rgb565)(av_render_t *render,
                         const uint8_t *rgb565,
@@ -134,6 +145,17 @@ typedef struct {
                         uint16_t height,
                         uint32_t pts_ms,
                         void *user);
+
+    /* 可选：返回 0 后接管帧及其释放责任；-ENOTSUP 回退兼容路径。 */
+    int (*write_rgb565_owned)(av_render_t *render,
+                              uint8_t *rgb565,
+                              uint32_t size,
+                              uint16_t width,
+                              uint16_t height,
+                              uint32_t pts_ms,
+                              av_render_free_fn_t free_fn,
+                              void *free_user,
+                              void *user);
 
     /* 可选：renderer 关闭时调用 */
     void (*deinit)(av_render_t *render, void *user);
