@@ -88,6 +88,16 @@ int bt_stack_cfg_set_local_addr(const gap_bdaddr_t *addr)
     return 0;
 }
 
+int bt_stack_cfg_get_local_addr(gap_bdaddr_t *addr)
+{
+    if (!addr) {
+        return -1;
+    }
+
+    *addr = bt_stack_dev_cfg.addr;
+    return 0;
+}
+
 #if BT_STACK_PRESENT
 bt_gap_cfg_t bt_stack_classic_dev_cfg = {
     .cod = GAP_APP_HANDSFREE,

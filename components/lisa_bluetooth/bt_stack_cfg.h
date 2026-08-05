@@ -102,6 +102,7 @@
 #define BLE_PEER_FEAT_CON_PARAM_DIS  (1)
 
 int bt_stack_cfg_set_local_addr(const gap_bdaddr_t *addr);
+int bt_stack_cfg_get_local_addr(gap_bdaddr_t *addr);
 
 #define BLE_CON_PHY                  (GAP_PHY_LE_1MBPS)
 

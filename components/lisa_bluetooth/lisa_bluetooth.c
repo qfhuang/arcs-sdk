@@ -1043,6 +1043,19 @@ int lisa_bluetooth_set_local_addr(const gap_bdaddr_t *addr)
     return 0;
 }
 
+int lisa_bluetooth_get_local_addr(gap_bdaddr_t *addr)
+{
+    if (!addr) {
+        return -2;
+    }
+
+    if (bt_stack_cfg_get_local_addr(addr) != 0) {
+        return -1;
+    }
+
+    return 0;
+}
+
 int lisa_bluetooth_init(lisa_bluetooth_enable_cmp_cb_t cb)
 {
     int ret;

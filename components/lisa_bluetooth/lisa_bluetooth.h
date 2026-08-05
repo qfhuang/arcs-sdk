@@ -132,6 +132,14 @@ typedef void (*lisa_ble_key_req_cb_t)(uint8_t conidx, uint8_t key_type, uint32_t
 int lisa_bluetooth_set_local_addr(const gap_bdaddr_t *addr);
 
 /**
+ * @brief Get the local Bluetooth address currently configured for the stack.
+ *
+ * @param addr Output buffer for the configured local address
+ * @return 0 on success, -1 on failure, -2 on invalid parameter
+ */
+int lisa_bluetooth_get_local_addr(gap_bdaddr_t *addr);
+
+/**
  * @brief Initialize the bluetooth stack synchronously.
  *
  *        This creates the BT/BLE tasks and waits up to five seconds for the
