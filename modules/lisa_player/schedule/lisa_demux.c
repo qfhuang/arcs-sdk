@@ -328,6 +328,9 @@ flow_ret demux_proc_data_seek(void *h, uint32_t ms)
 	LISA_PLY_LOGI(TAG, "demux flow: seek to %d [in]", ms);
 	lisa_demux_t *handle = (lisa_demux_t *)h;
 
+	// 清除完成标记: 数据可能已经读到文件尾, Seek后需要从新位置继续读取
+	handle->m_complete = false;
+
 	// Seek到指定位置
 	int seek_ret =
 			handle->m_demux_ctx->demux_seek(handle->m_url_ctx, ms, _demux_data_callback, handle);

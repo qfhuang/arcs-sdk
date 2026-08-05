@@ -122,4 +122,12 @@ int lisa_decode_stop_decode(lisa_decode_t *h);
  */
 int lisa_decode_exit_data_link(lisa_decode_t *h);
 
+/**
+ * @brief 清除解码完成标记
+ * @param h Lisa Decode句柄
+ * @note Seek时调用: 解码线程可能已因收到Demux的结束标记而置完成并暂停,
+ *       Seek后需要重新解码新位置的数据
+ */
+int lisa_decode_reset_complete(lisa_decode_t *h);
+
 #endif

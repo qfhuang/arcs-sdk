@@ -369,6 +369,15 @@ int lisa_decode_stop_decode(lisa_decode_t *h)
 	return -1;
 }
 
+int lisa_decode_reset_complete(lisa_decode_t *h)
+{
+	if (h) {
+		h->m_complete = false;
+		return 0;
+	}
+	return -1;
+}
+
 int lisa_decode_exit_data_link(lisa_decode_t *h)
 {
 	if (h) {

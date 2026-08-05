@@ -807,9 +807,11 @@ PlayerErr lisa_player_stop(PLAYER_HANDLE h)
 	lisa_player_t *handle = (lisa_player_t *)h;
 	URLContext *ctx = handle->m_url_ctx;
 
+	// Stop是上层的恢复手段, 不能被Seek挡住: 若Demux因资源末尾/网络异常没有回调
+	// Seek Complete, Seek标记会一直存在, 拒绝Stop会让播放器再也无法被停止和重播
 	if (_player_is_seeking(handle)) {
-		LISA_PLY_LOGW(TAG, "player seeking, can't stop");
-		return PLAYER_OP_FAIL;
+		LISA_PLY_LOGW(TAG, "player seeking, force stop");
+		_player_set_seeking(handle, false);
 	}
 
 	if (handle->m_demux) {
@@ -843,9 +845,10 @@ PlayerErr lisa_player_stop_sync(PLAYER_HANDLE h)
 	lisa_player_t *handle = (lisa_player_t *)h;
 	URLContext *ctx = handle->m_url_ctx;
 
+	// 同lisa_player_stop: Stop必须能够打断未完成的Seek
 	if (_player_is_seeking(handle)) {
-		LISA_PLY_LOGW(TAG, "player seeking, can't sync stop");
-		return PLAYER_OP_FAIL;
+		LISA_PLY_LOGW(TAG, "player seeking, force sync stop");
+		_player_set_seeking(handle, false);
 	}
 
 	if (handle->m_demux) {
@@ -1712,18 +1715,29 @@ PlayerErr _player_seek(PLAYER_HANDLE h, int seek_ms)
 		LISA_PLY_LOGE(TAG, "demux flow: seek fail %d", ret);
 		return PLAYER_OP_FAIL;
 	}
-	// if (handle->m_player_state == PLAYER_ST_PLAYING) {
-	// 	// Start Demux
-	// 	LISA_PLY_LOGI(TAG, "player seek step: start demux");
-	// 	ret = demux_base.vt.ctrl_func.start(&demux_base);
-	// 	if (ret != 0) {
-	// 		LISA_PLY_LOGE(TAG, "demux flow: start fail %d", ret);
-	// 		return PLAYER_OP_FAIL;
-	// 	}
-	// }
+	// 唤醒可能已经暂停的Demux/Decode线程
+	// 发生场景:
+	//  1. Demux读到资源末尾后置完成标记并暂停线程(此时Play还在播放缓存的数据)
+	//  2. Decode取到Demux的结束标记后同样置完成标记并暂停线程
+	//  3. 此时Seek仅仅是标记need_seek, 若不唤醒线程则Seek请求无人执行,
+	//     Demux不会回调Seek Complete, 播放器会一直停留在Seek状态,
+	//     后续Seek/Pause/Stop全部被拒绝
+	// 注: flow start对处于播放态的模块只标记need_start, 可重复调用
+	LISA_PLY_LOGI(TAG, "player seek step: wakeup demux and decode");
+	lisa_decode_reset_complete(handle->m_decode);
+	ret = demux_base.vt.ctrl_func.start(&demux_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "demux flow: start fail %d", ret);
+	}
+	ret = decode_base.vt.ctrl_func.start(&decode_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "decode flow: start fail %d", ret);
+	}
+
 	lisa_play_clear_data(handle->m_play);
-	lisa_play_set_progress_context(handle->m_play,
-			lisa_demux_get_seek(handle->m_demux),
+	// 进度基准使用本次Seek的目标位置: Demux记录的Seek位置要等Demux线程真正执行完
+	// Seek才更新, 此处取Demux的值会拿到上一次的位置, 导致Seek期间上报的进度回退
+	lisa_play_set_progress_context(handle->m_play, seek_ms,
 			lisa_demux_get_duration(handle->m_demux));
 	LISA_PLY_LOGI(TAG, "player seek end");
 	return PLAYER_OK;
