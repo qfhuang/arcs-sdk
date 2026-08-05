@@ -547,6 +547,7 @@ void test_card_adc_task_callback_and_close_complete_without_deadlock(void)
 void test_card_adc_reopen_waits_until_callback_release_publishes_idle(void)
 {
     acmf_card_t *card = acmf_adapter_track_card(acmf_card_adc_init());
+    fake_lisa_audio_snapshot_t snapshot;
     int reopen_result;
     unsigned int delete_calls;
     unsigned int duplicate_delete_calls;
@@ -564,6 +565,9 @@ void test_card_adc_reopen_waits_until_callback_release_publishes_idle(void)
 
     fake_runtime_block_next_mutex_delete();
     acmf_test_card_close_direct(card);
+    fake_lisa_audio_get_snapshot(&snapshot);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.record_stop_calls);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.unregister_calls);
     pthread_mutex_lock(&s_blocker.mutex);
     s_blocker.release = true;
     pthread_cond_broadcast(&s_blocker.cond);
@@ -583,11 +587,14 @@ void test_card_adc_reopen_waits_until_callback_release_publishes_idle(void)
     fake_runtime_release_mutex_delete();
     TEST_ASSERT_EQUAL_INT(0, pthread_join(s_delivery_thread, NULL));
     s_delivery_thread_started = false;
+    fake_lisa_audio_get_snapshot(&snapshot);
 
     TEST_ASSERT_EQUAL_INT(-EBUSY, reopen_result);
     TEST_ASSERT_EQUAL_UINT(1, delete_calls);
     TEST_ASSERT_EQUAL_UINT(0, duplicate_delete_calls);
     TEST_ASSERT_TRUE(s_delivery_result);
+    TEST_ASSERT_EQUAL_UINT(1, snapshot.record_stop_calls);
+    TEST_ASSERT_EQUAL_UINT(1, snapshot.unregister_calls);
 
     TEST_ASSERT_EQUAL_INT(0, acmf_test_card_open_direct(card));
     acmf_test_card_close_direct(card);

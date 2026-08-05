@@ -99,14 +99,11 @@ static void adc_audio_cb(const lisa_audio_event_t *event, void *user_data);
 
 static void adc_release_resources(struct adc_ctx *c)
 {
-    adc_cleanup_state_t expected = ADC_CLEANUP_PENDING;
-
     if (__atomic_load_n(&c->record_started, __ATOMIC_ACQUIRE) ||
         __atomic_load_n(&c->callback_registered, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&c->callbacks_in_flight, __ATOMIC_ACQUIRE) != 0 ||
-        !__atomic_compare_exchange_n(&c->cleanup_state, &expected,
-                                     ADC_CLEANUP_RELEASING, false,
-                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        __atomic_load_n(&c->callbacks_in_flight, __ATOMIC_ACQUIRE) != 0) {
+        __atomic_store_n(&c->cleanup_state, ADC_CLEANUP_PENDING,
+                         __ATOMIC_RELEASE);
         return;
     }
 
@@ -128,8 +125,27 @@ static void adc_release_resources(struct adc_ctx *c)
 static void adc_request_cleanup(struct adc_ctx *c)
 {
     int ret;
+    adc_cleanup_state_t expected = ADC_CLEANUP_IDLE;
 
     __atomic_store_n(&c->active, false, __ATOMIC_RELEASE);
+    (void)__atomic_compare_exchange_n(&c->cleanup_state, &expected,
+                                      ADC_CLEANUP_PENDING, false,
+                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+
+    /* record_stop() serializes with lisa_audio's dispatcher.  Do not wait for
+     * it while an ADC callback may be blocked in an upper-layer lock held by
+     * the close path.  The last callback completes cleanup from dispatcher
+     * context, where record_stop() and unregister_callback() are re-entrant. */
+    if (__atomic_load_n(&c->callbacks_in_flight, __ATOMIC_ACQUIRE) != 0) {
+        return;
+    }
+
+    expected = ADC_CLEANUP_PENDING;
+    if (!__atomic_compare_exchange_n(&c->cleanup_state, &expected,
+                                     ADC_CLEANUP_RELEASING, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return;
+    }
 
     if (__atomic_load_n(&c->record_started, __ATOMIC_ACQUIRE) && c->dev) {
         ret = lisa_audio_record_stop(c->dev);
@@ -149,10 +165,6 @@ static void adc_request_cleanup(struct adc_ctx *c)
         }
     }
 
-    adc_cleanup_state_t expected = ADC_CLEANUP_IDLE;
-    (void)__atomic_compare_exchange_n(&c->cleanup_state, &expected,
-                                      ADC_CLEANUP_PENDING, false,
-                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     adc_release_resources(c);
 }
 
@@ -212,7 +224,7 @@ done:
     if (__atomic_sub_fetch(&c->callbacks_in_flight, 1, __ATOMIC_ACQ_REL) == 0 &&
         __atomic_load_n(&c->cleanup_state, __ATOMIC_ACQUIRE) ==
             ADC_CLEANUP_PENDING) {
-        adc_release_resources(c);
+        adc_request_cleanup(c);
     }
 }
 
