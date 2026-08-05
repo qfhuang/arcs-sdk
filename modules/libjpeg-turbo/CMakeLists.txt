@@ -5,6 +5,11 @@ if (CONFIG_SDK_MODULE_LIBJPEG_TURBO)
     if(NOT CMAKE_SYSTEM_PROCESSOR)
         set(CMAKE_SYSTEM_PROCESSOR "riscv")
     endif()
+
+    # GCC may report a false-positive stringop-overflow in the upstream
+    # Huffman table optimizer when strict warnings are enabled. Keep this
+    # third-party warning visible without failing the complete firmware build.
+    add_compile_options(-Wno-error=stringop-overflow)
     
     # Configure libjpeg-turbo options for embedded system
     set(ENABLE_SHARED OFF CACHE BOOL "Build shared libraries" FORCE)
