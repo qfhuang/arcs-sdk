@@ -70,7 +70,7 @@ def bin_to_header(input_file, output_file, array_name=None):
         
         f.write(f"#endif /* {header_guard} */\n")
     
-    print(f"✓ Converted {input_file} -> {output_file}")
+    print(f"Converted {input_file} -> {output_file}")
     print(f"  Array name: {array_name}")
     print(f"  Size: {file_size} bytes")
 

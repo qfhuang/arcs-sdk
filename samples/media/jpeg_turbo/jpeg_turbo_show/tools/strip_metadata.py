@@ -56,20 +56,20 @@ def strip_jpeg_metadata(input_path, output_path, quality=90):
             input_size = os.path.getsize(input_path)
             output_size = os.path.getsize(output_path)
             
-            print(f"✓ Successfully stripped metadata")
+            print(f"Successfully stripped metadata")
             print(f"  Input:  {input_path}")
             print(f"  Output: {output_path}")
             print(f"  Image:  {width}x{height} ({mode})")
-            print(f"  Size:   {input_size} bytes → {output_size} bytes")
+            print(f"  Size:   {input_size} bytes -> {output_size} bytes")
             print(f"  Saved:  {input_size - output_size} bytes ({100 - output_size*100/input_size:.1f}% reduction)")
             
             return True
             
     except FileNotFoundError:
-        print(f"✗ Error: Input file not found: {input_path}", file=sys.stderr)
+        print(f"Error: Input file not found: {input_path}", file=sys.stderr)
         return False
     except Exception as e:
-        print(f"✗ Error: {e}", file=sys.stderr)
+        print(f"Error: {e}", file=sys.stderr)
         return False
 
 
@@ -84,7 +84,7 @@ def main():
     quality = int(sys.argv[3]) if len(sys.argv) > 3 else 90
     
     if not os.path.exists(input_file):
-        print(f"✗ Error: Input file does not exist: {input_file}", file=sys.stderr)
+        print(f"Error: Input file does not exist: {input_file}", file=sys.stderr)
         sys.exit(1)
     
     # Ensure output directory exists
