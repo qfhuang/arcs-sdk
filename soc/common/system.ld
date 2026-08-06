@@ -263,6 +263,11 @@ SECTIONS {
         PROVIDE(_rom_code2_end = .);
     } >ROM AT>ROM
 
+    /* GNU ld may synthesize this section even when Zcmt is disabled. */
+    .riscv.jvt : {
+        * (.riscv.jvt)
+    } >ROM AT>ROM
+
     /* === SLOT: POST_TEXT — .text 之后的组件段（C++ runtime 等） === */
     #include "generated/snippets-post_text.ld"
 

@@ -283,6 +283,11 @@ ASSERT  ((_wifi_ram_end <= (0x20000000 + 256 * 1024)), "error: wifi ram end must
         PROVIDE(_rom_code2_end = .);
     } >ROM AT>ROM
 
+    /* GNU ld may synthesize this section even when Zcmt is disabled. */
+    .riscv.jvt : {
+        * (.riscv.jvt)
+    } >ROM AT>ROM
+
 #if CONFIG_LINK_CPP_RUNTIME_SECTIONS
     .fini           :
     {
