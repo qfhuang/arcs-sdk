@@ -227,6 +227,7 @@ int av_render_reset(av_render_t *render);
 
 int av_render_add_video_stream(av_render_t *render, const av_render_video_stream_info_t *info);
 int av_render_add_audio_stream(av_render_t *render, const av_render_audio_stream_info_t *info);
+int av_render_get_audio_stream_info(av_render_t *render, av_render_audio_stream_info_t *info);
 
 /* 运行期注册（实例级） */
 int av_render_register_video_renderer(av_render_t *render, const av_render_video_renderer_ops_t *ops, void *user);

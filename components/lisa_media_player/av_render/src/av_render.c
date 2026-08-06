@@ -960,6 +960,26 @@ int av_render_add_audio_stream(av_render_t *render, const av_render_audio_stream
     return 0;
 }
 
+int av_render_get_audio_stream_info(av_render_t *render, av_render_audio_stream_info_t *info)
+{
+    if (!render || !info) {
+        return -EINVAL;
+    }
+
+    if (render->state_lock) {
+        lisa_mutex_lock(render->state_lock, LISA_WAIT_FOREVER);
+    }
+    bool stream_set = render->audio_stream_set;
+    if (stream_set) {
+        *info = render->audio_info;
+    }
+    if (render->state_lock) {
+        lisa_mutex_unlock(render->state_lock);
+    }
+
+    return stream_set ? 0 : -ENODATA;
+}
+
 int av_render_default_video_write_rgb565(av_render_t *render,
                                         const uint8_t *rgb565,
                                         uint32_t size,
