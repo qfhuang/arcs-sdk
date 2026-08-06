@@ -577,9 +577,16 @@ static void __app_player_upper_callback_handler(app_player_t *player, PlayerEvt 
         case PLAYER_EVT_PLAYING: {
             // 真正开始播放时才开启PA
             if (!player->pa_is_on) {
+                int pa_ret;
+
                 LISA_LOGI(TAG, "Player[%d] %s: PLAYING -> PA ON", player->id, player->name);
-                pa_manager_control(1, 0);
-                player->pa_is_on = true;
+                pa_ret = pa_manager_control(1, 0);
+                if (pa_ret == 0) {
+                    player->pa_is_on = true;
+                } else {
+                    LISA_LOGE(TAG, "Player[%d] %s: PA ON failed: %d",
+                              player->id, player->name, pa_ret);
+                }
             } else {
                 LISA_LOGI(TAG, "Player[%d] %s: PLAYING but PA already on, skip", player->id, player->name);
             }
@@ -597,10 +604,17 @@ static void __app_player_upper_callback_handler(app_player_t *player, PlayerEvt 
                 if (player->last_evt == PLAYER_EVT_STOPED && evt == PLAYER_EVT_ERROR) {
                     LISA_LOGI(TAG, "Player[%d] %s: skip PA off after stop+error", player->id, player->name);
                 } else {
+                    int pa_ret;
+
                     LISA_LOGI(TAG, "Player[%d] %s: evt=%d -> PA OFF (delayed %dms)",
                               player->id, player->name, evt, CONFIG_APP_PLAYER_PA_OFF_DELAY_MS);
-                    pa_manager_control(0, CONFIG_APP_PLAYER_PA_OFF_DELAY_MS);
+                    pa_ret = pa_manager_control(0, CONFIG_APP_PLAYER_PA_OFF_DELAY_MS);
+                    // PA OFF 一定归还引用，无论硬件结果如何都要放弃所有权，否则引用会泄漏
                     player->pa_is_on = false;
+                    if (pa_ret != 0) {
+                        LISA_LOGE(TAG, "Player[%d] %s: PA OFF request failed: %d",
+                                  player->id, player->name, pa_ret);
+                    }
                 }
             } else {
                 LISA_LOGI(TAG, "Player[%d] %s: evt=%d but PA not on, skip PA off",
