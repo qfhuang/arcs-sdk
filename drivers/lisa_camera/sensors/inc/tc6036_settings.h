@@ -107,8 +107,8 @@ static const uint8_t tc6036_default_regs[][2] = {
     {0x3d, 0x20},
     {0x32, 0xa0},
     {0x48, 0x28},
-    {0x4a, 0x60},   // max again*dcg ratio
-    {0x4b, 0x68},   // max again*dcg ratio
+    {0x4a, 0x50},   // max again*dcg ratio
+    {0x4b, 0x50},   // max again*dcg ratio
     {0x4c, 0x76},   // dcg_ratio 2.16
     {0x50, 0xff},   // AE window
     {0x51, 0xff},   // AE window
@@ -117,9 +117,9 @@ static const uint8_t tc6036_default_regs[][2] = {
     {0x3b, 0x82},
     {0x60, 0x00},
     {0x39, 0x96},   // banding
-    {0x54, 0x48},   // *2, ae target
+    {0x54, 0x30},   // *2, ae target  亮度越大越亮
     {0x59, 0x0b},   // [7:4] 192+[7:4]*4 luma th
-    {0x30, 0x2f},   // enable aec
+    {0x30, 0x6f},   // enable aec
 
     // AWB
     {0xfe, 0x01},
@@ -195,6 +195,8 @@ static const uint8_t tc6036_default_regs[][2] = {
     {0x41, 0x06},
     {0x4f, 0x04},
     {0x62, 0x02},   // digital timing margin
+    {0xfe, 0x01},
+    {0x32, 0xC0},  // mono y, cb cr = fix 0x80,real=0x0
     {0xfe, 0x02},
 
     // Output format select
