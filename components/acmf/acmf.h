@@ -56,8 +56,20 @@ int acmf_handle_set_hw_config(acmf_handle_t *handle, const acmf_hw_config_t *cfg
 
 /**
  * Write audio data through a handle (resampled to hw rate if needed).
+ * @return hardware/output samples accepted, 0 when conversion buffered the
+ *         input without producing hardware samples, or a negative errno.
+ *         This return value is not an input-buffer offset when conversion is
+ *         enabled; use acmf_handle_write_frame() for frame callbacks.
  */
 int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples);
+
+/**
+ * Write one complete application frame.  Conversion and card-side partial
+ * writes are handled internally; a non-negative result means the complete
+ * input frame was accepted (it may still be buffered by the resampler).
+ */
+int acmf_handle_write_frame(acmf_handle_t *handle, const int16_t *data,
+                            int samples);
 
 /**
  * Read audio data through a handle (resampled from hw rate if needed).

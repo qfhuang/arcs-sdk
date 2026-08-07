@@ -224,8 +224,11 @@ static int resample_stereo_interleaved(audio_resampler_t *left_rs,
                                           left_out, out_cap_frames);
     right_samples = audio_resample_process(right_rs, right_in, frames,
                                            right_out, out_cap_frames);
-    if (left_samples <= 0 || right_samples <= 0) {
+    if (left_samples < 0 || right_samples < 0) {
         return (left_samples < right_samples) ? left_samples : right_samples;
+    }
+    if (left_samples == 0 || right_samples == 0) {
+        return 0;
     }
 
     out_frames = left_samples < right_samples ? left_samples : right_samples;
@@ -700,7 +703,9 @@ int acmf_handle_set_hw_config(acmf_handle_t *handle, const acmf_hw_config_t *cfg
 /*  Handle I/O                                                        */
 /* ------------------------------------------------------------------ */
 
-int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
+static int acmf_handle_write_internal(acmf_handle_t *handle,
+                                       const int16_t *data, int samples,
+                                       bool complete_frame)
 {
     int ret;
 
@@ -818,9 +823,14 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
         } else {
             out_samples = audio_resample_process(rs, src, src_samples, dst, dst_cap);
         }
-        if (out_samples <= 0) {
+        if (out_samples < 0) {
             LISA_LOGE(TAG, "write resample failed: %d", out_samples);
-            ret = out_samples < 0 ? out_samples : -EIO;
+            ret = out_samples;
+            goto write_done;
+        }
+        if (out_samples == 0) {
+            /* Resampler has buffered the chunk but does not emit yet. */
+            ret = 0;
             goto write_done;
         }
         src = dst;
@@ -861,7 +871,24 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
     ACMF_UNLOCK();
 
     lisa_mutex_lock(s_acmf.io_mutex, -1);
-    ret = write_fn(ctx, src, src_samples);
+    if (!complete_frame) {
+        ret = write_fn(ctx, src, src_samples);
+    } else {
+        int written = 0;
+        while (written < src_samples) {
+            int n = write_fn(ctx, src + written, src_samples - written);
+            if (n < 0) {
+                ret = n;
+                break;
+            }
+            if (n == 0 || n > src_samples - written) {
+                ret = n == 0 ? -EAGAIN : -EIO;
+                break;
+            }
+            written += n;
+            ret = written;
+        }
+    }
     lisa_mutex_unlock(s_acmf.io_mutex);
 
     ACMF_LOCK();
@@ -873,6 +900,18 @@ write_done:
     if (temp_alloc2) lisa_mem_free(temp_alloc2);
     ACMF_UNLOCK();
     return ret;
+}
+
+int acmf_handle_write_frame(acmf_handle_t *handle, const int16_t *data,
+                            int samples)
+{
+    int ret = acmf_handle_write_internal(handle, data, samples, true);
+    return ret < 0 ? ret : 0;
+}
+
+int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
+{
+    return acmf_handle_write_internal(handle, data, samples, false);
 }
 
 int acmf_handle_read(acmf_handle_t *handle, int16_t *buf, int samples,
@@ -1853,8 +1892,11 @@ static void card_capture_dispatch(const acmf_card_capture_event_t *card_event, v
             int converted = downmix_stereo_to_mono(
                 mic_data, mic_samples, snap[i].channel_buf,
                 snap[i].channel_buf_samples);
-            if (converted <= 0) {
+            if (converted < 0) {
                 LISA_LOGE(TAG, "capture downmix failed: %d", converted);
+                continue;
+            }
+            if (converted == 0) {
                 continue;
             }
             mic_data = snap[i].channel_buf;
@@ -1874,8 +1916,11 @@ static void card_capture_dispatch(const acmf_card_capture_event_t *card_event, v
                     snap[i].rs, mic_data, mic_samples, snap[i].buf,
                     snap[i].buf_samples);
             }
-            if (out_n <= 0) {
+            if (out_n < 0) {
                 LISA_LOGE(TAG, "capture resample failed: %d", out_n);
+                continue;
+            }
+            if (out_n == 0) {
                 continue;
             }
             mic_data = snap[i].buf;
@@ -1888,8 +1933,11 @@ static void card_capture_dispatch(const acmf_card_capture_event_t *card_event, v
             int converted = upmix_mono_to_stereo(
                 mic_data, mic_samples, snap[i].channel_buf,
                 snap[i].channel_buf_samples);
-            if (converted <= 0) {
+            if (converted < 0) {
                 LISA_LOGE(TAG, "capture upmix failed: %d", converted);
+                continue;
+            }
+            if (converted == 0) {
                 continue;
             }
             mic_data = snap[i].channel_buf;

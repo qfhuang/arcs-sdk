@@ -297,6 +297,16 @@ bt_audio_error_t vintf_profile_close_with_timeout(uint32_t timeout_ms)
     return vintf_profile_close();
 }
 
+bool vintf_profile_is_opened(void)
+{
+    bool opened;
+
+    pthread_mutex_lock(&s_bt.lock);
+    opened = s_bt.snapshot.profile_open;
+    pthread_mutex_unlock(&s_bt.lock);
+    return opened;
+}
+
 bt_audio_error_t vintf_profile_abort_open(uint32_t timeout_ms)
 {
     (void)timeout_ms;

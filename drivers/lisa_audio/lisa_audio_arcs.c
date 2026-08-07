@@ -883,11 +883,14 @@ static const lisa_pm_system_ops_t arcs_audio_pm_ops = {
 };
 #endif /* CONFIG_LISA_PM */
 
-static void audio_dispatch_get_running(lisa_audio_priv_t *priv,
+static bool audio_dispatch_get_running(lisa_audio_priv_t *priv,
                                        bool *record_running,
                                        bool *play_running)
 {
-    lisa_mutex_lock(priv->mutex, -1);
+    if (!priv || audio_resources_are_closing(priv) || !priv->mutex ||
+        lisa_mutex_lock(priv->mutex, -1) != LISA_OK) {
+        return false;
+    }
     *record_running = priv->record_running;
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
     *play_running = priv->play_running;
@@ -900,6 +903,7 @@ static void audio_dispatch_get_running(lisa_audio_priv_t *priv,
     (void)play_running;
 #endif
     lisa_mutex_unlock(priv->mutex);
+    return true;
 }
 
 static bool audio_dispatch_observer_registered(lisa_audio_priv_t *priv,
@@ -907,7 +911,10 @@ static bool audio_dispatch_observer_registered(lisa_audio_priv_t *priv,
 {
     bool registered = false;
 
-    lisa_mutex_lock(priv->mutex, -1);
+    if (!priv || audio_resources_are_closing(priv) || !priv->mutex ||
+        lisa_mutex_lock(priv->mutex, -1) != LISA_OK) {
+        return false;
+    }
     audio_observer_registry_t *registry = priv->observer_registry;
     if (registry != NULL) {
         for (uint8_t i = 0; i < registry->count; i++) {
@@ -934,8 +941,15 @@ static void audio_dispatch_emit(lisa_audio_priv_t *priv,
     /* Serialize the complete snapshot/callback batch with control and
      * unregister operations.  The dispatcher itself never reacquires this
      * mutex through audio_dispatch_lock(). */
-    lisa_mutex_lock(priv->dispatch_mutex, -1);
-    lisa_mutex_lock(priv->mutex, -1);
+    if (!priv || audio_resources_are_closing(priv) ||
+        !priv->dispatch_mutex || !priv->mutex ||
+        lisa_mutex_lock(priv->dispatch_mutex, -1) != LISA_OK) {
+        return;
+    }
+    if (lisa_mutex_lock(priv->mutex, -1) != LISA_OK) {
+        lisa_mutex_unlock(priv->dispatch_mutex);
+        return;
+    }
     if (!priv->record_running) {
         memset(rec_evt, 0, sizeof(*rec_evt));
     }
@@ -986,13 +1000,22 @@ static void audio_dispatch_thread(void *arg)
         bool play_running;
 #endif
 
-        audio_dispatch_get_running(priv, &record_running,
+        if (!audio_dispatch_get_running(priv, &record_running,
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
                                    &play_running
 #else
                                    NULL
 #endif
-        );
+        )) {
+            /* resources_closing is also held briefly during audio_init()
+             * while the dispatcher is being brought up.  Only explicit
+             * stop/deferred teardown means the task should exit. */
+            if (priv->dispatch_stop || priv->deinit_pending) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(1));
+            continue;
+        }
 
         if (record_running
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)

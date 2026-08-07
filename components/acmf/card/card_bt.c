@@ -199,7 +199,7 @@ fail:
 static void bt_close_profile(struct bt_ctx *c)
 {
     if (c->vintf_opened) {
-        if (c->profile != ACMF_BT_PROFILE_HFP) {
+        if (c->profile != ACMF_BT_PROFILE_HFP && vintf_profile_is_opened()) {
             bt_audio_error_t drain_err = vintf_playback_drain(VINTF_DRAIN_TIMEOUT_MS);
             if (drain_err != BT_AUDIO_OK) {
                 LISA_LOGW(TAG, "vintf playback drain failed: %d", drain_err);

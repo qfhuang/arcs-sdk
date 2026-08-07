@@ -32,6 +32,7 @@ bt_audio_error_t vintf_deinit(void);
 bt_audio_error_t vintf_profile_open(vintf_open_info_t *info);
 bt_audio_error_t vintf_profile_close(void);
 bt_audio_error_t vintf_profile_close_with_timeout(uint32_t timeout_ms);
+bool vintf_profile_is_opened(void);
 bt_audio_error_t vintf_profile_abort_open(uint32_t timeout_ms);
 int vintf_playback_write(const void *buffer, size_t size);
 bt_audio_error_t vintf_playback_drain(uint32_t timeout_ms);

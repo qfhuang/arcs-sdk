@@ -1292,17 +1292,18 @@ bt_audio_error_t vintf_profile_close_with_timeout(uint32_t timeout_ms)
     
     /* 状态检查：只有OPENED状态才能关闭 */
     if (g_vintf_ctx.state != VINTF_STATE_OPENED) {
-        LISA_LOGW(TAG, "Cannot close: current state=%d (expected OPENED)", g_vintf_ctx.state);
         if (g_vintf_ctx.state == VINTF_STATE_IDLE) {
             return BT_AUDIO_OK;
         }
         if (g_vintf_ctx.state == VINTF_STATE_CLOSING) {
             wait_ret = vintf_wait_close_complete(close_timeout);
-            if (wait_ret == BT_AUDIO_OK) {
-                g_vintf_ctx.open_complete_callback = NULL;
-                g_vintf_ctx.capture_callback = NULL;
-                g_vintf_ctx.capture_user_data = NULL;
+            if (wait_ret != BT_AUDIO_OK) {
+                vintf_force_cleanup_after_close_timeout();
+                wait_ret = BT_AUDIO_OK;
             }
+            g_vintf_ctx.open_complete_callback = NULL;
+            g_vintf_ctx.capture_callback = NULL;
+            g_vintf_ctx.capture_user_data = NULL;
             return wait_ret;
         }
         return BT_AUDIO_ERR_INVALID_STATE;
@@ -1335,6 +1336,21 @@ bt_audio_error_t vintf_profile_close_with_timeout(uint32_t timeout_ms)
     
     LISA_LOGI(TAG, "Profile closed: state=IDLE");
     return BT_AUDIO_OK;
+}
+
+bool vintf_profile_is_opened(void)
+{
+    bool opened = false;
+
+    if (!g_vintf_ctx.initialized ||
+        !bt_audio_stream_lifecycle_lock(&g_vintf_ctx.lifecycle)) {
+        return false;
+    }
+    opened = g_vintf_ctx.state == VINTF_STATE_OPENED &&
+             g_vintf_ctx.session_ready &&
+             g_vintf_ctx.lifecycle.sessions[BT_AUDIO_STREAM_SESSION_UPLINK] != NULL;
+    bt_audio_stream_lifecycle_unlock(&g_vintf_ctx.lifecycle);
+    return opened;
 }
 
 bt_audio_error_t vintf_profile_close(void)

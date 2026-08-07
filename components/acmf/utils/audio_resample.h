@@ -13,7 +13,8 @@ audio_resampler_t *audio_resample_create(uint32_t in_rate, uint32_t out_rate);
 
 /**
  * 执行重采样（mono int16_t）
- * @return 实际输出样本数，负值表示错误
+ * @return 实际输出样本数；0 表示本次暂未产出输出但内部状态已推进，
+ *         负值表示错误
  */
 int audio_resample_process(audio_resampler_t *rs,
                            const int16_t *in, int in_samples,

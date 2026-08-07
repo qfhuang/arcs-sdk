@@ -62,6 +62,9 @@ bt_audio_error_t vintf_profile_open(vintf_open_info_t *info);
 bt_audio_error_t vintf_profile_close(void);
 bt_audio_error_t vintf_profile_close_with_timeout(uint32_t timeout_ms);
 
+/** Return true only while a profile is fully opened and its sessions are live. */
+bool vintf_profile_is_opened(void);
+
 /**
  * @brief Abort a pending profile open and force the virtual interface back to IDLE.
  */

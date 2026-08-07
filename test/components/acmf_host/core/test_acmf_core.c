@@ -734,6 +734,77 @@ void test_acmf_write_resamples_between_8k_and_16k(void)
     cleanup_card(up_card, &up_fake);
 }
 
+void test_acmf_write_returns_zero_before_downsample_has_enough_input(void)
+{
+    static const int16_t first[] = {2};
+    static const int16_t second[] = {4};
+    static const int16_t expected[] = {3};
+    int16_t written[4] = {0};
+    static fake_card_t fake = {0};
+    acmf_card_t *card = register_card(&fake, "downsample-zero",
+                                      ACMF_CAP_OUTPUT, 8000, 1, 0, 0);
+    acmf_handle_t *handle = tracked_handle_open(
+        "downsample-zero", ACMF_CAP_OUTPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_write(handle, first, 1));
+    TEST_ASSERT_EQUAL_INT(0, fake_card_copy_written(&fake, written, 4));
+    TEST_ASSERT_EQUAL_INT(1, acmf_handle_write(handle, second, 1));
+    TEST_ASSERT_EQUAL_INT(1, fake_card_copy_written(&fake, written, 4));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, written, 1);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(card, &fake);
+}
+
+void test_acmf_write_frame_downmixes_and_downsamples_48k_stereo_to_16k_mono(void)
+{
+    static const int16_t input[] = {
+        2, 4, 6, 8, 10, 12,
+        14, 16, 18, 20, 22, 24,
+    };
+    static const int16_t expected[] = {7, 19};
+    int16_t written[4] = {0};
+    static fake_card_t fake = {0};
+    acmf_config_t user = {
+        .sample_rate = 48000,
+        .channels = 2,
+        .bits_per_sample = 16,
+    };
+    acmf_card_t *card = register_card(&fake, "video-rate",
+                                      ACMF_CAP_OUTPUT, 16000, 1, 0, 0);
+    acmf_handle_t *handle = tracked_handle_open("video-rate",
+                                                  ACMF_CAP_OUTPUT, &user);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_write_frame(handle, input,
+                                                     (int)(sizeof(input) /
+                                                           sizeof(input[0]))));
+    TEST_ASSERT_EQUAL_INT(2, fake_card_copy_written(&fake, written, 4));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, written, 2);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(card, &fake);
+}
+
+void test_acmf_write_frame_handles_partial_card_writes(void)
+{
+    static const int16_t input[] = {1, 2, 3, 4};
+    int16_t written[4] = {0};
+    static fake_card_t fake = {0};
+    acmf_card_t *card = register_card(&fake, "partial-write",
+                                      ACMF_CAP_OUTPUT, 16000, 1, 0, 0);
+    acmf_handle_t *handle = tracked_handle_open("partial-write",
+                                                  ACMF_CAP_OUTPUT,
+                                                  &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_TRUE(fake_card_set_result(&fake, FAKE_CARD_WRITE_RESULT, 2));
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_write_frame(handle, input, 4));
+    TEST_ASSERT_EQUAL_INT(4, fake_card_copy_written(&fake, written, 4));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(input, written, 4);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    cleanup_card(card, &fake);
+}
+
 void test_acmf_output_only_rate_conversion_avoids_input_allocations(void)
 {
     static fake_card_t fake = {0};
@@ -1097,6 +1168,9 @@ void run_acmf_core_tests(void)
     RUN_TEST(test_acmf_unregister_active_card_detaches_handle_and_releases_buffers);
     RUN_TEST(test_acmf_write_passthrough_and_channel_conversion);
     RUN_TEST(test_acmf_write_resamples_between_8k_and_16k);
+    RUN_TEST(test_acmf_write_returns_zero_before_downsample_has_enough_input);
+    RUN_TEST(test_acmf_write_frame_downmixes_and_downsamples_48k_stereo_to_16k_mono);
+    RUN_TEST(test_acmf_write_frame_handles_partial_card_writes);
     RUN_TEST(test_acmf_output_only_rate_conversion_avoids_input_allocations);
     RUN_TEST(test_acmf_output_only_ignores_absent_capture_allocation_slot);
     RUN_TEST(test_acmf_input_capture_buffer_allocation_failure_fails_open);
