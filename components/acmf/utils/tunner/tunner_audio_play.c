@@ -608,6 +608,12 @@ static int tunner_audio_process_frame(const uint8_t *data, uint32_t input_len,
         g_tunner_audio.last_rx_tick = xTaskGetTickCount();
     }
 
+    /* Direct writes do not pass through tunner_audio_play_write(), so they
+     * must wake the single consumer explicitly after submitting a frame. */
+    if (g_tunner_audio.rx_sem != NULL) {
+        xSemaphoreGive(g_tunner_audio.rx_sem);
+    }
+
     return 0;
 }
 
@@ -784,6 +790,20 @@ static int tunner_audio_flush_pending_locked(void)
     return ret;
 }
 
+static bool tunner_audio_worker_has_work(void)
+{
+    if (g_tunner_audio.stop_requested ||
+        g_tunner_audio.pending_len > 0U ||
+        g_tunner_audio.direct_pending_len > 0U ||
+        g_tunner_audio.output_pending_len > 0U ||
+        g_tunner_audio.inflight_count > 0U) {
+        return true;
+    }
+
+    return g_tunner_audio.pcm_cache != NULL &&
+           xStreamBufferBytesAvailable(g_tunner_audio.pcm_cache) > 0U;
+}
+
 static void tunner_audio_task(void *arg)
 {
     (void)arg;
@@ -795,6 +815,21 @@ static void tunner_audio_task(void *arg)
 
         if (!g_tunner_audio.running) {
             break;
+        }
+
+        /* A tuner object is created during EQ initialization and remains
+         * alive between media sessions. Do not poll RX_GET in that idle
+         * state; PCM writes, tuner callbacks, stop and deinit all signal
+         * rx_sem and wake this worker when there is real work. */
+        if (!tunner_audio_worker_has_work()) {
+            if (g_tunner_audio.rx_sem != NULL) {
+                if (xSemaphoreTake(g_tunner_audio.rx_sem, portMAX_DELAY) != pdPASS) {
+                    continue;
+                }
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(TUNNER_TASK_WAIT_MS));
+                continue;
+            }
         }
 
         if (g_tunner_audio.lock != NULL &&

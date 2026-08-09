@@ -44,8 +44,25 @@ config APP_PLAYER_CALLBACK_THREAD_PRIORITY
 	range 0 32
 	help
 			Priority for the callback thread that handles player events.
-			Lower values indicate higher priority.
+			This is the native FreeRTOS task priority; larger values indicate
+			higher priority.
 			Default is 5.
+
+config APP_PLAYER_CALLBACK_DIAG
+	bool "Log delayed player callback events"
+	help
+			Record the time an app-player event enters the callback queue and
+			warn when the callback thread starts processing it after the configured
+			threshold. This is diagnostic-only and does not change player behavior.
+
+config APP_PLAYER_CALLBACK_DIAG_WARN_MS
+	int "Player callback delay warning threshold"
+	default 50
+	range 1 5000
+	depends on APP_PLAYER_CALLBACK_DIAG
+	help
+		Emit a warning when an app-player callback waits longer than this many
+		milliseconds in the callback queue.
 
 config APP_PLAYER_AUDIO_FOCUS
 	bool "Enable audio focus management"

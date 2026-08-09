@@ -23,6 +23,7 @@
 
 #define HFP_RING_SIZE        3200
 #define VINTF_OPEN_TIMEOUT_MS 5000
+#define VINTF_ABORT_OPEN_TIMEOUT_MS 500
 #define VINTF_DRAIN_TIMEOUT_MS 500
 
 extern bt_audio_error_t bt_vintf_set_encode_mode(bool encode_pcm);
@@ -30,6 +31,10 @@ extern bt_audio_error_t bt_vintf_set_encode_mode(bool encode_pcm);
 struct bt_ctx {
     int profile;
     bool vintf_opened;
+    /* Set after the remote side stops the stream.  Keep the ACMF handle
+     * alive for route management, but do not reopen A2DP from every PCM
+     * callback until the card is explicitly opened again after reconnect. */
+    bool stream_stopped;
     int bt_channels;
     int bt_sample_rate;
     lisa_semaphore_t *open_sem;
@@ -119,6 +124,7 @@ static void on_vintf_open_complete(bt_audio_format_t format)
     s_bt_ctx.bt_channels = format.channels;
     s_bt_ctx.bt_sample_rate = format.sample_rate;
     s_bt_ctx.vintf_opened = true;
+    s_bt_ctx.stream_stopped = false;
     if (s_bt_ctx.open_sem) lisa_semaphore_give(s_bt_ctx.open_sem);
 }
 
@@ -127,6 +133,7 @@ static int bt_open_profile(struct bt_ctx *c, int profile)
     int ret;
 
     c->profile = profile;
+    c->stream_stopped = false;
 
     if (c->profile == ACMF_BT_PROFILE_HFP) {
         c->hfp_ring_size = HFP_RING_SIZE;
@@ -171,15 +178,21 @@ static int bt_open_profile(struct bt_ctx *c, int profile)
     }
 
     lisa_err_t sem_ret = lisa_semaphore_take(c->open_sem, VINTF_OPEN_TIMEOUT_MS);
-    lisa_semaphore_delete(c->open_sem);
-    c->open_sem = NULL;
-
     if (sem_ret != 0 || !c->vintf_opened) {
+        bt_audio_error_t abort_err =
+            vintf_profile_abort_open(VINTF_ABORT_OPEN_TIMEOUT_MS);
+        lisa_semaphore_delete(c->open_sem);
+        c->open_sem = NULL;
         LISA_LOGE(TAG, "vintf open timeout");
-        vintf_profile_close();
+        if (abort_err != BT_AUDIO_OK) {
+            LISA_LOGW(TAG, "vintf open abort failed: %d", abort_err);
+        }
         ret = -ETIMEDOUT;
         goto fail_hfp;
     }
+
+    lisa_semaphore_delete(c->open_sem);
+    c->open_sem = NULL;
 
     LISA_LOGI(TAG, "opened (rate=%d, ch=%d, profile=%s)",
               c->bt_sample_rate, c->bt_channels,
@@ -210,6 +223,7 @@ static void bt_close_profile(struct bt_ctx *c)
     }
     c->bt_channels = 0;
     c->bt_sample_rate = 0;
+    c->stream_stopped = false;
     c->capture_cb = NULL;
     c->capture_arg = NULL;
 
@@ -229,6 +243,10 @@ static int bt_sync_profile(struct bt_ctx *c)
 
     if (!c) {
         return -EINVAL;
+    }
+
+    if (c->stream_stopped) {
+        return -EAGAIN;
     }
 
     if (!c->vintf_opened) {
@@ -267,6 +285,21 @@ int acmf_bt_stop_stream(void)
 static int bt_write(void *ctx, const int16_t *data, int samples)
 {
     struct bt_ctx *c = ctx;
+    if (!c || !data || samples <= 0) {
+        return -EINVAL;
+    }
+
+    /* AUD_OS_STOP_EVT can make the virtual profile IDLE before the ACMF
+     * handle is rerouted/closed.  Observe that transition here and latch it
+     * so the pcm writer stops submitting the same dead frame every 10 ms. */
+    if (c->vintf_opened && !vintf_profile_is_opened()) {
+        c->vintf_opened = false;
+        c->stream_stopped = true;
+        c->bt_channels = 0;
+        c->bt_sample_rate = 0;
+        return -EAGAIN;
+    }
+
     int ret = bt_sync_profile(c);
     if (ret != 0) return ret;
     if (!c->vintf_opened) return -EIO;

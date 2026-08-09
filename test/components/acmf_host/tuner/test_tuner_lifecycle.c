@@ -6,6 +6,7 @@
 #include "fake_runtime.h"
 #include "lisa_audio.h"
 #include "lisa_device.h"
+#include "task.h"
 #include "test_tuner_support.h"
 #include "tunner_audio_play.h"
 #include "unity.h"
@@ -58,6 +59,26 @@ void test_tuner_init_is_successful_and_idempotent(void)
     TEST_ASSERT_EQUAL_UINT64(1U, g_fake_runtime.live_mutexes);
     TEST_ASSERT_EQUAL_UINT64(1U, g_fake_runtime.live_stream_buffers);
     TEST_ASSERT_EQUAL_UINT64(1U, g_fake_runtime.live_threads);
+}
+
+void test_tuner_idle_worker_does_not_poll_after_stop(void)
+{
+    fake_acomp_tuner_state_t before;
+    fake_acomp_tuner_state_t after;
+
+    TEST_ASSERT_EQUAL_INT(0, tunner_audio_play_prepare(16000U));
+    TEST_ASSERT_TRUE(fake_acomp_tuner_inject_rx(1, NULL, 0U, 1U));
+    tuner_test_wake_worker();
+    TEST_ASSERT_TRUE(tuner_test_wait_for_acomp_calls(FAKE_ACOMP_OP_RX_GET,
+                                                     1U, 200U));
+    TEST_ASSERT_EQUAL_INT(0, tunner_audio_play_stop());
+    TEST_ASSERT_TRUE(tuner_test_wait_for_audio_stops(1U, 200U));
+    fake_acomp_tuner_get_state(&before);
+    vTaskDelay(pdMS_TO_TICKS(25U));
+    fake_acomp_tuner_get_state(&after);
+
+    TEST_ASSERT_EQUAL_UINT(before.call_count[FAKE_ACOMP_OP_RX_GET],
+                           after.call_count[FAKE_ACOMP_OP_RX_GET]);
 }
 
 void test_tuner_prepare_configures_audio_and_acomp_in_order(void)
@@ -198,6 +219,7 @@ void run_tuner_lifecycle_tests(void)
     RUN_TEST(test_tuner_init_creation_failures_are_retryable);
     RUN_TEST(test_tuner_prepare_binary_semaphore_failure_is_retryable);
     RUN_TEST(test_tuner_init_is_successful_and_idempotent);
+    RUN_TEST(test_tuner_idle_worker_does_not_poll_after_stop);
     RUN_TEST(test_tuner_prepare_configures_audio_and_acomp_in_order);
     RUN_TEST(test_tuner_prepare_rate_change_reuses_tuner_and_restarts_audio);
     RUN_TEST(test_tuner_stop_and_deinit_are_repeatable_and_release_controls);

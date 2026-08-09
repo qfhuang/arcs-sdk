@@ -330,6 +330,7 @@ void __enqueue_callback_event(app_player_t *player, app_player_event_t event)
 
     evt->type = CALLBACK_ITEM_EVENT;
     evt->event = event;
+    evt->enqueue_tick = xTaskGetTickCount();
     evt->next = NULL;
 
     // 加入队列
@@ -461,6 +462,7 @@ static void __callback_thread_func(void *arg)
             callback_item_type_t type = CALLBACK_ITEM_EVENT;
             app_player_event_t event = APP_PLAYER_EVENT_ERROR;
             app_player_progress_t progress = {0};
+            TickType_t enqueue_tick = 0;
             if (evt) {
                 queue->head = evt->next;
                 if (!queue->head) {
@@ -473,6 +475,7 @@ static void __callback_thread_func(void *arg)
                     queue->progress_item.next = NULL;
                 } else {
                     event = evt->event;
+                    enqueue_tick = evt->enqueue_tick;
                 }
             }
             PLAYER_MUTEX_UNLOCK(queue->lock);
@@ -495,6 +498,26 @@ static void __callback_thread_func(void *arg)
                     progress_cb(player, &progress, user_data);
                 }
             } else if (event_cb) {
+#if defined(CONFIG_APP_PLAYER_CALLBACK_DIAG) && CONFIG_APP_PLAYER_CALLBACK_DIAG
+                uint32_t callback_lag_ms = (uint32_t)pdTICKS_TO_MS(
+                    xTaskGetTickCount() - enqueue_tick);
+                if (callback_lag_ms >= CONFIG_APP_PLAYER_CALLBACK_DIAG_WARN_MS) {
+                    UBaseType_t pending = 0U;
+
+                    PLAYER_MUTEX_LOCK(queue->lock, LISA_OS_WAIT_FOREVER);
+                    for (callback_event_t *pending_evt = queue->head;
+                         pending_evt != NULL; pending_evt = pending_evt->next) {
+                        pending++;
+                    }
+                    PLAYER_MUTEX_UNLOCK(queue->lock);
+                    LISA_LOGW(TAG,
+                              "callback delayed: player[%d] %s event=%d lag_ms=%u pending=%u prio=%u",
+                              player->id, player->name, event,
+                              (unsigned int)callback_lag_ms,
+                              (unsigned int)pending,
+                              (unsigned int)uxTaskPriorityGet(NULL));
+                }
+#endif
                 event_cb(player, event, user_data);
             }
 

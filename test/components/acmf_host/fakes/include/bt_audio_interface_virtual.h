@@ -47,6 +47,7 @@ bt_audio_error_t vintf_get_volume(uint8_t *volume);
 typedef struct {
     unsigned int open_calls;
     unsigned int close_calls;
+    unsigned int abort_calls;
     unsigned int write_calls;
     unsigned int drain_calls;
     unsigned int encode_mode_calls;
@@ -57,6 +58,7 @@ typedef struct {
     size_t write_size;
     uint8_t write_data[FAKE_BT_WRITE_MAX_BYTES];
     uint32_t drain_timeout_ms;
+    uint32_t abort_timeout_ms;
     unsigned int callbacks_inflight;
     bool open_callback_registered;
     bool capture_callback_registered;

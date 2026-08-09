@@ -63,6 +63,7 @@ typedef struct callback_event {
     callback_item_type_t type;       /**< 回调项类型 */
     app_player_event_t event;       /**< 事件类型 */
     app_player_progress_t progress; /**< 进度快照 */
+    TickType_t enqueue_tick;         /**< 入队时刻，用于回调调度诊断 */
     struct callback_event *next;    /**< 链表指针 */
 } callback_event_t;
 

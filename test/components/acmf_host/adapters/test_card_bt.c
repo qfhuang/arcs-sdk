@@ -258,6 +258,26 @@ void test_card_bt_playback_error_and_drain_error_paths(void)
     TEST_ASSERT_EQUAL_UINT(1, snapshot.close_calls);
 }
 
+void test_card_bt_stopped_profile_gates_subsequent_writes(void)
+{
+    const int16_t samples[] = {1, 2, 3, 4};
+    fake_bt_snapshot_t snapshot;
+    acmf_handle_t *handle;
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP));
+    handle = open_bt(ACMF_CAP_OUTPUT, &s_a2dp_format);
+    TEST_ASSERT_NOT_NULL(handle);
+
+    /* A remote pause/stop returns the virtual profile to IDLE while the
+     * ACMF handle may remain alive until routing is reevaluated. */
+    TEST_ASSERT_EQUAL_INT(BT_AUDIO_OK, vintf_profile_close());
+    TEST_ASSERT_EQUAL_INT(-EAGAIN, acmf_handle_write(handle, samples, 4));
+    TEST_ASSERT_EQUAL_INT(-EAGAIN, acmf_handle_write(handle, samples, 4));
+
+    TEST_ASSERT_TRUE(fake_bt_get_snapshot(&snapshot));
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.write_calls);
+}
+
 void test_card_bt_hfp_open_timeout_closes_and_releases_resources(void)
 {
     const size_t allocations_before = g_fake_runtime.outstanding_allocations;
@@ -271,7 +291,10 @@ void test_card_bt_hfp_open_timeout_closes_and_releases_resources(void)
         "bluetooth", ACMF_CAP_INPUT, &s_hfp_format)));
     TEST_ASSERT_TRUE(fake_bt_get_snapshot(&snapshot));
     TEST_ASSERT_EQUAL_UINT(1, snapshot.open_calls);
-    TEST_ASSERT_EQUAL_UINT(1, snapshot.close_calls);
+    TEST_ASSERT_EQUAL_UINT(1, snapshot.abort_calls);
+    TEST_ASSERT_GREATER_THAN_UINT32(0, snapshot.abort_timeout_ms);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(5000, snapshot.abort_timeout_ms);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.close_calls);
     TEST_ASSERT_FALSE(snapshot.profile_open);
     TEST_ASSERT_FALSE(snapshot.open_callback_registered);
     TEST_ASSERT_FALSE(snapshot.capture_callback_registered);
@@ -400,6 +423,7 @@ void run_card_bt_tests(void)
     RUN_TEST(test_card_bt_manual_async_open_completion_is_bounded);
     RUN_TEST(test_card_bt_open_and_allocation_failures_clean_resources);
     RUN_TEST(test_card_bt_playback_error_and_drain_error_paths);
+    RUN_TEST(test_card_bt_stopped_profile_gates_subsequent_writes);
     RUN_TEST(test_card_bt_hfp_open_timeout_closes_and_releases_resources);
     RUN_TEST(test_card_bt_hfp_inject_reads_and_delivers_mic_without_echo);
     RUN_TEST(test_card_bt_hfp_ring_wrap_full_and_empty_timeout);

@@ -142,14 +142,23 @@ static bool audio_dispatch_task_is_current(const lisa_audio_priv_t *priv)
            priv->dispatch_task == xTaskGetCurrentTaskHandle();
 }
 
-static bool audio_dispatch_lock(lisa_audio_priv_t *priv)
+static bool audio_dispatch_mutex_lock(lisa_mutex_t *mutex)
 {
-    bool in_dispatch_task = audio_dispatch_task_is_current(priv);
+    return mutex != NULL && lisa_mutex_lock(mutex, -1) == LISA_OK;
+}
 
-    if (!in_dispatch_task) {
-        lisa_mutex_lock(priv->dispatch_mutex, -1);
+static bool audio_dispatch_lock(lisa_audio_priv_t *priv, bool *in_dispatch_task)
+{
+    if (!priv || in_dispatch_task == NULL) {
+        return false;
     }
-    return in_dispatch_task;
+
+    *in_dispatch_task = audio_dispatch_task_is_current(priv);
+    if (*in_dispatch_task) {
+        return true;
+    }
+
+    return audio_dispatch_mutex_lock(priv->dispatch_mutex);
 }
 
 static void audio_dispatch_unlock(lisa_audio_priv_t *priv, bool in_dispatch_task)
@@ -181,7 +190,11 @@ static int audio_record_control(lisa_device_t *dev, uint32_t cmd, void *arg)
     }
 
     if (cmd == LISA_AUDIO_IOCTL_RECORD_START || cmd == LISA_AUDIO_IOCTL_RECORD_STOP) {
-        bool in_dispatch_task = audio_dispatch_lock(priv);
+        bool in_dispatch_task;
+        if (!audio_dispatch_lock(priv, &in_dispatch_task)) {
+            audio_api_exit(priv);
+            return LISA_DEVICE_ERR_BUSY;
+        }
 
         ret = arcs_audio_record_control(&priv->record, cmd, arg);
         if (ret == LISA_DEVICE_OK) {
@@ -285,7 +298,11 @@ static int audio_play_control(lisa_device_t *dev, uint32_t cmd, void *arg)
 
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
     if (cmd == LISA_AUDIO_IOCTL_PLAY_START || cmd == LISA_AUDIO_IOCTL_PLAY_STOP) {
-        bool in_dispatch_task = audio_dispatch_lock(priv);
+        bool in_dispatch_task;
+        if (!audio_dispatch_lock(priv, &in_dispatch_task)) {
+            audio_api_exit(priv);
+            return LISA_DEVICE_ERR_BUSY;
+        }
 
         ret = arcs_audio_play_control(&priv->play, cmd, arg);
         if (ret == LISA_DEVICE_OK) {
@@ -888,7 +905,7 @@ static bool audio_dispatch_get_running(lisa_audio_priv_t *priv,
                                        bool *play_running)
 {
     if (!priv || audio_resources_are_closing(priv) || !priv->mutex ||
-        lisa_mutex_lock(priv->mutex, -1) != LISA_OK) {
+        !audio_dispatch_mutex_lock(priv->mutex)) {
         return false;
     }
     *record_running = priv->record_running;
@@ -912,7 +929,7 @@ static bool audio_dispatch_observer_registered(lisa_audio_priv_t *priv,
     bool registered = false;
 
     if (!priv || audio_resources_are_closing(priv) || !priv->mutex ||
-        lisa_mutex_lock(priv->mutex, -1) != LISA_OK) {
+        !audio_dispatch_mutex_lock(priv->mutex)) {
         return false;
     }
     audio_observer_registry_t *registry = priv->observer_registry;
@@ -943,10 +960,10 @@ static void audio_dispatch_emit(lisa_audio_priv_t *priv,
      * mutex through audio_dispatch_lock(). */
     if (!priv || audio_resources_are_closing(priv) ||
         !priv->dispatch_mutex || !priv->mutex ||
-        lisa_mutex_lock(priv->dispatch_mutex, -1) != LISA_OK) {
+        !audio_dispatch_mutex_lock(priv->dispatch_mutex)) {
         return;
     }
-    if (lisa_mutex_lock(priv->mutex, -1) != LISA_OK) {
+    if (!audio_dispatch_mutex_lock(priv->mutex)) {
         lisa_mutex_unlock(priv->dispatch_mutex);
         return;
     }

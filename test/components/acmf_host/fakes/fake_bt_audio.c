@@ -309,8 +309,18 @@ bool vintf_profile_is_opened(void)
 
 bt_audio_error_t vintf_profile_abort_open(uint32_t timeout_ms)
 {
-    (void)timeout_ms;
-    return vintf_profile_close();
+    pthread_mutex_lock(&s_bt.lock);
+    s_bt.snapshot.abort_calls++;
+    s_bt.snapshot.abort_timeout_ms = timeout_ms;
+    s_bt.snapshot.profile_open = false;
+    s_bt.open_callback = NULL;
+    s_bt.capture_callback = NULL;
+    s_bt.capture_user_data = NULL;
+    s_bt.snapshot.open_callback_registered = false;
+    s_bt.snapshot.capture_callback_registered = false;
+    s_bt.snapshot.capture_user_data = NULL;
+    pthread_mutex_unlock(&s_bt.lock);
+    return BT_AUDIO_OK;
 }
 
 int vintf_playback_write(const void *buffer, size_t size)
