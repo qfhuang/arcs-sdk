@@ -55,6 +55,18 @@ static void mjpeg_jpeg_error_exit(j_common_ptr cinfo)
 }
 #endif
 
+/* weak 符号不能靠 static 的定义顺序被前面的代码看到，在第一次使用
+ * （vdec_thread_entry 里的调用点）之前补一份前置声明。函数本身的
+ * weak 化和 _local 拆分在下面完成。 */
+#if defined(CONFIG_AVI_PLAYER_MJPEG_DECODE_OVERRIDABLE)
+int decode_mjpeg_to_rgb565(av_render_t *r, const uint8_t *jpeg_data,
+                           uint32_t jpeg_size, uint32_t pts_ms,
+                           uint8_t **out_rgb, uint16_t *out_w, uint16_t *out_h,
+                           bool *out_from_pool,
+                           av_render_free_fn_t *out_release_fn,
+                           void **out_release_user);
+#endif
+
 static void rgb565_pool_release(void *data, void *user)
 {
     av_render_t *r = (av_render_t *)user;
@@ -76,8 +88,10 @@ static int rgb565_pool_init_if_needed(av_render_t *r, uint16_t w, uint16_t h)
     }
 
     if (r->video_rgb_pool_q && r->video_rgb_pool_mem) {
-        /* 已初始化：要求单块大小一致 */
+        /* 已初始化：要求单块大小一致（对齐口径需与下面的分配逻辑一致，
+         * 否则同一分辨率复用时会被误判为不一致）。 */
         uint32_t need = (uint32_t)w * (uint32_t)h * 2U;
+        need = (need + 31U) & ~31U;
         return (need == r->video_rgb_pool_slot_size) ? 0 : -ENOTSUP;
     }
 
@@ -100,7 +114,11 @@ static int rgb565_pool_init_if_needed(av_render_t *r, uint16_t w, uint16_t h)
             slots = (uint16_t)want;
         }
     }
+    /* 跨核共享时每个 slot 必须独占整数条 cache line：flush/invalidate 的粒度
+     * 是 32 字节，slot 边界落在半条 line 上会波及相邻 slot（AP flush 自己的
+     * slot 时连带把邻居 slot 那半条 line 的脏数据一起写回/丢弃）。 */
     size_t required_slot_size = (size_t)w * (size_t)h * 2U;
+    required_slot_size = (required_slot_size + 31U) & ~(size_t)31U;
     if (required_slot_size > UINT32_MAX ||
         required_slot_size > UINT32_MAX / slots) {
         return -EMSGSIZE;
@@ -108,18 +126,22 @@ static int rgb565_pool_init_if_needed(av_render_t *r, uint16_t w, uint16_t h)
     const uint32_t slot_size = (uint32_t)required_slot_size;
     const uint32_t pool_size = (uint32_t)slots * slot_size;
 
-    uint8_t *mem = (uint8_t *)lisa_mem_alloc(pool_size);
-    if (!mem) {
+    /* 多申请 31 字节，把基址向上对齐到 32 字节边界，这样每个 slot（大小已
+     * 对齐）也都落在 cache line 边界上。raw 是 lisa_mem_alloc 的原始指针，
+     * 必须原样存起来供释放路径使用；对外使用的 mem 从对齐后的地址起算。 */
+    uint8_t *raw = (uint8_t *)lisa_mem_alloc(pool_size + 31U);
+    if (!raw) {
         return -ENOMEM;
     }
+    uint8_t *mem = (uint8_t *)(((uint32_t)raw + 31U) & ~(uint32_t)31U);
 
     lisa_queue_t *q = lisa_queue_create(slots, (uint8_t *)"av_vrgb", sizeof(void *));
     if (!q) {
-        lisa_mem_free(mem);
+        lisa_mem_free(raw);
         return -ENOMEM;
     }
 
-    r->video_rgb_pool_mem = mem;
+    r->video_rgb_pool_mem = raw;
     r->video_rgb_pool_q = q;
     r->video_rgb_pool_slot_size = slot_size;
     r->video_rgb_pool_slots = slots;
@@ -216,7 +238,34 @@ static int renderer_acquire_rgb565(av_render_t *render,
     return *rgb565 != NULL && *release_fn != NULL ? 0 : -EINVAL;
 }
 
-static int decode_mjpeg_to_rgb565(av_render_t *r,
+#if defined(CONFIG_AV_RENDER_GT_METRICS) && AV_RENDER_HAVE_JPEGLIB
+static uint64_t s_gt_win_start;
+static uint32_t s_gt_p, s_gt_s, s_gt_d, s_gt_tot, s_gt_n, s_gt_fail;
+
+/* [GT-DEC] 的 1Hz 窗口打印/清零逻辑，抽成独立函数供成功路径和全部提前
+ * return 的失败分支共用。不这样做的话，持续解码失败时这一行只挂在成功
+ * 路径上，永远不会被打印——而另外两条可见性通道同样在这种场景下失效
+ * （mjpeg stat 那行走的是本工程未开启的 CONFIG_AVI_PLAYER_STATS_LOG，
+ * 根本没编进固件；[GT-FPS] 的 write 计数只在解码成功入队后才自增，全失败
+ * 时也是静默的），三条通道全哑会让人无法分辨"没在播放"和"每帧都解码失败"。 */
+static void gt_dec_tick(void)
+{
+    uint64_t now = lisa_os_get_tick_ms();
+    if ((now - s_gt_win_start) < 1000ULL) {
+        return;
+    }
+    uint32_t n = (s_gt_n != 0U) ? s_gt_n : 1U;
+    printf("[GT-DEC] parse=%ums setup=%ums decode=%ums total=%ums n=%u fail=%u\n",
+           (unsigned int)(s_gt_p / n), (unsigned int)(s_gt_s / n),
+           (unsigned int)(s_gt_d / n), (unsigned int)(s_gt_tot / n),
+           (unsigned int)s_gt_n, (unsigned int)s_gt_fail);
+    s_gt_p = 0U; s_gt_s = 0U; s_gt_d = 0U; s_gt_tot = 0U; s_gt_n = 0U; s_gt_fail = 0U;
+    s_gt_win_start = now;
+}
+#endif
+
+/* 本地 CP 解码实现，始终可用。应用层的强符号在需要回落时直接调它。 */
+int decode_mjpeg_to_rgb565_local(av_render_t *r,
                                  const uint8_t *jpeg_data,
                                  uint32_t jpeg_size,
                                  uint32_t pts_ms,
@@ -241,6 +290,10 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
     return -ENOTSUP;
 #else
     struct jpeg_decompress_struct cinfo;
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+    uint64_t gt_t0 = lisa_os_get_tick_ms();
+    uint64_t gt_t_parse = gt_t0, gt_t_setup = gt_t0, gt_t_decode = gt_t0;
+#endif
     mjpeg_jpeg_error_t jerr;
     JSAMPROW row_pointer[16];
     uint8_t *volatile rgb = NULL;
@@ -275,6 +328,14 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
                 lisa_mem_free((uint8_t *)rgb);
             }
         }
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+        /* longjmp 落地点：libjpeg 内部错误统一从这里回来，计数放这里而不是
+         * mjpeg_jpeg_error_exit() 的抛出点。失败路径没有走完三段耗时采样，
+         * 只自增失败计数、调用 tick() 让 1Hz 打印仍然按时触发，不把不完整的
+         * 耗时累加进 s_gt_p/s_gt_s/s_gt_d/s_gt_tot 污染均值。 */
+        s_gt_fail++;
+        gt_dec_tick();
+#endif
         return -EBADMSG;
     }
     jpeg_create_decompress(&cinfo);
@@ -283,8 +344,15 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
 
     if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
         jpeg_destroy_decompress(&cinfo);
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+        s_gt_fail++;
+        gt_dec_tick();
+#endif
         return -EINVAL;
     }
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+    gt_t_parse = lisa_os_get_tick_ms();
+#endif
 
     /* 快速解码参数（按常见调参方式关闭部分高质量但耗时的选项） */
     cinfo.out_color_space = JCS_RGB565;
@@ -302,6 +370,10 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
         (size_t)cinfo.output_width >
             SIZE_MAX / (size_t)cinfo.output_height / 2U) {
         jpeg_destroy_decompress(&cinfo);
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+        s_gt_fail++;
+        gt_dec_tick();
+#endif
         return -EMSGSIZE;
     }
     uint16_t w = (uint16_t)cinfo.output_width;
@@ -309,6 +381,10 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
     size_t out_size = (size_t)w * (size_t)h * 2;
     if (out_size == 0U || out_size > UINT32_MAX) {
         jpeg_destroy_decompress(&cinfo);
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+        s_gt_fail++;
+        gt_dec_tick();
+#endif
         return out_size == 0U ? -EINVAL : -EOVERFLOW;
     }
 
@@ -324,6 +400,10 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
         release_user = renderer_release_user;
     } else if (acquire_ret != -ENOTSUP) {
         jpeg_destroy_decompress(&cinfo);
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+        s_gt_fail++;
+        gt_dec_tick();
+#endif
         return acquire_ret;
     }
 
@@ -345,8 +425,15 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
 
     if (!rgb) {
         jpeg_destroy_decompress(&cinfo);
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+        s_gt_fail++;
+        gt_dec_tick();
+#endif
         return -ENOMEM;
     }
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+    gt_t_setup = lisa_os_get_tick_ms();
+#endif
 
     jpeg_start_decompress(&cinfo);
 
@@ -364,6 +451,22 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
 
     jpeg_finish_decompress(&cinfo);
     jpeg_destroy_decompress(&cinfo);
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+    gt_t_decode = lisa_os_get_tick_ms();
+#endif
+
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+    {
+        uint64_t gt_t1 = lisa_os_get_tick_ms();
+
+        s_gt_p += (uint32_t)(gt_t_parse - gt_t0);
+        s_gt_s += (uint32_t)(gt_t_setup - gt_t_parse);
+        s_gt_d += (uint32_t)(gt_t_decode - gt_t_setup);
+        s_gt_tot += (uint32_t)(gt_t1 - gt_t0);
+        s_gt_n++;
+        gt_dec_tick();
+    }
+#endif
 
     *out_rgb = (uint8_t *)rgb;
     *out_w = w;
@@ -379,6 +482,30 @@ static int decode_mjpeg_to_rgb565(av_render_t *r,
     }
     return 0;
 #endif
+}
+
+/* CONFIG_AVI_PLAYER_MJPEG_DECODE_OVERRIDABLE 打开时导出为 weak 符号，允许
+ * 应用层提供强符号接管整条解码（例如卸载到第二个核）；关闭时保持原来的
+ * static 单实现，行为完全不变。默认实现只是原样转调本地解码。 */
+#if defined(CONFIG_AVI_PLAYER_MJPEG_DECODE_OVERRIDABLE)
+__attribute__((weak))
+#else
+static
+#endif
+int decode_mjpeg_to_rgb565(av_render_t *r,
+                           const uint8_t *jpeg_data,
+                           uint32_t jpeg_size,
+                           uint32_t pts_ms,
+                           uint8_t **out_rgb,
+                           uint16_t *out_w,
+                           uint16_t *out_h,
+                           bool *out_from_pool,
+                           av_render_free_fn_t *out_release_fn,
+                           void **out_release_user)
+{
+    return decode_mjpeg_to_rgb565_local(r, jpeg_data, jpeg_size, pts_ms,
+                                        out_rgb, out_w, out_h, out_from_pool,
+                                        out_release_fn, out_release_user);
 }
 
 static void vdec_thread_entry(void *arg)

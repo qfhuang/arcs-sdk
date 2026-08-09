@@ -126,6 +126,20 @@ void av_render_sync_on_audio_frame(av_render_t *render, uint32_t audio_pts_ms);
 bool av_render_sync_get_audio_clock_ms(av_render_t *render, uint32_t *audio_clock_ms);
 void av_render_sync_wait_video(av_render_t *render, uint32_t video_pts_ms);
 
+/* 本地（CP）MJPEG 单帧解码实现，始终可用（不受
+ * CONFIG_AVI_PLAYER_MJPEG_DECODE_OVERRIDABLE 影响）。应用层提供的强符号
+ * decode_mjpeg_to_rgb565() 在需要回落时直接调用它。 */
+int decode_mjpeg_to_rgb565_local(av_render_t *r,
+                                 const uint8_t *jpeg_data,
+                                 uint32_t jpeg_size,
+                                 uint32_t pts_ms,
+                                 uint8_t **out_rgb,
+                                 uint16_t *out_w,
+                                 uint16_t *out_h,
+                                 bool *out_from_pool,
+                                 av_render_free_fn_t *out_release_fn,
+                                 void **out_release_user);
+
 /* MJPEG 解码器（内部使用） */
 int av_render_mjpeg_push(av_render_t *render,
                          uint8_t *jpeg,

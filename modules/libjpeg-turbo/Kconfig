@@ -3,6 +3,90 @@ menu "libjpeg-turbo configuration"
     config SDK_MODULE_LIBJPEG_TURBO
         bool "libjpeg-turbo support"
         default n
-        # select LIBJPEG_TURBO
+        depends on !SDK_MODULE_IJG
+        help
+            Use libjpeg-turbo in place of the IJG reference library.
+            Mutually exclusive with SDK_MODULE_IJG because both modules
+            expose the same <jpeglib.h> and colliding symbols.
+
+            libjpeg-turbo benefits for this project:
+              - JCS_RGB565 output colour space — eliminates the per-pixel
+                RGB888->RGB565 conversion loop in lsf_jpeg_server.c.
+              - Scalar optimisations in the Huffman + IDCT paths.
+
+            To switch, set in prj.conf:
+              CONFIG_SDK_MODULE_IJG=n
+              CONFIG_SDK_MODULE_LIBJPEG_TURBO=y
+
+    config SDK_MODULE_LIBJPEG_TURBO_APRAM_HEAP
+        bool "Route libjpeg-turbo internal heap to APRAM (caller-provided buffer)"
+        default n
+        depends on SDK_MODULE_LIBJPEG_TURBO
+        help
+            Replace upstream jmemnobs.c (which uses libc malloc → routes to
+            PSRAM heap on dual-core, suffers cache miss on every line) with
+            jmem_apram.c — a bump allocator backed by a caller-provided
+            APRAM buffer. ~25% faster libjpeg software decode on AP core
+            (reduced cache thrash on huffman/IDCT/upsample working memory).
+
+            Caller MUST invoke jmem_apram_set_buffer(buf, size) before any
+            libjpeg API call (jpeg_create_decompress, tjInitDecompress, …).
+            Forgetting this leaves the bump pointer NULL and the first
+            internal alloc returns NULL — manifesting as init failure /
+            runtime crash.
+
+            Default OFF: keeps upstream jmemnobs.c (system malloc) so all
+            existing samples / callers work without modification. Opt in
+            from prj.conf when you control the lifecycle and have an APRAM
+            buffer to dedicate.
+
+    config SDK_MODULE_LIBJPEG_TURBO_BASELINE_TRIM
+        bool "Trim libjpeg-turbo to 8-bit baseline MJPEG decoder only"
+        default n
+        depends on SDK_MODULE_LIBJPEG_TURBO
+        help
+            Aggressive FLASH-saving trim of libjpeg-turbo:
+
+              - WITH_TURBOJPEG=OFF: drop turbojpeg API wrapper + transupp +
+                BMP/PPM I/O. Samples using tjInit*/tjDecompress*/tjCompress*
+                require this OFF (the default), which keeps the wrapper.
+              - WITH_ARITH_ENC=OFF, WITH_ARITH_DEC=OFF: drop arithmetic
+                coding (jaricom/jcarith/jdarith). MJPEG baseline only uses
+                Huffman.
+              - jpeg-static SOURCES filtered to ~27 .c files: 8-bit decoder
+                + shared utilities only. All encoders, 12/16-bit wrappers,
+                lossless and ICC paths are physically removed from the
+                archive (SDK links --whole-archive, so --gc-sections cannot
+                drop them otherwise).
+              - Auto-generated jstubs.c provides infinite-loop stubs for
+                init functions referenced through never-taken precision /
+                arith / lossless branches. The compiler cannot DCE these
+                calls because the decision is runtime; the stubs satisfy
+                the linker. The application layer must guard against
+                non-baseline streams (e.g. lsf_jpeg_server.c JPEG header
+                check) so the stubs are never reached at runtime.
+
+            Saves ~130 KB FLASH on a typical avi_player / scanpen build.
+
+            Default OFF: full library is built so jpeg_turbo_demo /
+            jpeg_turbo_show / micro-rtsp samples (and any caller using
+            turbojpeg API or non-baseline JPEG features) link normally.
+
+            Opt-in for projects that
+              - only need baseline 8-bit MJPEG decode, AND
+              - are FLASH-constrained, AND
+              - guard against non-baseline streams at the application layer.
+
+    config SDK_MODULE_LIBJPEG_TURBO_XXLDSP
+        bool "Use RISC-V xxldsp SIMD for RGB565 color conversion"
+        default n
+        depends on SDK_MODULE_LIBJPEG_TURBO
+        help
+            用 RISC-V P 扩展（xxldsp）的 2-wide packed q15 指令加速 h2v2
+            4:2:0 → RGB565 的 merged upsample。
+
+            打开后本模块会以 -march=..._xxldsp 编译，并需要 vendored 的
+            $ARCS_BASE/modules/nmsis/Core/Include。只在确认硬件使能了该
+            扩展的核上打开 —— 否则运行时 illegal-instruction trap。
 
 endmenu

@@ -980,6 +980,45 @@ int av_render_get_audio_stream_info(av_render_t *render, av_render_audio_stream_
     return stream_set ? 0 : -ENODATA;
 }
 
+int av_render_acquire_rgb565(av_render_t *render, uint32_t size,
+                             uint16_t width, uint16_t height, uint32_t pts_ms,
+                             uint8_t **out_rgb,
+                             av_render_free_fn_t *out_release_fn,
+                             void **out_release_user)
+{
+    /* 有意与 video_decoder_mjpeg.c 里的 renderer_acquire_rgb565() 保持同样
+     * 的“锁读 ops、解锁后调用”写法：那份是 static 的，跨文件调不到，这里
+     * 是给应用层（例如覆盖了 decode_mjpeg_to_rgb565 的跨核解码客户端）用的
+     * 薄导出，只做同样的 ops 分发，不做额外的事。 */
+    const av_render_video_renderer_ops_t *ops = NULL;
+    void *user = NULL;
+
+    if (!render || !out_rgb || !out_release_fn || !out_release_user) {
+        return -EINVAL;
+    }
+
+    if (render->state_lock) {
+        lisa_mutex_lock(render->state_lock, LISA_WAIT_FOREVER);
+        ops = render->video_renderer_ops;
+        user = render->video_renderer_user;
+        lisa_mutex_unlock(render->state_lock);
+    }
+    if (!ops || !ops->acquire_rgb565) {
+        return -ENOTSUP;
+    }
+
+    *out_rgb = NULL;
+    *out_release_fn = NULL;
+    *out_release_user = NULL;
+    int ret = ops->acquire_rgb565(render, size, width, height, pts_ms,
+                                  out_rgb, out_release_fn, out_release_user,
+                                  user);
+    if (ret != 0) {
+        return ret;
+    }
+    return (*out_rgb != NULL && *out_release_fn != NULL) ? 0 : -EINVAL;
+}
+
 int av_render_default_video_write_rgb565(av_render_t *render,
                                         const uint8_t *rgb565,
                                         uint32_t size,

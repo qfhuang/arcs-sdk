@@ -66,6 +66,14 @@ config ACMF_CAPTURE_BUF_SAMPLES
 	int "Capture callback buffer size in samples"
 	default 512
 
+config ACMF_RESAMPLE_NON_INTEGER_LPF
+	bool "Enable low-pass filter for non-integer resampling"
+	help
+	  Apply a first-order low-pass filter around the linear interpolator used
+	  for non-integer sample-rate conversion. Downsampling filters before
+	  interpolation to reduce aliasing; upsampling filters after interpolation
+	  to reduce imaging. Disable this option to use linear interpolation only.
+
 config ACMF_CARD_ADC
 	bool "Enable built-in ADC card adapter"
 	help

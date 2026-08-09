@@ -266,6 +266,18 @@ int av_render_default_display_write_rgb565(av_render_t *render,
                                           uint16_t height);
 
 /*
+ * 供应用层覆盖 MJPEG 解码入口（decode_mjpeg_to_rgb565 强符号）时申请输出
+ * buffer 用。参数语义与 video renderer ops 的 acquire_rgb565 一致；
+ * 返回 -ENOTSUP 表示当前 renderer 没有实现该 ops（此时调用方应回落到自己
+ * 的分配策略或本地解码）。
+ */
+int av_render_acquire_rgb565(av_render_t *render, uint32_t size,
+                             uint16_t width, uint16_t height, uint32_t pts_ms,
+                             uint8_t **out_rgb,
+                             av_render_free_fn_t *out_release_fn,
+                             void **out_release_user);
+
+/*
  * Push 模型（统一入口）：
  * - 调用者准备一个 av_render_pkt_t 并传给 av_render_push()。
  * - 成功：pkt->buf.data 的所有权转移给 av_render。

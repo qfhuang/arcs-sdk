@@ -7,7 +7,9 @@ typedef struct audio_resampler audio_resampler_t;
 
 /**
  * 创建重采样器
- * 自动选择算法：整数倍 → 零插入+LPF / LPF+抽取；非整数倍 → 线性插值
+ * 自动选择算法：整数倍 → 零插入+LPF / LPF+抽取；
+ * 非整数倍 → 线性插值，可通过 CONFIG_ACMF_RESAMPLE_NON_INTEGER_LPF
+ * 启用一阶低通滤波
  */
 audio_resampler_t *audio_resample_create(uint32_t in_rate, uint32_t out_rate);
 

@@ -6,7 +6,7 @@
  * Algorithm selection:
  *   - Integer upsampling   (out > in, integer ratio): zero insertion + simple moving average LPF
  *   - Integer downsampling (in > out, integer ratio): simple moving average LPF + decimate
- *   - Non-integer ratio:   linear interpolation with fractional position tracking
+ *   - Non-integer ratio:   linear interpolation with an optional first-order LPF
  */
 
 #include "audio_resample.h"
@@ -18,6 +18,31 @@
 #include <lisa_mem.h>
 
 #define TAG "resample"
+
+#if defined(CONFIG_ACMF_RESAMPLE_NON_INTEGER_LPF) && CONFIG_ACMF_RESAMPLE_NON_INTEGER_LPF
+#define AUDIO_RESAMPLE_NON_INTEGER_LPF_ENABLED 1
+#else
+#define AUDIO_RESAMPLE_NON_INTEGER_LPF_ENABLED 0
+#endif
+
+#if AUDIO_RESAMPLE_NON_INTEGER_LPF_ENABLED
+/*
+ * Non-integer path one-pole LPF:
+ *
+ *   y[n] = y[n - 1] + alpha * (x[n] - y[n - 1])
+ *
+ * The target cutoff is 0.45 * min(in_rate, out_rate). alpha is calculated
+ * once with a backward-Euler RC approximation and stored in Q15. Filter state
+ * is Q16 so low-amplitude signals retain fractional precision across chunks.
+ */
+#define LPF_ALPHA_Q_SHIFT     15U
+#define LPF_ALPHA_Q_ONE       (1U << LPF_ALPHA_Q_SHIFT)
+#define LPF_STATE_Q_SCALE     65536LL
+#define LPF_RATIO_Q_SHIFT     20U
+#define LPF_RATIO_Q_ONE       (1ULL << LPF_RATIO_Q_SHIFT)
+#define LPF_TWO_PI_CUTOFF_PPM 2827433ULL /* 2 * pi * 0.45 * 1,000,000 */
+#define LPF_PPM_SCALE         1000000ULL
+#endif
 
 /* ------------------------------------------------------------------ */
 /*  GCD helper                                                         */
@@ -50,8 +75,69 @@ struct audio_resampler {
 
     /* State for linear interpolation (non-integer path) */
     uint32_t frac_pos;   /* fractional phase: numerator, denominator = ratio_den */
-    int16_t  last_sample; /* last input sample seen (for interpolation across chunks) */
+    int16_t last_sample; /* last input sample seen (for interpolation across chunks) */
+#if AUDIO_RESAMPLE_NON_INTEGER_LPF_ENABLED
+    uint32_t lpf_alpha_q15; /* non-integer one-pole LPF coefficient */
+    int32_t lpf_state_q16;  /* non-integer one-pole LPF state */
+    int lpf_initialized;
+#endif
 };
+
+#if AUDIO_RESAMPLE_NON_INTEGER_LPF_ENABLED
+static uint32_t calculate_lpf_alpha_q15(uint32_t in_rate, uint32_t out_rate)
+{
+    uint32_t min_rate = in_rate < out_rate ? in_rate : out_rate;
+    uint32_t max_rate = in_rate > out_rate ? in_rate : out_rate;
+    uint64_t ratio_q20;
+    uint64_t pole_q20;
+    uint64_t denominator;
+    uint64_t alpha_q15;
+
+    /* Normalize first so every intermediate remains bounded for uint32_t rates. */
+    ratio_q20 = ((uint64_t)min_rate << LPF_RATIO_Q_SHIFT) / max_rate;
+    pole_q20 = (ratio_q20 * LPF_TWO_PI_CUTOFF_PPM + LPF_PPM_SCALE / 2U) / LPF_PPM_SCALE;
+    denominator = LPF_RATIO_Q_ONE + pole_q20;
+    alpha_q15 = (pole_q20 * LPF_ALPHA_Q_ONE + denominator / 2U) / denominator;
+
+    if (alpha_q15 == 0U) {
+        return 1U;
+    }
+    if (alpha_q15 >= LPF_ALPHA_Q_ONE) {
+        return LPF_ALPHA_Q_ONE - 1U;
+    }
+    return (uint32_t)alpha_q15;
+}
+
+static int16_t filter_one_pole(audio_resampler_t *rs, int16_t sample)
+{
+    int64_t target_q16 = (int64_t)sample * LPF_STATE_Q_SCALE;
+    int64_t state_q16;
+
+    if (!rs->lpf_initialized) {
+        rs->lpf_state_q16 = (int32_t)target_q16;
+        rs->lpf_initialized = 1;
+        return sample;
+    }
+
+    state_q16 = rs->lpf_state_q16;
+    state_q16 += ((target_q16 - state_q16) * rs->lpf_alpha_q15) / LPF_ALPHA_Q_ONE;
+    rs->lpf_state_q16 = (int32_t)state_q16;
+
+    /* Round Q16 back to the nearest int16_t sample. */
+    if (state_q16 >= 0) {
+        state_q16 = (state_q16 + LPF_STATE_Q_SCALE / 2) / LPF_STATE_Q_SCALE;
+    } else {
+        state_q16 = (state_q16 - LPF_STATE_Q_SCALE / 2) / LPF_STATE_Q_SCALE;
+    }
+    if (state_q16 > 32767) {
+        return 32767;
+    }
+    if (state_q16 < -32768) {
+        return -32768;
+    }
+    return (int16_t)state_q16;
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /*  Public API                                                         */
@@ -83,9 +169,17 @@ audio_resampler_t *audio_resample_create(uint32_t in_rate, uint32_t out_rate)
     rs->lpf_count  = 0;
     rs->frac_pos   = 0;
     rs->last_sample = 0;
+#if AUDIO_RESAMPLE_NON_INTEGER_LPF_ENABLED
+    if (!rs->is_integer_ratio) {
+        rs->lpf_alpha_q15 = calculate_lpf_alpha_q15(in_rate, out_rate);
+    }
 
-    LISA_LOGI(TAG, "create: %uHz -> %uHz, num=%u den=%u integer=%d",
-              in_rate, out_rate, rs->ratio_num, rs->ratio_den, rs->is_integer_ratio);
+    LISA_LOGI(TAG, "create: %uHz -> %uHz, num=%u den=%u integer=%d lpf_q15=%u", in_rate, out_rate, rs->ratio_num,
+              rs->ratio_den, rs->is_integer_ratio, rs->lpf_alpha_q15);
+#else
+    LISA_LOGI(TAG, "create: %uHz -> %uHz, num=%u den=%u integer=%d", in_rate, out_rate, rs->ratio_num, rs->ratio_den,
+              rs->is_integer_ratio);
+#endif
 
     return rs;
 }
@@ -162,13 +256,16 @@ static int resample_downsample(audio_resampler_t *rs,
 }
 
 /**
- * Non-integer ratio: linear interpolation.
+ * Non-integer ratio: linear interpolation with an optional first-order LPF.
  *
  * We model the output time axis as advancing by (ratio_den / ratio_num) input
  * samples per output sample. The fractional position `frac_pos` (in units of
  * 1/ratio_num of an input sample) tracks where we are between two input samples.
  * `last_sample` holds the most recent consumed input sample so interpolation
- * works across chunk boundaries.
+ * works across chunk boundaries. When CONFIG_ACMF_RESAMPLE_NON_INTEGER_LPF is
+ * enabled, downsampling filters each input sample before interpolation and
+ * upsampling filters each interpolated output sample. Filter state is also
+ * preserved across chunks.
  *
  * Invariant entering the function:
  *   frac_pos  in [0, ratio_num)          (phase within the current input interval)
@@ -184,9 +281,18 @@ static int resample_linear(audio_resampler_t *rs,
     int16_t  prev = rs->last_sample;
     int out_idx = 0;
     int in_idx  = 0;
+#if AUDIO_RESAMPLE_NON_INTEGER_LPF_ENABLED
+    int is_downsampling = rs->out_rate < rs->in_rate;
+#endif
 
     while (in_idx < in_samples) {
         int16_t cur = in[in_idx];
+
+#if AUDIO_RESAMPLE_NON_INTEGER_LPF_ENABLED
+        if (is_downsampling) {
+            cur = filter_one_pole(rs, cur);
+        }
+#endif
 
         /*
          * Emit all output samples that fall within the interval [prev, cur].
@@ -205,6 +311,11 @@ static int resample_linear(audio_resampler_t *rs,
             /* Clamp to int16 range */
             if (val >  32767) val =  32767;
             if (val < -32768) val = -32768;
+#if AUDIO_RESAMPLE_NON_INTEGER_LPF_ENABLED
+            if (!is_downsampling) {
+                val = filter_one_pole(rs, (int16_t)val);
+            }
+#endif
             out[out_idx++] = (int16_t)val;
 
             frac += den; /* advance by one output step (= den/num input samples) */

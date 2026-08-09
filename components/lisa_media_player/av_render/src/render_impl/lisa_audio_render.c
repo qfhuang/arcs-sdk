@@ -5,6 +5,7 @@
 #include "av_render_internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <lisa_audio.h>
@@ -79,6 +80,11 @@ static uint64_t s_samples_total;
 static uint64_t s_write_cost_total_ms;
 static uint32_t s_write_cost_max_ms;
 static uint32_t s_write_cost_slow;
+
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+static uint64_t s_gt_last_feed_ms;
+static uint32_t s_gt_gap_max_ms;
+#endif
 
 static uint32_t normalize_audio_rate_hz(uint32_t sample_rate_hz)
 {
@@ -189,6 +195,11 @@ static int ensure_audio_started_locked(av_render_t *r)
             return ret;
         }
         r->audio_started = true;
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+        /* 设备刚(重新)启动：上一次 feed 时间戳可能来自几分钟前的旧会话，
+         * 不清零会把"播放间隙"误判成一次巨大的音频断流。 */
+        s_gt_last_feed_ms = 0U;
+#endif
     }
 
     return 0;
@@ -283,6 +294,15 @@ int audio_render_write_pcm_s16le(av_render_t *render, const av_render_audio_fram
             uint32_t req = write_chunk_samples;
 
             uint64_t t0 = lisa_os_get_tick_ms();
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+            if (s_gt_last_feed_ms != 0U) {
+                uint32_t gap = (uint32_t)(t0 - s_gt_last_feed_ms);
+                if (gap > s_gt_gap_max_ms) {
+                    s_gt_gap_max_ms = gap;
+                }
+            }
+            s_gt_last_feed_ms = t0;
+#endif
             int w = lisa_audio_play_write((lisa_device_t *)render->cfg.audio_dev, render->audio_staging, req);
             uint32_t write_cost_ms = (uint32_t)(lisa_os_get_tick_ms() - t0);
 
@@ -338,6 +358,24 @@ int audio_render_write_pcm_s16le(av_render_t *render, const av_render_audio_fram
         }
         s_last_rate_log_ms = now;
         s_last_rate_samples = s_samples_total;
+
+#if defined(CONFIG_AV_RENDER_GT_METRICS)
+        /* 同步 printf：上面那条 LISA_LOGI 走异步缓冲，WiFi/Touch 日志一密集
+         * 就会把 1Hz 信号挤掉。字段名区分两种语义：
+         * - "_1s" 后缀：窗口内极值，每秒清零，只反映最近这一秒。
+         * - "_total" 后缀：从不清零的累计值，看相邻两秒的差值即斜率。
+         * 离线看日志的人看不到源码注释，字段名必须自解释，不能靠约定俗成。 */
+        printf("[GT-AUDIO] gap_max_1s=%u zero_w_total=%u short_w_total=%u "
+               "err_total=%u w_max_total=%ums w_slow_total=%u stage=%u\n",
+               (unsigned int)s_gt_gap_max_ms,
+               (unsigned int)s_zero_writes,
+               (unsigned int)s_short_writes,
+               (unsigned int)s_write_errors,
+               (unsigned int)s_write_cost_max_ms,
+               (unsigned int)s_write_cost_slow,
+               (unsigned int)render->audio_staging_len_samples);
+        s_gt_gap_max_ms = 0U;   /* gap_max_1s 是窗口内极值，每秒清零 */
+#endif
 
 #if defined(CONFIG_AVI_PLAYER_STATS_LOG)
     uint32_t write_cost_avg_ms = (s_write_calls > 0U)

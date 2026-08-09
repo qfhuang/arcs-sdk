@@ -755,6 +755,11 @@ static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
     uint64_t prof_push_ms_sum = 0;
     uint32_t prof_push_ms_max = 0;
     uint32_t prof_chunks = 0;
+    /* 诊断用：把音频 push 从合计里拆出来。原本音视频两处 av_render_push()
+     * 都累加进 prof_push_ms_sum，分不清 22ms 均值是谁贡献的。 */
+    uint64_t prof_apush_ms_sum = 0;
+    uint32_t prof_apush_ms_max = 0;
+    uint32_t prof_apush_cnt = 0;
 #endif
 
 #if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
@@ -1294,14 +1299,20 @@ static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
                 if ((nowp - prof_last_ms) >= 1000) {
                     uint32_t avg_io = (prof_chunks > 0) ? (uint32_t)(prof_io_ms_sum / prof_chunks) : 0;
                     uint32_t avg_p = (prof_chunks > 0) ? (uint32_t)(prof_push_ms_sum / prof_chunks) : 0;
+                    uint32_t avg_ap = (prof_apush_cnt > 0)
+                                          ? (uint32_t)(prof_apush_ms_sum / prof_apush_cnt)
+                                          : 0;
                     LISA_LOGI(LOG_TAG,
-                              "prof: hdr=%llums io(avg/max)=%u/%ums push(avg/max)=%u/%ums chunks=%u",
+                              "prof: hdr=%llums io(avg/max)=%u/%ums push(avg/max)=%u/%ums chunks=%u apush(avg/max)=%u/%ums acnt=%u",
                               (unsigned long long)prof_hdr_ms,
                               (unsigned)avg_io,
                               (unsigned)prof_io_ms_max,
                               (unsigned)avg_p,
                               (unsigned)prof_push_ms_max,
-                              (unsigned)prof_chunks);
+                              (unsigned)prof_chunks,
+                              (unsigned)avg_ap,
+                              (unsigned)prof_apush_ms_max,
+                              (unsigned)prof_apush_cnt);
                     prof_last_ms = nowp;
                     prof_hdr_ms = 0;
                     prof_io_ms_sum = 0;
@@ -1309,6 +1320,9 @@ static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
                     prof_push_ms_sum = 0;
                     prof_push_ms_max = 0;
                     prof_chunks = 0;
+                    prof_apush_ms_sum = 0;
+                    prof_apush_ms_max = 0;
+                    prof_apush_cnt = 0;
                 }
             }
 #endif
@@ -1671,6 +1685,12 @@ static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
                     prof_push_ms_max = pms;
                 }
                 prof_chunks++;
+                /* 诊断：音频 push 单独再记一份 */
+                prof_apush_ms_sum += pms;
+                if (pms > prof_apush_ms_max) {
+                    prof_apush_ms_max = pms;
+                }
+                prof_apush_cnt++;
 #endif
                 if (pret != 0) {
                     /* 出错时由 av_render 释放 pcm */
@@ -1698,14 +1718,20 @@ static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
                 if ((nowp - prof_last_ms) >= 1000) {
                     uint32_t avg_io = (prof_chunks > 0) ? (uint32_t)(prof_io_ms_sum / prof_chunks) : 0;
                     uint32_t avg_p = (prof_chunks > 0) ? (uint32_t)(prof_push_ms_sum / prof_chunks) : 0;
+                    uint32_t avg_ap = (prof_apush_cnt > 0)
+                                          ? (uint32_t)(prof_apush_ms_sum / prof_apush_cnt)
+                                          : 0;
                     LISA_LOGI(LOG_TAG,
-                              "prof: hdr=%llums io(avg/max)=%u/%ums push(avg/max)=%u/%ums chunks=%u",
+                              "prof: hdr=%llums io(avg/max)=%u/%ums push(avg/max)=%u/%ums chunks=%u apush(avg/max)=%u/%ums acnt=%u",
                               (unsigned long long)prof_hdr_ms,
                               (unsigned)avg_io,
                               (unsigned)prof_io_ms_max,
                               (unsigned)avg_p,
                               (unsigned)prof_push_ms_max,
-                              (unsigned)prof_chunks);
+                              (unsigned)prof_chunks,
+                              (unsigned)avg_ap,
+                              (unsigned)prof_apush_ms_max,
+                              (unsigned)prof_apush_cnt);
                     prof_last_ms = nowp;
                     prof_hdr_ms = 0;
                     prof_io_ms_sum = 0;
@@ -1713,6 +1739,9 @@ static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
                     prof_push_ms_sum = 0;
                     prof_push_ms_max = 0;
                     prof_chunks = 0;
+                    prof_apush_ms_sum = 0;
+                    prof_apush_ms_max = 0;
+                    prof_apush_cnt = 0;
                 }
             }
 #endif

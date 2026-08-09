@@ -12,6 +12,9 @@ find_package(Threads REQUIRED)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/coverage.cmake)
 
+option(ACMF_HOST_RESAMPLE_NON_INTEGER_LPF
+    "Enable the non-integer resampler LPF in host tests" ON)
+
 set(ACMF_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../components/acmf)
 set(UNITY_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../modules/unity/src)
 
@@ -72,6 +75,11 @@ function(add_acmf_host_suite target runner)
         _POSIX_C_SOURCE=200809L
         ${ACMF_COMMON_DEFINES}
     )
+    if(ACMF_HOST_RESAMPLE_NON_INTEGER_LPF)
+        target_compile_definitions(${target} PRIVATE
+            CONFIG_ACMF_RESAMPLE_NON_INTEGER_LPF=1
+        )
+    endif()
     target_link_libraries(${target} PRIVATE acmf_host_fakes Threads::Threads)
 
     add_test(NAME ${target} COMMAND ${target})

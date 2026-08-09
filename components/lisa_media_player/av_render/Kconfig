@@ -153,4 +153,17 @@ config AVI_PLAYER_PROFILE_LOG
 config AVI_PLAYER_STATS_LOG
 	bool "Enable AVI statistics logs"
 
+config AV_RENDER_GT_METRICS
+	bool "Print ground-truth audio/decode metrics at 1Hz"
+	help
+	  用同步 printf 每秒打印音频 underrun/带宽压力与解码分段耗时。
+	  仅供性能测量，出货固件请关闭。
+
+config AVI_PLAYER_MJPEG_DECODE_OVERRIDABLE
+	bool "Allow the application to override the MJPEG decode entry"
+	depends on AVI_PLAYER_VIDEO_DECODER_MJPEG
+	help
+	  把 decode_mjpeg_to_rgb565() 导出为 weak 符号，允许应用层提供强符号
+	  接管整条解码（例如卸载到第二个核）。不提供强符号时行为不变。
+
 endmenu
