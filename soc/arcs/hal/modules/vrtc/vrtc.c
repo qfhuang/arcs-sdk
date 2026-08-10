@@ -205,16 +205,15 @@ void vrtc_set_flag(uint32_t flag_bit)
     vrtc_flags |= flag_bit;
 }
 
-static void vrtc_rccali_irq_handle(void)
+static void vrtc_rccali_done(uint32_t result, uint8_t length)
 {
     uint32_t freq;
 
-    IP_AON_CTRL->REG_BT_RC_CALI_IRQ.bit.RCCAL_DONE_CLR = 1;
-    freq = (IC_BOARD_XTAL_FREQ << IP_AON_CTRL->REG_BT_RC_CALI.bit.RCCAL_LENGTH) / IP_AON_CTRL->REG_BT_RC_CALI.bit.RCCAL_RESULT;
+    freq = (IC_BOARD_XTAL_FREQ << length) / result;
     vrtc_reg->freq = (vrtc_reg->freq + freq) >> 1;
     vrtc_reg->freq_fact = (1000000 << VRTC_FREQ_SHIFT) / vrtc_reg->freq;
     freq = (IC_BOARD_XTAL_FREQ / 1000000);
-    IP_AON_CTRL->REG_AON_WF_CTRL2.bit.CFG_SW_RCCAL_VALUE_US = (IP_AON_CTRL->REG_BT_RC_CALI.bit.RCCAL_RESULT << (20 - IP_AON_CTRL->REG_BT_RC_CALI.bit.RCCAL_LENGTH)) / freq;
+    IP_AON_CTRL->REG_AON_WF_CTRL2.bit.CFG_SW_RCCAL_VALUE_US = (result << (20 - length)) / freq;
     vrtc_flags &= ~VRTC_FLAGS_WAITING_RCCALI_DONE;
 }
 
@@ -508,9 +507,8 @@ int32_t vrtc_init(void)
 
     IP_AON_CTRL->REG_AON_WF_CTRL2.bit.CFG_SW_RCCAL_VALUE_US = (IP_AON_CTRL->REG_BT_RC_CALI.bit.RCCAL_RESULT << (20 - IP_AON_CTRL->REG_BT_RC_CALI.bit.RCCAL_LENGTH)) / (IC_BOARD_XTAL_FREQ / 1000000);
     IP_AON_CTRL->REG_BT_RC_CALI_IRQ.bit.RCCAL_DONE_CLR = 1;
-    register_ISR(IRQ_RCCAL_DONE_VECTOR, vrtc_rccali_irq_handle, NULL);
-    enable_IRQ(IRQ_RCCAL_DONE_VECTOR);
-    IP_AON_CTRL->REG_BT_RC_CALI_IRQ.bit.RCCAL_DONE_MASK = 0x1;
+    HAL_CRM_Rc32kCaliSubscribe(HAL_CRM_RCCALI_CLIENT_VRTC,
+                               vrtc_rccali_done);
 #endif
 
     s_vrtc_initialized = true;
