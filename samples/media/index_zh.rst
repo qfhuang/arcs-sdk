@@ -11,6 +11,7 @@
     freetype/index_zh
     giflib/README.md
     jpeg/README.md
+    lisa_jpeg/README.md
     jpeg_turbo/index_zh
     lvgl/index_zh
     png/README.md

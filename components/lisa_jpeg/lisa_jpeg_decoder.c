@@ -24,6 +24,9 @@
 #define JPEG_DEC_DEFAULT_TIMEOUT_US    1000000U
 #define JPEG_DEC_HW_LOCK_TIMEOUT_MS    1000U
 
+/* One byte-stuffed 0xFF fill byte is appended immediately before EOI. */
+enum { JPEG_DEC_ECS_TAIL_FILL_BYTES = 2U };
+
 static volatile uint32_t jpeg_dec_gpdma_in_done;
 static volatile uint32_t jpeg_dec_gpdma_out_done;
 static volatile uint32_t jpeg_dec_dma2d_done;
@@ -459,21 +462,23 @@ static int32_t jpeg_decoder_parse_dqt(lisa_jpeg_decoder_t *ctx,
         return -1;
     }
 
-    end = *index + 1U + (((uint32_t)jpeg[*index + 1U] << 8) | jpeg[*index + 2U]);
-    if (end > len) {
+    uint32_t segment_len = ((uint32_t)jpeg[*index + 1U] << 8) | jpeg[*index + 2U];
+    if (segment_len < 2U || segment_len > len - (*index + 1U)) {
         return -1;
     }
+    end = *index + 1U + segment_len;
 
     pos = *index + 3U;
     while (pos < end) {
         uint8_t pq_tq = jpeg[pos++];
         uint8_t pq = (pq_tq >> 4) & 0x0FU;
         uint8_t tq = pq_tq & 0x0FU;
-        uint32_t q_offset = (tq == 0U) ? 0U : 64U;
+        uint32_t q_offset;
 
-        if (q_offset + 64U > (sizeof(ctx->qtable) / sizeof(ctx->qtable[0]))) {
+        if (tq >= 2U || pq > 1U) {
             return -1;
         }
+        q_offset = (uint32_t)tq * 64U;
 
         for (uint32_t i = 0; i < 64U; i++) {
             if (pq == 0U) {
@@ -507,10 +512,11 @@ static int32_t jpeg_decoder_parse_dht(lisa_jpeg_decoder_t *ctx,
         return -1;
     }
 
-    end = *index + 1U + (((uint32_t)jpeg[*index + 1U] << 8) | jpeg[*index + 2U]);
-    if (end > len) {
+    uint32_t segment_len = ((uint32_t)jpeg[*index + 1U] << 8) | jpeg[*index + 2U];
+    if (segment_len < 2U || segment_len > len - (*index + 1U)) {
         return -1;
     }
+    end = *index + 1U + segment_len;
 
     pos = *index + 3U;
     while (pos < end) {
@@ -526,9 +532,14 @@ static int32_t jpeg_decoder_parse_dht(lisa_jpeg_decoder_t *ctx,
             return -1;
         }
 
-        abase = ((jpeg[pos] >> 4) != 0U) ? 0U : 1U;
-        dc = abase;
+        uint8_t table_class = jpeg[pos] >> 4;
+
         ht = jpeg[pos] & 0x0FU;
+        if (table_class > 1U || ht > 1U) {
+            return -1;
+        }
+        abase = (table_class != 0U) ? 0U : 1U;
+        dc = abase;
         pos++;
         abase |= ht << 1;
 
@@ -740,9 +751,11 @@ static int32_t jpeg_decoder_parse_sos(lisa_jpeg_decoder_t *ctx,
         return -1;
     }
 
-    if ((ecs_end - ecs_pos) > (ctx->ecs_cap - *ecs_index)) {
+    if ((ecs_end - ecs_pos) + JPEG_DEC_ECS_TAIL_FILL_BYTES >
+        (ctx->ecs_cap - *ecs_index)) {
         LOGE("JPEG ECS buffer overflow: need=%u cap=%u",
-             (unsigned int)(*ecs_index + (ecs_end - ecs_pos)),
+             (unsigned int)(*ecs_index + (ecs_end - ecs_pos) +
+                            JPEG_DEC_ECS_TAIL_FILL_BYTES),
              (unsigned int)ctx->ecs_cap);
         return -1;
     }
@@ -751,10 +764,16 @@ static int32_t jpeg_decoder_parse_sos(lisa_jpeg_decoder_t *ctx,
      * Keep the entropy-coded segment exactly as it appears after SOS. The
      * common lisa_jpeg decoder also feeds the hardware with this raw tail
      * instead of scanning markers inside ECS. Rewriting 0xFF00 or stopping at
-     * an apparent marker can truncate valid camera JPEG data.
+     * an apparent marker can truncate valid camera JPEG data. Add a legal
+     * byte-stuffed 0xFF fill byte before EOI so the JPEG IP can prefetch the
+     * final MCU without interpreting the fill as a marker.
      */
-    memcpy(ctx->ecs_buf + *ecs_index, jpeg + ecs_pos, ecs_end - ecs_pos);
-    *ecs_index += (ecs_end - ecs_pos);
+    memcpy(ctx->ecs_buf + *ecs_index, jpeg + ecs_pos, ecs_end - ecs_pos - 2U);
+    *ecs_index += ecs_end - ecs_pos - 2U;
+    ctx->ecs_buf[(*ecs_index)++] = 0xFFU;
+    ctx->ecs_buf[(*ecs_index)++] = 0x00U;
+    ctx->ecs_buf[(*ecs_index)++] = 0xFFU;
+    ctx->ecs_buf[(*ecs_index)++] = 0xD9U;
     *index = len;
     return 0;
 }
@@ -771,7 +790,7 @@ static int32_t jpeg_decoder_parse_jpeg(lisa_jpeg_decoder_t *ctx,
         return -1;
     }
 
-    ret = jpeg_decoder_reserve_psram(&ctx->ecs_buf, &ctx->ecs_cap, len + 4U);
+    ret = jpeg_decoder_reserve_psram(&ctx->ecs_buf, &ctx->ecs_cap, len + 8U);
     if (ret != 0) {
         return ret;
     }

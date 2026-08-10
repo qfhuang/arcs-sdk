@@ -5,6 +5,9 @@
 #define CSK_JPEG_GPDMA_ADDR_ALIGNMENT                   32       /* gpdma addr alignment requirements about psram */
 #define CSK_JPEG_BLOCK_ALIGN(a,b)     ((((a)+(b)-1)/(b))*(b))
 
+/* Add a byte-stuffed 0xFF fill byte before EOI for the JPEG IP tail prefetch. */
+enum { CSK_JPEG_ECS_TAIL_PAD_BYTES = 2U };
+
 #ifndef JPEG_DECODER_RGB565_ONLY
 #if defined(CONFIG_LISA_JPEG_DECODER_RGB565_ONLY)
 #define JPEG_DECODER_RGB565_ONLY 1
@@ -319,7 +322,7 @@ static void jpeg_decode_log_dma_timeout(const char *reason,
 
     CLOGE("jpeg DMA %s: in[ch=%u status=%d count=%u/%u] "
           "out[ch=%u status=%d count=%u/%u] "
-          "jpeg[events=%#x codec=%u pdma=%u edma=%u ctrl=%#x]",
+          "jpeg[events=%#x codec=%u pdma=%u edma=%u ctrl=%#x dummy=%u]",
           reason,
           (unsigned)in_ch,
           (in_sret == CSK_DRIVER_OK) ? (int32_t)in_info.status : -1,
@@ -333,7 +336,8 @@ static void jpeg_decode_log_dma_timeout(const char *reason,
           (jpeg_events & JPEG_INT_ST_CLR_CODEC_DONE_Msk) != 0U,
           (jpeg_events & JPEG_INT_ST_CLR_PDMA_DONE_Msk) != 0U,
           (jpeg_events & JPEG_INT_ST_CLR_EDMA_DONE_Msk) != 0U,
-          (unsigned)IP_JPEG->REG_CONTRL.all);
+          (unsigned)IP_JPEG->REG_CONTRL.all,
+          (unsigned)IP_JPEG->REG_DEC_DUMMY.bit.DUMMY_BYTE);
 }
 
 static int32_t jpeg_decode_wait_output_done(uint32_t timeout_us,
@@ -368,7 +372,7 @@ static int32_t jpeg_decode_wait_output_done(uint32_t timeout_us,
             if (out_sret == CSK_DRIVER_OK && out_info.status != gpdma_status_busy &&
                 out_cret == CSK_DRIVER_OK && out_transferred >= expected_out_words)
             {
-                CLOGE("jpeg output DMA callback missing: ch=%u status=%d transferred=%u/%u",
+                CLOGW("jpeg output DMA callback missing: ch=%u status=%d transferred=%u/%u",
                       (unsigned)out_ch, (int32_t)out_info.status, (unsigned)out_transferred,
                       (unsigned)expected_out_words);
                 return CSK_DRIVER_OK;
@@ -1767,7 +1771,9 @@ uint32_t jpeg_decoder_parse_jpg(const uint8_t *in_buf, uint32_t in_size, uint8_t
     uint32_t start_index = 0;
 
     {
-        uint32_t need = in_size + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1;
+        uint32_t need = in_size + CSK_JPEG_ECS_TAIL_PAD_BYTES +
+                        sizeof(uint32_t) - 1U +
+                        CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1;
         if (s_ecs_buf_cache && s_ecs_buf_cache_size >= need) {
             ecs_data_ori = s_ecs_buf_cache;
         } else {
@@ -1869,6 +1875,9 @@ uint32_t jpeg_decoder_parse_jpg(const uint8_t *in_buf, uint32_t in_size, uint8_t
                         index++;
                         if((jpeg_data[index] != 0x00) && ((jpeg_data[index]&0xf8) != 0xd0))
                         {
+                            /* 0xFF00 is a legal entropy fill byte; keep EOI intact. */
+                            ecs_data[ecs_index++] = 0xff;
+                            ecs_data[ecs_index++] = 0x00;
                             ecs_data[ecs_index++] = 0xff;
                             ecs_data[ecs_index++] = 0xd9;
                             goto marker;
@@ -1891,27 +1900,81 @@ uint32_t jpeg_decoder_parse_jpg(const uint8_t *in_buf, uint32_t in_size, uint8_t
 
             case 0xdb : /* DQT */
             {
-                index += 3; /* Lq-16bit  Pq-4bit  Tq-4bit */
-                uint8_t pq = (jpeg_data[index]>>4)&0xF;
-                uint8_t tq_offset = ((0 == (jpeg_data[index]&0xF)) ? 0 : 1) * 64;   /* hardware support max 2 qtable */
-                for(i = 0; i < 64; i++)
+                uint32_t segment_len;
+                uint32_t segment_end;
+
+                if (index + 2 >= in_size)
                 {
-                    if (0 == pq)
-                        *(qtable + tq_offset + i) = jpeg_data[++index];
-                    else
-                        *(qtable + tq_offset + i) = (jpeg_data[++index]<<8)|jpeg_data[++index];
+                    CLOGD("[%s:%d]truncated DQT header", __func__, __LINE__);
+                    return CSK_DRIVER_ERROR;
+                }
+
+                segment_len = (jpeg_data[index+1] << 8) | jpeg_data[index+2];
+                if (segment_len < 2 || segment_len > in_size - (index + 1))
+                {
+                    CLOGD("[%s:%d]invalid DQT length=%u", __func__, __LINE__, segment_len);
+                    return CSK_DRIVER_ERROR;
+                }
+                segment_end = index + 1 + segment_len;
+
+                index += 3; /* Lq-16bit */
+                while (index < segment_end)
+                {
+                    uint8_t table_info = jpeg_data[index++]; /* Pq-4bit Tq-4bit */
+                    uint8_t pq = (table_info >> 4) & 0xF;
+                    uint8_t tq = table_info & 0xF;
+
+                    if (tq >= 2 || pq > 1)
+                    {
+                        CLOGD("[%s:%d]unsupported DQT pq=%u tq=%u", __func__, __LINE__, pq, tq);
+                        return CSK_DRIVER_ERROR;
+                    }
+
+                    if (segment_end - index < 64U * (pq ? 2U : 1U))
+                    {
+                        CLOGD("[%s:%d]truncated DQT pq=%u tq=%u", __func__, __LINE__, pq, tq);
+                        return CSK_DRIVER_ERROR;
+                    }
+
+                    for (i = 0; i < 64; i++)
+                    {
+                        if (pq == 0)
+                            qtable[tq * 64 + i] = jpeg_data[index++];
+                        else
+                        {
+                            qtable[tq * 64 + i] = (jpeg_data[index] << 8) | jpeg_data[index+1];
+                            index += 2;
+                        }
+                    }
                 }
             }break;
 
             case 0xc4 : /* DHT */
             {
-                lh = ((jpeg_data[++index]<<8)|jpeg_data[++index]) - 2;/* Lh-16bit  Tc-4bit  Th-4bit */
+                uint16_t dht_len;
+
+                if (index + 2 >= in_size)
+                    return CSK_DRIVER_ERROR;
+                dht_len = ((uint16_t)jpeg_data[index + 1] << 8) | jpeg_data[index + 2];
+                if (dht_len < 2U || dht_len > in_size - (index + 1U))
+                    return CSK_DRIVER_ERROR;
+                lh = dht_len - 2U;/* Lh-16bit  Tc-4bit  Th-4bit */
+                index += 2;
                 start_index = index;
                 do
                 {
-                    abase = (0 != (jpeg_data[++index]>>4)) ? 0 : 1;
+                    uint8_t table_info = jpeg_data[++index];
+                    uint8_t table_class = table_info >> 4;
+
+                    ht = table_info & 0x0F;
+                    if (table_class > 1U || ht > 1U)
+                    {
+                        CLOGD("[%s:%d]unsupported DHT class=%u id=%u",
+                              __func__, __LINE__, table_class, ht);
+                        return CSK_DRIVER_ERROR;
+                    }
+                    abase = (table_class != 0U) ? 0 : 1;
                     dc = abase;
-                    ht = jpeg_data[index]&0x0F;
                     abase |= ht<<1;
                     switch(abase)
                     {
@@ -1927,6 +1990,29 @@ uint32_t jpeg_decoder_parse_jpg(const uint8_t *in_buf, uint32_t in_size, uint8_t
                             break;
                     }
                     hbi = abase<<4;
+
+                    /*
+                     * Optimized MJPEG streams redefine these tables with a
+                     * different number of symbols on each frame. Clear only
+                     * the table being replaced so unused slots cannot retain
+                     * symbols from the previous frame. Tables omitted by an
+                     * abbreviated frame remain available.
+                     */
+                    if (abase == 0)
+                        memset(huffsymbol, 0, 162 * sizeof(*huffsymbol));
+                    else if (abase == 2)
+                        memset(huffsymbol + 174, 0, 162 * sizeof(*huffsymbol));
+                    else if (abase == 1)
+                    {
+                        for (j = 162; j < 174; j++)
+                            huffsymbol[j] &= 0xF0;
+                    }
+                    else
+                    {
+                        for (j = 162; j < 174; j++)
+                            huffsymbol[j] &= 0x0F;
+                    }
+
                     /* Get the number of codes for each lenght */
                     for(i = 0; i < 16; i++)
                     {
@@ -2035,14 +2121,13 @@ uint32_t jpeg_decoder_parse_jpg(const uint8_t *in_buf, uint32_t in_size, uint8_t
         }
     }
 
-    /* Zero-pad to word boundary for DMA alignment */
+    /* Zero-pad to word boundary for DMA alignment. */
     {
-        uint32_t tail = (4 - (ecs_index & 3)) & 3;
-        if (tail) {
-            memset(ecs_data + ecs_index, 0, tail);
-        }
+        uint32_t ecs_dma_size = CSK_JPEG_BLOCK_ALIGN(ecs_index, sizeof(uint32_t));
+        if (ecs_index < ecs_dma_size)
+            memset(ecs_data + ecs_index, 0, ecs_dma_size - ecs_index);
+        HAL_FlushDCache_by_Addr((uint32_t*)ecs_data, ecs_dma_size);
     }
-    HAL_FlushDCache_by_Addr((uint32_t*)ecs_data, ecs_index);
     jpeg_dec_cfg->ecs_size = ecs_index;
     *ecs_buf = ecs_data;
     *ecs_buf_ori = ecs_data_ori;
