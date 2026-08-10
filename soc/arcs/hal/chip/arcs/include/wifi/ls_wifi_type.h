@@ -886,8 +886,25 @@ typedef struct wifi_ps_state
 
 enum wifi_task_type {
     WIFI_TASK_WPA = 0,
+    WIFI_TASK_WIFI,
+    WIFI_TASK_RX,
 
     WIFI_TASK_MAX
 };
+
+/**
+ * @brief This API is set the task priority.
+ * 
+ * @attention
+ * 
+ * @params
+ *      - type: wifi_task_type
+ *      - priority: task new priority(0 is set defaut priority)
+ * 
+ * @return
+ *      - LS_OK: succeed
+ *      - others: other errors
+ */
+ls_err_t wifi_set_task_priority(uint32_t type, int priority);
 
 #endif
