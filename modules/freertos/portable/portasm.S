@@ -67,7 +67,23 @@
 
 #define portCONTEXT_SIZE    ( portRegNum * REGBYTES )
 #ifdef CONFIG_RISCV_FPU
-#define portCONTEXT_SIZE_FPU ( 20 * REGBYTES )
+/* 32 个浮点寄存器：ft0-ft11 + fa0-fa7（caller-saved，20 个）与
+ * fs0-fs11（callee-saved，12 个）。
+ *
+ * 原值是 20，只存了 caller-saved——但任务切换必须存完整上下文：抢占能打断
+ * 任何一条指令，callee-saved 不能只依赖被调函数的序言。整数侧本来就是这么做
+ * 的（portRegNum=30，含 s0-s11 全部 12 个），浮点侧漏掉 fs0-fs11 就形成了
+ * 不对称。
+ *
+ * 2026-08-10 板上定位：AP 上两个浮点密集任务并存时（minimp3 解码 与 唤醒
+ * 算法），fs0-fs11 在切换时互相串味，解码中途的中间值被替换，同一帧解两遍
+ * 结果相差满量程（实测 maxdiff 65535）。听感即音乐流的破音/卡碟。
+ * 唯一不受影响的场景是视频播放——业务层在那时停掉了唤醒算法，AP 上没有
+ * 第二个浮点任务。
+ * 排除过的其他可能：输入缓冲未被改写（in_corrupt=0）、scratch 边界完好
+ * （canary=0）、worker 栈剩余 14456/16384、minimp3 本身在主机上对 ffmpeg
+ * 信噪比 99.3 dB。 */
+#define portCONTEXT_SIZE_FPU ( 32 * REGBYTES )
 #endif
 
 .section    .text.entry
@@ -339,6 +355,54 @@ irq_entry:
     /* Save the necessary CSR registers */
     SAVE_CSR_CONTEXT
 
+#ifdef CONFIG_RISCV_FPU
+    /* Save the caller-saved FP registers.
+     *
+     * eclic_msip_handler（任务切换用的软中断）本来就有这一段，但 irq_entry 是
+     * 所有 ECLIC 中断的通用入口，此前只保存整数寄存器。硬浮点构建下 ISR 里的
+     * C 代码一旦用到浮点，就会破坏被打断任务的浮点现场，且无人恢复。
+     *
+     * 2026-08-10：跨核 MP3 暴露了这一类问题。先在 msip 那一处补齐后，开机音、
+     * 视频、语音交互都恢复正常，但音乐流（48kHz 立体声、算法全程在跑、连续
+     * 播放）仍有破音——剩下的窗口就在这里：音频输入走 I2S/DMA 中断，中断
+     * 处理里的浮点运算会踩掉正在解码的 MP3 worker 的浮点寄存器。
+     *
+     * 代价是每次中断多 20 次存取加 80 字节栈；正确性优先，实测开销见提交说明。 */
+    addi sp, sp, -portCONTEXT_SIZE_FPU
+    FPSTORE ft0, 0 * REGBYTES(sp)
+    FPSTORE ft1, 1 * REGBYTES(sp)
+    FPSTORE ft2, 2 * REGBYTES(sp)
+    FPSTORE ft3, 3 * REGBYTES(sp)
+    FPSTORE ft4, 4 * REGBYTES(sp)
+    FPSTORE ft5, 5 * REGBYTES(sp)
+    FPSTORE ft6, 6 * REGBYTES(sp)
+    FPSTORE ft7, 7 * REGBYTES(sp)
+    FPSTORE fa0, 8 * REGBYTES(sp)
+    FPSTORE fa1, 9 * REGBYTES(sp)
+    FPSTORE fa2, 10 * REGBYTES(sp)
+    FPSTORE fa3, 11 * REGBYTES(sp)
+    FPSTORE fa4, 12 * REGBYTES(sp)
+    FPSTORE fa5, 13 * REGBYTES(sp)
+    FPSTORE fa6, 14 * REGBYTES(sp)
+    FPSTORE fa7, 15 * REGBYTES(sp)
+    FPSTORE ft8, 16 * REGBYTES(sp)
+    FPSTORE ft9, 17 * REGBYTES(sp)
+    FPSTORE ft10, 18 * REGBYTES(sp)
+    FPSTORE ft11, 19 * REGBYTES(sp)
+    FPSTORE fs0, 20 * REGBYTES(sp)
+    FPSTORE fs1, 21 * REGBYTES(sp)
+    FPSTORE fs2, 22 * REGBYTES(sp)
+    FPSTORE fs3, 23 * REGBYTES(sp)
+    FPSTORE fs4, 24 * REGBYTES(sp)
+    FPSTORE fs5, 25 * REGBYTES(sp)
+    FPSTORE fs6, 26 * REGBYTES(sp)
+    FPSTORE fs7, 27 * REGBYTES(sp)
+    FPSTORE fs8, 28 * REGBYTES(sp)
+    FPSTORE fs9, 29 * REGBYTES(sp)
+    FPSTORE fs10, 30 * REGBYTES(sp)
+    FPSTORE fs11, 31 * REGBYTES(sp)
+#endif
+
     /* This special CSR read/write operation, which is actually
      * claim the CLIC to find its pending highest ID, if the ID
      * is not 0, then automatically enable the mstatus.MIE, and
@@ -348,6 +412,43 @@ irq_entry:
 
     /* Critical section with interrupts disabled */
     DISABLE_MIE
+
+#ifdef CONFIG_RISCV_FPU
+    /* Restore the caller-saved FP registers（与上面的保存严格对称）。 */
+    FPLOAD ft0, 0 * REGBYTES(sp)
+    FPLOAD ft1, 1 * REGBYTES(sp)
+    FPLOAD ft2, 2 * REGBYTES(sp)
+    FPLOAD ft3, 3 * REGBYTES(sp)
+    FPLOAD ft4, 4 * REGBYTES(sp)
+    FPLOAD ft5, 5 * REGBYTES(sp)
+    FPLOAD ft6, 6 * REGBYTES(sp)
+    FPLOAD ft7, 7 * REGBYTES(sp)
+    FPLOAD fa0, 8 * REGBYTES(sp)
+    FPLOAD fa1, 9 * REGBYTES(sp)
+    FPLOAD fa2, 10 * REGBYTES(sp)
+    FPLOAD fa3, 11 * REGBYTES(sp)
+    FPLOAD fa4, 12 * REGBYTES(sp)
+    FPLOAD fa5, 13 * REGBYTES(sp)
+    FPLOAD fa6, 14 * REGBYTES(sp)
+    FPLOAD fa7, 15 * REGBYTES(sp)
+    FPLOAD ft8, 16 * REGBYTES(sp)
+    FPLOAD ft9, 17 * REGBYTES(sp)
+    FPLOAD ft10, 18 * REGBYTES(sp)
+    FPLOAD ft11, 19 * REGBYTES(sp)
+    FPLOAD fs0, 20 * REGBYTES(sp)
+    FPLOAD fs1, 21 * REGBYTES(sp)
+    FPLOAD fs2, 22 * REGBYTES(sp)
+    FPLOAD fs3, 23 * REGBYTES(sp)
+    FPLOAD fs4, 24 * REGBYTES(sp)
+    FPLOAD fs5, 25 * REGBYTES(sp)
+    FPLOAD fs6, 26 * REGBYTES(sp)
+    FPLOAD fs7, 27 * REGBYTES(sp)
+    FPLOAD fs8, 28 * REGBYTES(sp)
+    FPLOAD fs9, 29 * REGBYTES(sp)
+    FPLOAD fs10, 30 * REGBYTES(sp)
+    FPLOAD fs11, 31 * REGBYTES(sp)
+    addi sp, sp, portCONTEXT_SIZE_FPU
+#endif
 
     /* Restore the necessary CSR registers */
     RESTORE_CSR_CONTEXT
@@ -464,6 +565,18 @@ eclic_msip_handler:
     FPSTORE ft9, 17 * REGBYTES(sp)   /* FT9 */
     FPSTORE ft10, 18 * REGBYTES(sp)  /* FT10 */
     FPSTORE ft11, 19 * REGBYTES(sp)  /* FT11 */
+    FPSTORE fs0, 20 * REGBYTES(sp)    /* FS0 */
+    FPSTORE fs1, 21 * REGBYTES(sp)    /* FS1 */
+    FPSTORE fs2, 22 * REGBYTES(sp)    /* FS2 */
+    FPSTORE fs3, 23 * REGBYTES(sp)    /* FS3 */
+    FPSTORE fs4, 24 * REGBYTES(sp)    /* FS4 */
+    FPSTORE fs5, 25 * REGBYTES(sp)    /* FS5 */
+    FPSTORE fs6, 26 * REGBYTES(sp)    /* FS6 */
+    FPSTORE fs7, 27 * REGBYTES(sp)    /* FS7 */
+    FPSTORE fs8, 28 * REGBYTES(sp)    /* FS8 */
+    FPSTORE fs9, 29 * REGBYTES(sp)    /* FS9 */
+    FPSTORE fs10, 30 * REGBYTES(sp)    /* FS10 */
+    FPSTORE fs11, 31 * REGBYTES(sp)    /* FS11 */
 #endif
     addi sp, sp, -portCONTEXT_SIZE
     STORE x1,  1  * REGBYTES(sp)    /* RA */
@@ -586,6 +699,18 @@ eclic_msip_handler:
     FPLOAD ft9, 17 * REGBYTES(sp)   /* FT9 */
     FPLOAD ft10, 18 * REGBYTES(sp)  /* FT10 */
     FPLOAD ft11, 19 * REGBYTES(sp)  /* FT11 */
+    FPLOAD fs0, 20 * REGBYTES(sp)    /* FS0 */
+    FPLOAD fs1, 21 * REGBYTES(sp)    /* FS1 */
+    FPLOAD fs2, 22 * REGBYTES(sp)    /* FS2 */
+    FPLOAD fs3, 23 * REGBYTES(sp)    /* FS3 */
+    FPLOAD fs4, 24 * REGBYTES(sp)    /* FS4 */
+    FPLOAD fs5, 25 * REGBYTES(sp)    /* FS5 */
+    FPLOAD fs6, 26 * REGBYTES(sp)    /* FS6 */
+    FPLOAD fs7, 27 * REGBYTES(sp)    /* FS7 */
+    FPLOAD fs8, 28 * REGBYTES(sp)    /* FS8 */
+    FPLOAD fs9, 29 * REGBYTES(sp)    /* FS9 */
+    FPLOAD fs10, 30 * REGBYTES(sp)    /* FS10 */
+    FPLOAD fs11, 31 * REGBYTES(sp)    /* FS11 */
 
     addi sp, sp, portCONTEXT_SIZE_FPU
 #endif

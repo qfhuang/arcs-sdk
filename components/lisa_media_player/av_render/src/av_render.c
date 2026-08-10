@@ -5,6 +5,7 @@
 #include "av_render_internal.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <string.h>
 
 #include <lisa_log.h>
@@ -190,6 +191,17 @@ static void video_thread_entry(void *arg)
 
     uint64_t last_render_tick_ms = 0;
 
+#if defined(CONFIG_AV_RENDER_SYNC_TRACE)
+    /* ahead = pts - audio_clock，恒为负说明视频落后音频。记 last/min/max 是为了
+     * 区分两种情况：固定落后（三者接近，A/V 有常量偏移）与持续发散（min 单调
+     * 变负，说明供给跟不上、差距越拉越大）。sync_n 为 0 时不打印，避免静置刷屏。 */
+    int32_t sync_last = 0;
+    int32_t sync_min = INT32_MAX;
+    int32_t sync_max = INT32_MIN;
+    uint32_t sync_n = 0;
+    uint32_t sync_starve_ms = 0;
+#endif
+
     av_render_video_frame_t pending = {0};
     bool have_pending = false;
 
@@ -220,7 +232,15 @@ static void video_thread_entry(void *arg)
 
     while (!r->should_stop) {
         if (!have_pending) {
+#if defined(CONFIG_AV_RENDER_SYNC_TRACE)
+            /* 队列非空时 pop 立即返回，所以这段耗时就是"无帧可渲染"的饥饿时间。
+             * 若它每秒的累计值接近 ahead 的发散速率，说明视频侧是被供给饿住的。 */
+            uint64_t starve_t0 = lisa_os_get_tick_ms();
+#endif
             lisa_err_t err = lisa_queue_pop(r->video_q, &pending, sizeof(pending), 50);
+#if defined(CONFIG_AV_RENDER_SYNC_TRACE)
+            sync_starve_ms += (uint32_t)(lisa_os_get_tick_ms() - starve_t0);
+#endif
             if (err != LISA_OK) {
 #if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
                 prof_pop_timeout++;
@@ -295,6 +315,17 @@ static void video_thread_entry(void *arg)
             if (ahead > prof_ahead_ms_max) {
                 prof_ahead_ms_max = ahead;
             }
+#endif
+
+#if defined(CONFIG_AV_RENDER_SYNC_TRACE)
+            sync_last = ahead;
+            if (ahead < sync_min) {
+                sync_min = ahead;
+            }
+            if (ahead > sync_max) {
+                sync_max = ahead;
+            }
+            sync_n++;
 #endif
 
             if (ahead > 2) {
@@ -413,6 +444,25 @@ static void video_thread_entry(void *arg)
                     prof_sync_wait_cnt = 0;
                     prof_ahead_ms_max = 0;
                 }
+            }
+#endif
+#if defined(CONFIG_AV_RENDER_SYNC_TRACE)
+            if (sync_n > 0) {
+                /* 必须打印窗口实测时长：打印发生在渲染之后，窗口会被拉长到
+                 * 1s 以上，不归一化就会把 8.4fps 读成 14.9fps（GT-FPS 当初
+                 * 栽过同一个坑）。rendered 是本窗口真实渲染帧数。 */
+                uint32_t win_ms = (uint32_t)(now2 - stat_last_ms);
+                LISA_LOGI(LOG_TAG,
+                          "[AV-SYNC] win=%ums ahead last=%dms min=%dms max=%dms "
+                          "sync_n=%u rendered=%u starve=%ums",
+                          (unsigned)win_ms,
+                          (int)sync_last, (int)sync_min, (int)sync_max,
+                          (unsigned)sync_n, (unsigned)rendered,
+                          (unsigned)sync_starve_ms);
+                sync_min = INT32_MAX;
+                sync_max = INT32_MIN;
+                sync_n = 0;
+                sync_starve_ms = 0;
             }
 #endif
             stat_last_ms = now2;

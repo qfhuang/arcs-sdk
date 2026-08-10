@@ -229,7 +229,12 @@ StackType_t* pxPortInitialiseStack(StackType_t* pxTopOfStack, TaskFunction_t pxC
     /* Offset added to account for the way the MCU uses the stack on entry/exit
     of interrupts, and to ensure alignment. */
 #ifdef CONFIG_RISCV_FPU
-    pxTopOfStack -= 20;
+    /* 必须与 portasm.S 的 portCONTEXT_SIZE_FPU 保持一致（当前 32 个寄存器：
+     * ft0-ft11 + fa0-fa7 共 20 个 caller-saved，加 fs0-fs11 共 12 个
+     * callee-saved）。2026-08-10 把 portasm.S 改成 32 却漏改这里，第一次
+     * 切到任务时恢复端多弹 12 个槽、sp 错位 48 字节，板子直接起不来、
+     * 串口零输出。改其中一处必须同步改另一处。 */
+    pxTopOfStack -= 32;
 #endif
     pxTopOfStack--;
     *pxTopOfStack = portINITIAL_MSTATUS;    /* MSTATUS */

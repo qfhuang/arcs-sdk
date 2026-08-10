@@ -7,13 +7,35 @@ menu "av_render"
 
 comment "--- Audio ---"
 
+config AVI_PLAYER_MP3_DECODER_EXTERNAL
+	bool "MP3 decoder is provided by the product"
+	help
+	  Select this when the product links its own strong definitions of the
+	  Helix MP3 API (MP3InitDecoder / MP3Decode / MP3FreeDecoder / ...)
+	  instead of using modules/mp3dec.
+
+	  A typical case is offloading MP3 decode to another core and exposing a
+	  proxy under the same symbol names. audio_decoder_mp3.c keeps compiling
+	  against the real <mp3dec.h> contract either way -- only the definitions
+	  come from elsewhere.
+
+	  When set, AVI_PLAYER_AUDIO_MP3 no longer forces SDK_MODULE_MP3_DECODER
+	  on, so libmp3dec.a stays out of the link and its symbols cannot collide
+	  with the product's replacement.
+
 config AVI_PLAYER_AUDIO_MP3
 	bool "Enable MP3 audio decoder (mp3dec)"
-	select SDK_MODULE_MP3_DECODER
+	select SDK_MODULE_MP3_DECODER if !AVI_PLAYER_MP3_DECODER_EXTERNAL
 	help
 	  Enable built-in MP3 audio decoding via modules/mp3dec.
 	  When disabled, AVI with MP3 audio can still work if the application
 	  registers a custom audio decoder at runtime.
+
+	  The guard on AVI_PLAYER_MP3_DECODER_EXTERNAL exists because this select
+	  would otherwise be unconditional and always force
+	  SDK_MODULE_MP3_DECODER=y, defeating any product-level attempt to turn it
+	  off and causing "multiple definition" link errors against a replacement
+	  implementation.
 
 config AVI_PLAYER_MP3_DECODE_QUEUE_DEPTH
 	int "MP3 decode queue depth"
@@ -165,5 +187,14 @@ config AVI_PLAYER_MJPEG_DECODE_OVERRIDABLE
 	help
 	  把 decode_mjpeg_to_rgb565() 导出为 weak 符号，允许应用层提供强符号
 	  接管整条解码（例如卸载到第二个核）。不提供强符号时行为不变。
+
+config AV_RENDER_SYNC_TRACE
+	bool "Trace A/V sync drift at 1Hz"
+	help
+	  每秒打印一行 video PTS 与音频时钟的差值 ahead(=pts-audio) 的
+	  最新值/最小值/最大值。PROFILE_LOG 里的 ahead_max 从 0 起算且只
+	  在 ahead 更大时更新，ahead 恒为负时永远停在 0，测不出落后量；
+	  本项专为此设计，可判断视频是固定落后还是持续发散。
+	  每帧仅两次整型比较，开销远低于 PROFILE_LOG。仅供诊断。
 
 endmenu

@@ -856,7 +856,19 @@ static void tunner_audio_task(void *arg)
         drain_ret = tunner_audio_drain_available();
         if (drain_ret < 0) {
             LISA_LOGW(TAG, "drain processed pcm failed: %d", drain_ret);
-        } else if (drain_ret > 0 || g_tunner_audio.inflight_count > 0) {
+        } else if (drain_ret > 0) {
+            /* 只有真的排出了数据才算"干了活"。
+             *
+             * 这里原本还有 `|| inflight_count > 0`：只要有帧在 AP 那边处理中就
+             * 算干了活。但播放期间 inflight 恒大于 0，于是循环尾部永远走
+             * taskYIELD() 那条分支立刻重来，把"等 AP 回包"的整段时间变成忙轮询。
+             * 板上实测该线程在播放稳态占 16.5~17.4% CPU，且优先级 8 高于视频
+             * 渲染链路，既费 CPU 又抢占。
+             *
+             * 回包和新 PCM 两个方向都有现成的唤醒信号（AP 的
+             * TUNER_CB_EVENT_STREAM_UPDATE 与推流侧都会 give rx_sem），所以
+             * 无事可做时直接落到循环尾部阻塞等 rx_sem 即可，不会漏事件：
+             * rx_sem 是二值信号量，未等待时 give 的令牌会保留。 */
             worked = true;
         }
 
