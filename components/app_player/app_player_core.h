@@ -39,10 +39,14 @@ typedef void (*app_player_core_callback_t)(app_player_t *player, PlayerEvt evt, 
  * @param player 播放器实例
  * @param url 音频 URL
  * @param throw_time 跳转时间（ms）
+ * @param start_position_ms 起播位置（ms），0 表示从头播放
  * @return 0 成功，负数失败
  * @note 不操作焦点，不操作 PA，线程安全
+ * @note start_position_ms 非 0 时按"先 seek 后 play"起播，本函数会一直阻塞到
+ *       seek 落地、播放真正开始，见 app_player_play_opt_t::start_position_ms
  */
-int app_player_core_play(app_player_t *player, const char *url, int throw_time);
+int app_player_core_play(app_player_t *player, const char *url, int throw_time,
+                         uint32_t start_position_ms);
 
 /**
  * @brief 核心层：播放流式音频

@@ -59,6 +59,25 @@ static int __lisa_player_core_callback_handler(PlayerEvt evt, int arg1, int arg2
     // === Core 层职责 3: 特殊事件处理（纯播放器逻辑）===
     switch (evt) {
         case PLAYER_EVT_PREPARED: {
+            // === 起播位置：先 seek，等 SEEK_COMPLETE 再 play ===
+            // 顺序照搬 lisa_player 的 demo/player_demo_seek_first.c。反过来先 play
+            // 再 seek 的话，PA 已经打开、开头已经在出声，应用侧无论多快都追不上
+            // （HTTP 流的 seek 还要重发 range 请求，期间已缓冲的开头继续播）。
+            if (player->start_position_ms != 0U) {
+                PlayerErr seek_ret =
+                    lisa_player_seek(player->hld, (int)player->start_position_ms);
+                if (seek_ret == PLAYER_OK) {
+                    player->start_seek_pending = true;
+                    // play 与 preparing_sem 都推迟到 SEEK_COMPLETE 分支
+                    break;
+                }
+                // 底层拒绝 seek（流不支持/位置非法）：退化为从头播放，
+                // 不让本次播放失败——有声音总好过没有。
+                LISA_LOGW(TAG, "Core: %s start seek to %u ms failed: %d, play from head",
+                          player->name, (unsigned int)player->start_position_ms, seek_ret);
+                player->start_position_ms = 0U;
+            }
+
             if (lisa_player_play(player->hld) == PLAYER_OP_FAIL) {
                 LISA_LOGE(TAG, "Core: Auto play failed: %s", player->name);
                 player->prepare_error = true;
@@ -74,6 +93,32 @@ static int __lisa_player_core_callback_handler(PlayerEvt evt, int arg1, int arg2
             break;
         }
 
+        case PLAYER_EVT_SEEK_COMPLETE: {
+            // 起播 seek 落地，此刻才真正出声；普通 seek 不走这里，原样透传给上层。
+            if (player->start_seek_pending) {
+                player->start_seek_pending = false;
+                player->start_position_ms = 0U;
+                // 这次 seek 是起播的一部分、上层没请求过，不外泄 SEEK_COMPLETE，
+                // 否则上层的 seek 状态机会收到一个自己没发起的完成事件。
+                should_notify_user = false;
+
+                if (lisa_player_play(player->hld) == PLAYER_OP_FAIL) {
+                    LISA_LOGE(TAG, "Core: Auto play after start seek failed: %s",
+                              player->name);
+                    player->prepare_error = true;
+                    lisa_semaphore_give(player->preparing_sem);
+                    if (player->core_upper_callback) {
+                        app_player_core_callback_t cb =
+                            (app_player_core_callback_t)player->core_upper_callback;
+                        cb(player, PLAYER_EVT_ERROR, true);
+                    }
+                    return 0;
+                }
+                lisa_semaphore_give(player->preparing_sem);
+            }
+            break;
+        }
+
         case PLAYER_EVT_PLAYBACK_COMPLETE:
         case PLAYER_EVT_PAUSED: {
             // === Core 层职责 4: 暂停完成，唤醒同步等待 ===
@@ -85,6 +130,9 @@ static int __lisa_player_core_callback_handler(PlayerEvt evt, int arg1, int arg2
         case PLAYER_EVT_ERROR: {
             // === Core 层职责 5: ERROR 事件需要自动 reset ===
             LISA_LOGW(TAG, "Core: Player %s error, auto reset", player->name);
+            // 起播 seek 途中出错：清掉待办，否则下一次播放会误认为还欠一个 play
+            player->start_seek_pending = false;
+            player->start_position_ms = 0U;
             player->prepare_error = true;
             lisa_semaphore_give(player->preparing_sem);
             lisa_semaphore_give(player->pause_sem);
@@ -180,13 +228,15 @@ bool app_player_core_prepare_check(app_player_t *player)
  * @brief 核心层：播放音频
  * @note 严格按照原 app_player_play_ex 的实现方式
  */
-int app_player_core_play(app_player_t *player, const char *url, int throw_time)
+int app_player_core_play(app_player_t *player, const char *url, int throw_time,
+                         uint32_t start_position_ms)
 {
     if (!player || !url) {
         return -1;
     }
 
-    LISA_LOGI(TAG, "Core play: %s, url=%s, throw_time=%d", player->name, url, throw_time);
+    LISA_LOGI(TAG, "Core play: %s, url=%s, throw_time=%d, start_pos=%u ms",
+              player->name, url, throw_time, (unsigned int)start_position_ms);
 
     PLAYER_MUTEX_LOCK(player->core_lock, LISA_OS_WAIT_FOREVER);
 
@@ -206,6 +256,11 @@ int app_player_core_play(app_player_t *player, const char *url, int throw_time)
     player->pause_preparing = false;
     player->prepare_error = false;
 
+    // 起播位置由 PREPARED 分支消费；start_seek_pending 必须在 seturl 前清干净，
+    // 否则上一次播放遗留的待办会让本次 SEEK_COMPLETE 误触发一次 play。
+    player->start_position_ms = start_position_ms;
+    player->start_seek_pending = false;
+
     lisa_semaphore_reset(player->preparing_sem);
 
     // 设置URL并准备（seturl 会自动触发准备过程）
@@ -213,6 +268,7 @@ int app_player_core_play(app_player_t *player, const char *url, int throw_time)
     if (ret != PLAYER_OK) {
         LISA_LOGE(TAG, "Core play failed: seturl error %d", ret);
         player->is_preparing = false;
+        player->start_position_ms = 0U;
         PLAYER_MUTEX_UNLOCK(player->core_lock);
         return -1;
     }
@@ -223,6 +279,8 @@ int app_player_core_play(app_player_t *player, const char *url, int throw_time)
     if (ret != LISA_OK) {
         LISA_LOGE(TAG, "Core play failed: wait prepare timeout");
         player->is_preparing = false;
+        player->start_seek_pending = false;
+        player->start_position_ms = 0U;
         lisa_player_reset(player->hld);
         __enqueue_callback_event(player, APP_PLAYER_EVENT_ERROR);
         PLAYER_MUTEX_UNLOCK(player->core_lock);
@@ -504,7 +562,7 @@ int app_player_core_stream_write(app_player_t *player, const uint8_t *data, size
     // 记录是否是首次写入（用于后续等待 prepare）
     bool is_first_write = (player->is_preparing && data != NULL && size > 0);
 
-    LISA_LOGI(TAG, "Core stream write: data=%p, size=%zu, timeout=%u, is_first_write=%d", data, size, timeout_ms, is_first_write);
+    LISA_LOGD(TAG, "Core stream write: data=%p, size=%zu, timeout=%u, is_first_write=%d", data, size, timeout_ms, is_first_write);
 
     // 调用底层写入接口
     int ret = lisa_player_put_stream_data(player->hld, (uint8_t *)data, size, timeout_ms);

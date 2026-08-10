@@ -766,6 +766,8 @@ app_player_t *app_player_create(const char *name)
     player->is_preparing = false;
     player->wait_prepare_intercepted = false;
     player->pause_preparing = false;
+    player->start_position_ms = 0;
+    player->start_seek_pending = false;
     player->is_stream_mode = false;
     player->pa_is_on = false;  // 初始状态：未使用PA
 
@@ -788,6 +790,7 @@ app_player_t *app_player_create(const char *name)
     player->last_focus_state = APP_PLAYER_FOCUS_NONE;
     player->pending_url = NULL;
     player->pending_throw_time = 0;
+    player->pending_start_position_ms = 0;
     // behavior 将在注册焦点通道时从配置中复制
 #endif
 
@@ -1030,10 +1033,11 @@ int app_player_play_ex(app_player_t *player, const app_player_play_opt_t *opt)
         return APP_PLAYER_ERR_INVALID_PARAM;
     }
 
-    LISA_LOGI(TAG, "Play ex: %s, url=%s, throw_time=%d",
+    LISA_LOGI(TAG, "Play ex: %s, url=%s, throw_time=%d, start_pos=%u ms",
               player->name,
               opt->url ? opt->url : "NULL",
-              opt->throw_time_ms);
+              opt->throw_time_ms,
+              (unsigned int)opt->start_position_ms);
 
     if (!opt->url) {
         LISA_LOGE(TAG, "Play failed: url is NULL");
@@ -1082,6 +1086,8 @@ int app_player_play_ex(app_player_t *player, const app_player_play_opt_t *opt)
         if (player->pending_url) {
             strcpy(player->pending_url, opt->url);
             player->pending_throw_time = opt->throw_time_ms;
+            // 起播位置要跟着一起存：焦点回来后自动补播时，断点不能丢
+            player->pending_start_position_ms = opt->start_position_ms;
             LISA_LOGI(TAG, "Saved pending URL for %s: %s", player->name, opt->url);
         }
         PLAYER_MUTEX_UNLOCK(player->operation_lock);
@@ -1090,7 +1096,8 @@ int app_player_play_ex(app_player_t *player, const app_player_play_opt_t *opt)
 #endif
 
     // 调用 core 层播放（PA控制由PLAYING事件回调处理）
-    int ret = app_player_core_play(player, opt->url, opt->throw_time_ms);
+    int ret = app_player_core_play(player, opt->url, opt->throw_time_ms,
+                                   opt->start_position_ms);
     if (ret != 0) {
         LISA_LOGE(TAG, "Play failed: app_player_core_play error %d", ret);
         PLAYER_MUTEX_UNLOCK(player->operation_lock);
@@ -1103,6 +1110,7 @@ int app_player_play_ex(app_player_t *player, const app_player_play_opt_t *opt)
         lisa_mem_free(player->pending_url);
         player->pending_url = NULL;
         player->pending_throw_time = 0;
+        player->pending_start_position_ms = 0;
     }
 #endif
 
@@ -1338,6 +1346,8 @@ int app_player_reset(app_player_t *player)
     player->is_preparing = false;
     player->wait_prepare_intercepted = false;
     player->pause_preparing = false;
+    player->start_seek_pending = false;
+    player->start_position_ms = 0;
 
     // 调用底层reset
     PlayerErr ret = lisa_player_reset(player->hld);
@@ -1691,7 +1701,7 @@ int app_player_write_stream(app_player_t *player, const uint8_t *data, uint32_t 
         return APP_PLAYER_ERR_INVALID_PARAM;
     }
 
-    LISA_LOGI(TAG, "Write stream: %s, size=%u, timeout=%u", player->name, size, timeout_ms);
+    LISA_LOGD(TAG, "Write stream: %s, size=%u, timeout=%u", player->name, size, timeout_ms);
 
     PLAYER_MUTEX_LOCK(player->operation_lock, LISA_OS_WAIT_FOREVER);
 
@@ -1703,7 +1713,7 @@ int app_player_write_stream(app_player_t *player, const uint8_t *data, uint32_t 
         return APP_PLAYER_ERR_IO;
     }
 
-    LISA_LOGI(TAG, "Stream data written: %d bytes", ret);
+    LISA_LOGD(TAG, "Stream data written: %d bytes", ret);
     PLAYER_MUTEX_UNLOCK(player->operation_lock);
     return ret;
 }

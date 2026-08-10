@@ -187,6 +187,16 @@ typedef void (*app_player_progress_cb_t)(app_player_t *player,
 typedef struct {
     const char *url;        /**< 播放 URL（必填） */
     uint32_t throw_time_ms; /**< 开始指定时长内的低能量段（毫秒，0=不跳过） */
+    /**
+     * 起播位置（毫秒，0=从头播放）。
+     *
+     * 非 0 时按"先 seek 后 play"的顺序起播：PREPARED 后先跳到该位置，收到
+     * SEEK_COMPLETE 才真正出声，因此听不到开头。断点续播必须用它，不能用
+     * "play 之后再 seek"——那时 PA 已开、开头已经在放了，应用侧追不上。
+     *
+     * 底层拒绝 seek（如流不支持）时自动退化为从头播放，不会让本次播放失败。
+     */
+    uint32_t start_position_ms;
 } app_player_play_opt_t;
 
 /**

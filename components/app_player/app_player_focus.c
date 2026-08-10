@@ -156,12 +156,14 @@ static void __audio_focus_change_bridge(focus_state_e state, int by_which_id, vo
                 LISA_LOGI(TAG, "Player %s: auto-playing pending URL: %s", player->name, player->pending_url);
                 char *url = player->pending_url;
                 uint32_t throw_time = player->pending_throw_time;
+                uint32_t start_position_ms = player->pending_start_position_ms;
                 player->pending_url = NULL;
                 player->pending_throw_time = 0;
+                player->pending_start_position_ms = 0;
                 player->paused_by_focus = false;
 
                 // 使用核心层播放（PA控制由PLAYING事件回调处理）
-                app_player_core_play(player, url, throw_time);
+                app_player_core_play(player, url, throw_time, start_position_ms);
                 lisa_mem_free(url);
             } else if (player->paused_by_focus) {
                 LISA_LOGI(TAG, "Player %s: auto-resuming from focus pause", player->name);

@@ -113,6 +113,10 @@ struct app_player_s {
     bool wait_prepare_intercepted;  /**< 等待准备中断标志 */
     bool pause_preparing;           /**< 准备时暂停标志 */
     bool prepare_error;             /**< 准备过程中发生错误标志 */
+
+    uint32_t start_position_ms;     /**< 本次起播要跳到的位置，0=从头播放 */
+    bool start_seek_pending;        /**< 起播 seek 已下发，等 SEEK_COMPLETE 再 play */
+
     lisa_semaphore_t *preparing_sem; /**< 准备同步信号量 */
     lisa_semaphore_t *pause_sem;    /**< 暂停同步信号量 */
 
@@ -136,6 +140,7 @@ struct app_player_s {
     app_player_focus_state_t last_focus_state; /**< 上一次焦点状态 */
     char *pending_url;              /**< 待播放URL（焦点被抢占时保存） */
     uint32_t pending_throw_time;    /**< 待播放的throw_time参数 */
+    uint32_t pending_start_position_ms; /**< 待播放的起播位置，随 pending_url 一起保存 */
 #endif
 };
 
