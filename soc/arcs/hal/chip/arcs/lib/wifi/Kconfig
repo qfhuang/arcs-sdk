@@ -77,4 +77,17 @@ choice
 
 endchoice
 
+config WIFI_STA_ONLY
+    bool "Link the STA-only WiFi libraries"
+    depends on WIFI_STA
+    default n
+    help
+        Link the WiFi library variant built without the SoftAP path
+        (lib/wifi/sta) instead of the full set, saving flash for products
+        that only ever run as a station.
+
+        The public WiFi API is unchanged, so wifi_ap_start()/wifi_ap_stop()
+        still link, but they fail at runtime and no AP can be brought up.
+        Leave this off if the product needs SoftAP, e.g. for provisioning.
+
 endif # WIFI
