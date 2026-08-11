@@ -540,6 +540,9 @@ int audio_submit_event_from_isr(internal_audio_event_t *event)
     BaseType_t yield = pdFALSE;
     /* Select target queue and skip counter based on event type */
     if (event->type == AUDIO_EVENT_TYPE_RECORD) {
+        if (audio_priv.record_queue == NULL) {
+            return LISA_DEVICE_ERR_BUSY;
+        }
         
         UBaseType_t critical_status = taskENTER_CRITICAL_FROM_ISR();
         bool drop_pending = audio_priv.pending_record_drops > 0U;
@@ -566,6 +569,9 @@ int audio_submit_event_from_isr(internal_audio_event_t *event)
         }
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
     } else if (event->type == AUDIO_EVENT_TYPE_ECHO) {
+        if (audio_priv.echo_queue == NULL) {
+            return LISA_DEVICE_ERR_BUSY;
+        }
 
         UBaseType_t critical_status = taskENTER_CRITICAL_FROM_ISR();
         bool drop_pending = audio_priv.pending_echo_drops > 0U;
@@ -900,7 +906,11 @@ static int32_t arcs_audio_pm_check_idle(void *ctx)
 {
     lisa_audio_priv_t *priv = (lisa_audio_priv_t *)ctx;
     if (priv == NULL) {
-        return 1; /* 上下文异常时允许睡眠，不阻塞整机 */
+        return 0; /* 未知上下文时禁止睡眠，避免设备状态不明 */
+    }
+    /* Teardown is not complete until DMA, callbacks, and dispatch exit finish. */
+    if (priv->resources_closing || priv->deinit_pending || priv->dispatch_stop) {
+        return 0;
     }
     if (priv->record_running) {
         return 0;
@@ -1092,6 +1102,7 @@ static void audio_dispatch_thread(void *arg)
     /* Set this only after deferred resource release, so another deinit caller
      * never mistakes a still-running teardown for a completed one. */
     priv->dispatch_exited = true;
+    LISA_LOGI(LOG_TAG, "audio dispatch task exited");
     vTaskDelete(NULL);
 }
 
