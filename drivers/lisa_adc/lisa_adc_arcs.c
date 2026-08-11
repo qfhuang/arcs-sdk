@@ -83,6 +83,7 @@ typedef struct {
     channel_config_entry_t channel_configs[8];  /* 每个通道的配置 */
     volatile bool conversion_in_flight;   /* 转换是否进行中：HAL_GPADC_Start 入口置 1，
                                              轮询完成或错误退出清 0 */
+    volatile bool destroying;
 } lisa_adc_priv_t;
 
 /* ===== ADC 设备静态实例 ===== */
@@ -205,6 +206,10 @@ static int arcs_adc_channel_setup(lisa_device_t *dev, uint32_t channel,
     lisa_adc_priv_t *priv = (lisa_adc_priv_t *)dev->priv_data;
 
     DEVICE_LOCK(priv);
+    if (priv->destroying) {
+        DEVICE_UNLOCK(priv);
+        return LISA_DEVICE_ERR_INVALID;
+    }
 
     /* 保存通道配置 */
     channel_config_entry_t *entry = &priv->channel_configs[channel];
@@ -245,6 +250,10 @@ static int arcs_adc_read(lisa_device_t *dev, uint32_t channel, uint16_t *value)
     }
 
     DEVICE_LOCK(priv);
+    if (priv->destroying) {
+        DEVICE_UNLOCK(priv);
+        return LISA_DEVICE_ERR_INVALID;
+    }
 
     /* 检查通道是否已配置 */
     channel_config_entry_t *cfg = &priv->channel_configs[channel];
@@ -355,10 +364,15 @@ static int arcs_adc_init_hw(lisa_adc_priv_t *priv)
 
 static int arcs_adc0_init(void)
 {
-    /* 清空私有数据 */
-    memset(&adc0_priv, 0, sizeof(lisa_adc_priv_t));
+    lisa_mutex_t *mutex = adc0_priv.mutex;
 
-    int ret = arcs_adc_init_resources(&adc0_priv);
+    memset(&adc0_priv, 0, sizeof(lisa_adc_priv_t));
+    adc0_priv.mutex = mutex;
+
+    int ret = LISA_DEVICE_OK;
+    if (adc0_priv.mutex == NULL) {
+        ret = arcs_adc_init_resources(&adc0_priv);
+    }
     if (ret != LISA_DEVICE_OK) {
         return ret;
     }
@@ -371,6 +385,25 @@ static int arcs_adc0_init(void)
     LISA_LOGI(LOG_TAG, "ADC0 initialized successfully");
 
     return LISA_DEVICE_OK;
+}
+
+static int arcs_adc0_deinit(void)
+{
+    lisa_adc_priv_t *priv = &adc0_priv;
+    int ret = LISA_DEVICE_OK;
+
+    DEVICE_LOCK(priv);
+    priv->destroying = true;
+    if (adc0_priv.hal_handler != NULL) {
+        ret = HAL_GPADC_Uninitialize(adc0_priv.hal_handler);
+    }
+    adc0_priv.hal_handler = NULL;
+    adc0_priv.conversion_in_flight = false;
+    for (int i = 0; i < 8; i++) {
+        adc0_priv.channel_configs[i].configured = false;
+    }
+    DEVICE_UNLOCK(priv);
+    return ret;
 }
 
 #if CONFIG_LISA_PM
@@ -398,8 +431,8 @@ static int arcs_adc0_init(void)
 static int32_t arcs_adc_pm_check_idle(void *ctx)
 {
     lisa_adc_priv_t *priv = (lisa_adc_priv_t *)ctx;
-    if (priv == NULL) {
-        return 1; /* 上下文异常时允许睡眠，不阻塞整机 */
+    if (priv == NULL || priv->destroying) {
+        return 1; /* 上下文异常或设备销毁时允许睡眠 */
     }
     return priv->conversion_in_flight ? 0 : 1;
 }
@@ -407,7 +440,9 @@ static int32_t arcs_adc_pm_check_idle(void *ctx)
 static int32_t arcs_adc_pm_prepare_suspend(void *ctx)
 {
     lisa_adc_priv_t *priv = (lisa_adc_priv_t *)ctx;
-    if (priv == NULL) {
+    int ret = 0;
+
+    if (priv == NULL || priv->destroying) {
         return -1;
     }
 
@@ -415,7 +450,7 @@ static int32_t arcs_adc_pm_prepare_suspend(void *ctx)
      * priv->hal_handler 仍指向同一全局 HAL 资源，无需置 NULL；resume 路径
      * 在 _init_hw 内重新取回并 Initialize。 */
     if (priv->hal_handler != NULL) {
-        HAL_GPADC_Uninitialize(priv->hal_handler);
+        ret = HAL_GPADC_Uninitialize(priv->hal_handler);
     }
 
     /* 清应用层通道配置缓存，强制 wake 后业务侧重新 channel_setup() */
@@ -423,13 +458,13 @@ static int32_t arcs_adc_pm_prepare_suspend(void *ctx)
         priv->channel_configs[i].configured = false;
     }
 
-    return 0;
+    return ret;
 }
 
 static int32_t arcs_adc_pm_resume_restore(void *ctx)
 {
     lisa_adc_priv_t *priv = (lisa_adc_priv_t *)ctx;
-    if (priv == NULL) {
+    if (priv == NULL || priv->destroying) {
         return -1;
     }
     return arcs_adc_init_hw(priv);
@@ -445,7 +480,7 @@ static const lisa_pm_system_ops_t arcs_adc_pm_ops = {
 /* ===== 设备注册 ===== */
 
 
-LISA_DEVICE_REGISTER(adc0, &arcs_adc_api, &adc0_priv, NULL, arcs_adc0_init, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
+LISA_DEVICE_REGISTER_DEINIT(adc0, &arcs_adc_api, &adc0_priv, NULL, arcs_adc0_init, arcs_adc0_deinit, LISA_DEVICE_LEVEL_NORMAL, LISA_DEVICE_PRIORITY_NORMAL);
 #if CONFIG_LISA_PM
 LISA_DEVICE_PM_ATTACH(adc0, &arcs_adc_pm_ops, NULL, &adc0_priv);
 #endif

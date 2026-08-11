@@ -10,6 +10,7 @@
  */
 #include "arcs_ap.h"
 #include "bt_config.h"
+#include "ClockManager.h"
 
 /*
  * LOCAL FUNCTIONS DECLARATION
@@ -24,6 +25,13 @@ extern void lsble_single_isr(void);  // TODO: Change the name
 #endif
 
 extern void lsip_rccali_irq_handle(void);
+
+static void bt_rccali_done(uint32_t result, uint8_t length)
+{
+    (void)result;
+    (void)length;
+    lsip_rccali_irq_handle();
+}
 /*
  * GLOBAL VARIABLES
  ****************************************************************************************
@@ -79,8 +87,8 @@ void lsip_int_enable(void)
 #elif (BT_EMB_PRESENT)
 #endif
 //#if (LS_RC_CLOCK_MOD == 3)
-    register_ISR(IRQ_RCCAL_DONE_VECTOR, lsip_rccali_irq_handle, NULL);
-    enable_IRQ(IRQ_RCCAL_DONE_VECTOR);
+    HAL_CRM_Rc32kCaliSubscribe(HAL_CRM_RCCALI_CLIENT_BT,
+                               bt_rccali_done);
 //#endif
 
     ECLIC_SetLevelIRQ(IRQ_BT_VECTOR, 1);
