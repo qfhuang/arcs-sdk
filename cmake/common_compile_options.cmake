@@ -35,6 +35,20 @@ if (CONFIG_COMPILE_OPTION_WARNING_DISABLE)
 endif()
 
 option(ENABLE_DEBUG_PATH "Enable debug path info" ON)
+option(ENABLE_FILE_BASENAME "Make __FILE__ expand to basename only" OFF)
+
+if (ENABLE_FILE_BASENAME)
+    set(
+        FILE_BASENAME_OVERRIDE_HEADER
+        "${CMAKE_CURRENT_LIST_DIR}/file_basename_override.h"
+    )
+
+    add_compile_options(
+        "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include \"${FILE_BASENAME_OVERRIDE_HEADER}\">"
+    )
+
+    message(STATUS "__FILE__ basename override is ON")
+endif()
 
 add_compile_options(-MMD)
 add_compile_options(-Wno-comment)
@@ -64,4 +78,3 @@ else()
         add_compile_options("-ffile-prefix-map=$ENV{NUCLEI_TOOLCHAIN_PATH}=/toolchain")
     endif()
 endif()
-
