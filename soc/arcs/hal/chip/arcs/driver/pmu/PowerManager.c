@@ -75,6 +75,19 @@ uint32_t HAL_PMU_GetAonWatchdogResetCause(void)
 
 
 /**
+ * @brief Get the enabled wake-up cause bitmask.
+ *
+ * The AON wake-up status is latched independently of the current source
+ * enable state.  Only the intersection represents a valid enabled wake-up
+ * source for the current PM operation.
+ */
+uint32_t HAL_PMU_GetWakeUpCauseMask(void)
+{
+    return IP_AON_CTRL->REG_WAKEUP_ISR.all &
+           IP_AON_CTRL->REG_WAKEUP_ENABLE.all;
+}
+
+/**
  * @brief Get the wake-up cause.
  *
  * This function checks the PMU wake-up source register and returns the first
@@ -84,7 +97,7 @@ uint32_t HAL_PMU_GetAonWatchdogResetCause(void)
  *         Returns PMU_WAKEUP_NONE if no source is found.
  */
 pmu_wakeupsrc_t HAL_PMU_GetWakeUpCause(void){
-	uint32_t wakeupCause = IP_AON_CTRL->REG_WAKEUP_ISR.all;
+	uint32_t wakeupCause = HAL_PMU_GetWakeUpCauseMask();
 
 	if(wakeupCause != 0) {
 	    for (pmu_wakeupsrc_t src = PMU_WAKEUP_TIMER; src <= PMU_WAKEUP_GPIOB_09; src++) {

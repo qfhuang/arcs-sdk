@@ -248,10 +248,21 @@ uint32_t HAL_PMU_GetAonWatchdogResetCause(void);
 
 
 /**
+ * @brief Get the enabled wake-up cause bitmask.
+ *
+ * Only wake-up status bits whose sources are currently enabled are returned.
+ * This filters stale or masked status bits from the latched AON wake-up
+ * interrupt register.
+ *
+ * @return Enabled wake-up sources using the bit positions from pmu_wakeupsrc_t.
+ */
+uint32_t HAL_PMU_GetWakeUpCauseMask(void);
+
+/**
  * @brief Get the wake-up cause.
  *
- * This function checks the PMU wake-up source register and returns the first
- * set wake-up source it finds.
+ * This function checks the enabled PMU wake-up sources and returns the first
+ * set source it finds.
  *
  * @return The wake-up source as defined in pmu_wakeupsrc_t.
  *         Returns PMU_WAKEUP_NONE if no source is found.

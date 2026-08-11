@@ -134,7 +134,7 @@ static int32_t lisa_pm_porting_arcs_get_wakeup_gpio_index(void)
 
 static lisa_pm_wakeup_cause_t lisa_pm_porting_arcs_get_wakeup_cause(void)
 {
-    uint32_t raw_cause = IP_AON_CTRL->REG_WAKEUP_ISR.all;
+    uint32_t raw_cause = HAL_PMU_GetWakeUpCauseMask();
     lisa_pm_wakeup_cause_t cause = lisa_pm_porting_arcs_map_wakeup_cause(raw_cause);
 
     s_boot_wakeup_gpio_index = lisa_pm_porting_arcs_map_wakeup_gpio_index(raw_cause);

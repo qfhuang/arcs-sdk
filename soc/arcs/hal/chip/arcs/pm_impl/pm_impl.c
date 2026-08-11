@@ -609,13 +609,13 @@ static int32_t pm_can_sleep(uint32_t *config_generation)
 static uint32_t pm_get_wakeup_cause(void)
 {
 #if (CONFIG_CORE_NUM == 1)
-    *pm_env.last_wakeup_cause = IP_AON_CTRL->REG_WAKEUP_ISR.all;
+    *pm_env.last_wakeup_cause = HAL_PMU_GetWakeUpCauseMask();
 #else
 #if !PM_CORE_PRIMARY
     if (amp_app_status_get(AMP_APP_STATUS_VRTC_ALERT))
         return PMU_WAKEUP_TIMER;
 #else
-    *pm_env.last_wakeup_cause = IP_AON_CTRL->REG_WAKEUP_ISR.all;
+    *pm_env.last_wakeup_cause = HAL_PMU_GetWakeUpCauseMask();
 #endif
 #endif
     return *pm_env.last_wakeup_cause;
