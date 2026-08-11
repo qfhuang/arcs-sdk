@@ -14,7 +14,7 @@ config AVI_PLAYER_MJPEG_POOL
 
 config AVI_PLAYER_MJPEG_POOL_SLOTS
 	int "MJPEG pool slot count"
-	range 1 8
+	range 1 16
 	default 2
 	depends on AVI_PLAYER_MJPEG_POOL
 

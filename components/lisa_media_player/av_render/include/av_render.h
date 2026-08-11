@@ -225,6 +225,14 @@ int av_render_close(av_render_t *render);
 
 int av_render_reset(av_render_t *render);
 
+/*
+ * Reset only the audio synchronization clock. Queued audio/video buffers are
+ * left untouched, and the next successfully rendered audio frame establishes
+ * a new clock base. This is intended for an external pause that stops media
+ * time while retaining the decoder session.
+ */
+int av_render_reset_sync_clock(av_render_t *render);
+
 int av_render_add_video_stream(av_render_t *render, const av_render_video_stream_info_t *info);
 int av_render_add_audio_stream(av_render_t *render, const av_render_audio_stream_info_t *info);
 int av_render_get_audio_stream_info(av_render_t *render, av_render_audio_stream_info_t *info);

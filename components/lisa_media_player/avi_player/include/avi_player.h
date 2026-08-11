@@ -91,6 +91,8 @@ int avi_player_pause(avi_player_ctrl_t *ctrl);
 
 /**
  * @brief Resume playback.
+ *
+ * The audio synchronization clock is rebased before queued playback resumes.
  */
 int avi_player_resume(avi_player_ctrl_t *ctrl);
 

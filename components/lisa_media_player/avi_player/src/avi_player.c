@@ -27,6 +27,8 @@
 struct avi_player_ctrl {
     lisa_mutex_t *lock;
     lisa_semaphore_t *resume_sem;
+    /* Bound only while a play_* call owns the render instance. */
+    av_render_t *render;
     bool paused;
     bool stop;
     uint32_t duration_ms;
@@ -89,11 +91,17 @@ int avi_player_resume(avi_player_ctrl_t *ctrl)
     if (!ctrl || !ctrl->lock || !ctrl->resume_sem) {
         return -EINVAL;
     }
+    int ret = 0;
     lisa_mutex_lock(ctrl->lock, LISA_WAIT_FOREVER);
     ctrl->paused = false;
+    if (ctrl->render != NULL) {
+        /* The play exit path uses this lock before unbinding the render. */
+        ret = av_render_reset_sync_clock(ctrl->render);
+    }
     lisa_mutex_unlock(ctrl->lock);
+
     (void)lisa_semaphore_give(ctrl->resume_sem);
-    return 0;
+    return ret;
 }
 
 int avi_player_stop(avi_player_ctrl_t *ctrl)
@@ -238,7 +246,16 @@ static void heap_free_cb(void *data, void *user)
  */
 #define AVI_POOL_MAX_SLOTS 16
 
+typedef enum {
+    AVI_POOL_INIT_UNINITIALIZED = 0,
+    AVI_POOL_INIT_IN_PROGRESS,
+    AVI_POOL_INIT_READY,
+    AVI_POOL_INIT_DISABLED,
+} avi_pool_init_state_t;
+
 typedef struct {
+    /* init_state publishes lock/buffer fields before other threads use them. */
+    volatile uint32_t init_state;
     lisa_mutex_t *lock;
     uint8_t *buf[AVI_POOL_MAX_SLOTS];
     bool used[AVI_POOL_MAX_SLOTS];
@@ -247,6 +264,59 @@ typedef struct {
     bool inited;
     bool disabled;
 } avi_fixed_pool_t;
+
+#if defined(CONFIG_AVI_PLAYER_MJPEG_POOL) || defined(CONFIG_AVI_PLAYER_AUDIO_POOL)
+static bool avi_pool_init_begin(avi_fixed_pool_t *pool)
+{
+    uint32_t state;
+    uint32_t expected;
+
+    state = __atomic_load_n(&pool->init_state, __ATOMIC_ACQUIRE);
+    if (state == AVI_POOL_INIT_READY || state == AVI_POOL_INIT_DISABLED) {
+        return false;
+    }
+
+    expected = AVI_POOL_INIT_UNINITIALIZED;
+    if (__atomic_compare_exchange_n(&pool->init_state, &expected,
+                                    AVI_POOL_INIT_IN_PROGRESS, false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return true;
+    }
+
+    /* Wait for the owner to publish READY or DISABLED before falling back. */
+    while (__atomic_load_n(&pool->init_state, __ATOMIC_ACQUIRE) ==
+           AVI_POOL_INIT_IN_PROGRESS) {
+        (void)lisa_thread_mdelay(1);
+    }
+    return false;
+}
+
+static void avi_pool_disable(avi_fixed_pool_t *pool)
+{
+    for (uint32_t i = 0; i < pool->slots; i++) {
+        if (pool->buf[i]) {
+            lisa_mem_free(pool->buf[i]);
+            pool->buf[i] = NULL;
+        }
+        pool->used[i] = false;
+    }
+    if (pool->lock) {
+        lisa_mutex_delete(pool->lock);
+        pool->lock = NULL;
+    }
+    pool->inited = false;
+    pool->disabled = true;
+    __atomic_store_n(&pool->init_state, AVI_POOL_INIT_DISABLED,
+                     __ATOMIC_RELEASE);
+}
+
+static void avi_pool_init_ready(avi_fixed_pool_t *pool)
+{
+    pool->inited = true;
+    __atomic_store_n(&pool->init_state, AVI_POOL_INIT_READY,
+                     __ATOMIC_RELEASE);
+}
+#endif
 
 #if defined(CONFIG_AVI_PLAYER_MJPEG_POOL)
 static avi_fixed_pool_t s_mjpeg_pool;
@@ -268,13 +338,13 @@ static void mjpeg_pool_free_cb(void *data, void *user)
 
 static void mjpeg_pool_init_if_needed(void)
 {
-    if (s_mjpeg_pool.inited || s_mjpeg_pool.disabled) {
+    if (!avi_pool_init_begin(&s_mjpeg_pool)) {
         return;
     }
 
     s_mjpeg_pool.lock = lisa_mutex_create();
     if (!s_mjpeg_pool.lock) {
-        s_mjpeg_pool.disabled = true;
+        avi_pool_disable(&s_mjpeg_pool);
         return;
     }
 
@@ -296,12 +366,12 @@ static void mjpeg_pool_init_if_needed(void)
         s_mjpeg_pool.buf[i] = (uint8_t *)lisa_mem_alloc(s_mjpeg_pool.slot_bytes);
         s_mjpeg_pool.used[i] = false;
         if (!s_mjpeg_pool.buf[i]) {
-            s_mjpeg_pool.disabled = true;
-            break;
+            avi_pool_disable(&s_mjpeg_pool);
+            return;
         }
     }
 
-    s_mjpeg_pool.inited = true;
+    avi_pool_init_ready(&s_mjpeg_pool);
 }
 
 static uint8_t *mjpeg_alloc(size_t size, av_render_free_fn_t *out_free_fn, void **out_free_user)
@@ -377,23 +447,6 @@ static avi_fixed_pool_t s_audio_pool;
 #define AVI_AUDIO_POOL_PACKET_HEADROOM 128U
 #define AVI_AUDIO_POOL_SLOT_BYTES_MAX  65536U
 
-static void audio_pool_disable(void)
-{
-    for (uint32_t i = 0; i < s_audio_pool.slots; i++) {
-        if (s_audio_pool.buf[i]) {
-            lisa_mem_free(s_audio_pool.buf[i]);
-            s_audio_pool.buf[i] = NULL;
-        }
-        s_audio_pool.used[i] = false;
-    }
-    if (s_audio_pool.lock) {
-        lisa_mutex_delete(s_audio_pool.lock);
-        s_audio_pool.lock = NULL;
-    }
-    s_audio_pool.inited = false;
-    s_audio_pool.disabled = true;
-}
-
 static void audio_pool_free_cb(void *data, void *user)
 {
     (void)data;
@@ -411,13 +464,13 @@ static void audio_pool_free_cb(void *data, void *user)
 
 static void audio_pool_init_if_needed(size_t first_packet_size)
 {
-    if (s_audio_pool.inited || s_audio_pool.disabled) {
+    if (!avi_pool_init_begin(&s_audio_pool)) {
         return;
     }
 
     s_audio_pool.lock = lisa_mutex_create();
     if (!s_audio_pool.lock) {
-        s_audio_pool.disabled = true;
+        avi_pool_disable(&s_audio_pool);
         return;
     }
 
@@ -448,12 +501,12 @@ static void audio_pool_init_if_needed(size_t first_packet_size)
         s_audio_pool.buf[i] = (uint8_t *)lisa_mem_alloc(s_audio_pool.slot_bytes);
         s_audio_pool.used[i] = false;
         if (!s_audio_pool.buf[i]) {
-            audio_pool_disable();
+            avi_pool_disable(&s_audio_pool);
             return;
         }
     }
 
-    s_audio_pool.inited = true;
+    avi_pool_init_ready(&s_audio_pool);
 }
 
 static uint8_t *audio_alloc(size_t size, av_render_free_fn_t *out_free_fn, void **out_free_user)
@@ -724,10 +777,10 @@ static int seek_to_start_position(avi_io_t *io,
     return 0;
 }
 
-static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
-                                      uint32_t max_frames,
-                                      uint32_t start_position_ms,
-                                      avi_player_ctrl_t *ctrl)
+static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
+                                           uint32_t max_frames,
+                                           uint32_t start_position_ms,
+                                           avi_player_ctrl_t *ctrl)
 {
     if (!io || !render) {
         return -EINVAL;
@@ -1789,6 +1842,30 @@ static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
                   (unsigned long long)elapsed_ms);
     }
 
+    return ret;
+}
+
+static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
+                                      uint32_t max_frames,
+                                      uint32_t start_position_ms,
+                                      avi_player_ctrl_t *ctrl)
+{
+    if (ctrl != NULL) {
+        lisa_mutex_lock(ctrl->lock, LISA_WAIT_FOREVER);
+        ctrl->render = render;
+        lisa_mutex_unlock(ctrl->lock);
+    }
+
+    int ret = avi_player_play_io_from_ex_impl(io, render, max_frames,
+                                              start_position_ms, ctrl);
+
+    if (ctrl != NULL) {
+        lisa_mutex_lock(ctrl->lock, LISA_WAIT_FOREVER);
+        if (ctrl->render == render) {
+            ctrl->render = NULL;
+        }
+        lisa_mutex_unlock(ctrl->lock);
+    }
     return ret;
 }
 
