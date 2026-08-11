@@ -426,6 +426,92 @@ static void test_duplicate_off_and_stale_callbacks_are_idempotent(void)
     test_end();
 }
 
+static void test_seek_gate_preserves_reference_and_is_idempotent(void)
+{
+    CHECK(test_begin() == 0);
+    CHECK(pa_manager_control(1, 0) == 0);
+
+    CHECK(pa_manager_seek_gate_begin() == 0);
+    CHECK(pa_manager_seek_gate_begin() == 0);
+    CHECK(pa_manager_get_ref_count() == 1);
+    CHECK(pa_manager_get_state() == 0);
+    CHECK(s_fake.pa_off_calls == 1);
+
+    CHECK(pa_manager_seek_gate_resume() == 0);
+    CHECK(pa_manager_seek_gate_resume() == 0);
+    CHECK(pa_manager_get_ref_count() == 1);
+    CHECK(pa_manager_get_state() == 1);
+    CHECK(s_fake.pa_on_calls == 2);
+    test_end();
+}
+
+static void test_seek_gate_resume_does_not_reopen_after_final_release(void)
+{
+    CHECK(test_begin() == 0);
+    CHECK(pa_manager_control(1, 0) == 0);
+    CHECK(pa_manager_seek_gate_begin() == 0);
+
+    CHECK(pa_manager_control(0, 0) == 0);
+    CHECK(pa_manager_get_ref_count() == 0);
+    CHECK(pa_manager_seek_gate_resume() == 0);
+    CHECK(pa_manager_get_state() == 0);
+    CHECK(s_fake.pa_on_calls == 1);
+    test_end();
+}
+
+static void test_final_release_clears_seek_gate_for_next_playback(void)
+{
+    CHECK(test_begin() == 0);
+    CHECK(pa_manager_control(1, 0) == 0);
+    CHECK(pa_manager_seek_gate_begin() == 0);
+    CHECK(pa_manager_control(0, 0) == 0);
+
+    CHECK(pa_manager_control(1, 0) == 0);
+    CHECK(pa_manager_get_ref_count() == 1);
+    CHECK(pa_manager_get_state() == 1);
+    CHECK(s_fake.pa_on_calls == 2);
+    test_end();
+}
+
+static void test_seek_gate_defers_new_reference_until_resume(void)
+{
+    CHECK(test_begin() == 0);
+    CHECK(pa_manager_seek_gate_begin() == 0);
+
+    CHECK(pa_manager_control(1, 0) == 0);
+    CHECK(pa_manager_get_ref_count() == 1);
+    CHECK(pa_manager_get_state() == 0);
+    CHECK(s_fake.pa_on_calls == 0);
+
+    CHECK(pa_manager_seek_gate_resume() == 0);
+    CHECK(pa_manager_get_state() == 1);
+    CHECK(s_fake.pa_on_calls == 1);
+    test_end();
+}
+
+static void test_seek_gate_hardware_failures_remain_retryable(void)
+{
+    CHECK(test_begin() == 0);
+    CHECK(pa_manager_control(1, 0) == 0);
+
+    s_fake.pa_off_fail = true;
+    CHECK(pa_manager_seek_gate_begin() != 0);
+    CHECK(pa_manager_get_ref_count() == 1);
+    CHECK(pa_manager_get_state() == 1);
+
+    s_fake.pa_off_fail = false;
+    CHECK(pa_manager_seek_gate_begin() == 0);
+    s_fake.pa_on_fail = true;
+    CHECK(pa_manager_seek_gate_resume() != 0);
+    CHECK(pa_manager_get_ref_count() == 1);
+    CHECK(pa_manager_get_state() == 0);
+
+    s_fake.pa_on_fail = false;
+    CHECK(pa_manager_seek_gate_resume() == 0);
+    CHECK(pa_manager_get_state() == 1);
+    test_end();
+}
+
 void setUp(void)
 {
     pa_manager_deinit();
@@ -454,5 +540,10 @@ int main(void)
     RUN_TEST(test_delayed_gpio_failure_keeps_state_on, __LINE__);
     RUN_TEST(test_deadline_is_safe_across_32_bit_tick_wrap, __LINE__);
     RUN_TEST(test_duplicate_off_and_stale_callbacks_are_idempotent, __LINE__);
+    RUN_TEST(test_seek_gate_preserves_reference_and_is_idempotent, __LINE__);
+    RUN_TEST(test_seek_gate_resume_does_not_reopen_after_final_release, __LINE__);
+    RUN_TEST(test_final_release_clears_seek_gate_for_next_playback, __LINE__);
+    RUN_TEST(test_seek_gate_defers_new_reference_until_resume, __LINE__);
+    RUN_TEST(test_seek_gate_hardware_failures_remain_retryable, __LINE__);
     return UnityEnd();
 }

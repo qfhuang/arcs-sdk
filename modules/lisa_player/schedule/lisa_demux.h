@@ -53,6 +53,8 @@ typedef struct lisa_demux_t {
 	bool m_will_stop;
 	// Will exit demux
 	bool m_will_exit;
+	// Seek 期间拒绝旧位置的在途数据回调
+	volatile bool m_drop_data;
 } lisa_demux_t;
 
 /**
@@ -113,6 +115,9 @@ int lisa_demux_mark_stop(lisa_demux_t *h, bool will_stop);
  * @return -1 中断失败
  */
 int lisa_demux_data_interrupt(lisa_demux_t *h, bool will_exit);
+
+/** Seek 清队列前开启，demux 线程执行目标 seek 时自动关闭。 */
+int lisa_demux_drop_data_for_seek(lisa_demux_t *h);
 
 /**
  * @brief 退出数据链路

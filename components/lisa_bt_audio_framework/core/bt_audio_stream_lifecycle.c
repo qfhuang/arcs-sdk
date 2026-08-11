@@ -177,3 +177,33 @@ void bt_audio_stream_lifecycle_wait_idle(bt_audio_stream_lifecycle_t *lc)
         vTaskDelay(delay_ticks);
     }
 }
+
+bool bt_audio_stream_lifecycle_wait_idle_timeout(bt_audio_stream_lifecycle_t *lc,
+                                                 uint32_t timeout_ms)
+{
+    TickType_t start_tick = xTaskGetTickCount();
+    TickType_t timeout_ticks = pdMS_TO_TICKS(timeout_ms);
+    TickType_t delay_ticks = pdMS_TO_TICKS(1);
+
+    if (delay_ticks == 0) {
+        delay_ticks = 1;
+    }
+
+    for (;;) {
+        uint32_t active_ops;
+
+        if (!bt_audio_stream_lifecycle_lock(lc)) {
+            return false;
+        }
+        active_ops = lc->active_ops;
+        bt_audio_stream_lifecycle_unlock(lc);
+        if (active_ops == 0) {
+            return true;
+        }
+        if (timeout_ms == 0 ||
+            xTaskGetTickCount() - start_tick >= timeout_ticks) {
+            return false;
+        }
+        vTaskDelay(delay_ticks);
+    }
+}

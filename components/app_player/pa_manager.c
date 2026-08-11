@@ -25,6 +25,7 @@ typedef struct {
     uint32_t delayed_off_issued_ms;   /* 使用无符号差值处理 32 位 tick 回绕 */
     uint32_t delayed_off_delay_ms;
     int ref_count; /* 引用计数: 记录有多少实例正在使用PA */
+    bool seek_gated; /* Seek 期间临时关闭硬件，不改变引用所有权 */
 } pa_manager_t;
 
 static pa_manager_t *s_pa_mgr = NULL;
@@ -166,6 +167,7 @@ int pa_manager_init(const pa_manager_config_t *config)
     s_pa_mgr->delayed_off_issued_ms = 0U;
     s_pa_mgr->delayed_off_delay_ms = 0U;
     s_pa_mgr->ref_count = 0; /* 初始引用计数为0 */
+    s_pa_mgr->seek_gated = false;
 
     /* 创建互斥锁 */
     s_pa_mgr->mutex = lisa_mutex_create();
@@ -224,7 +226,8 @@ int pa_manager_control(int onoff, uint32_t delay_ms)
         }
 
         /* 只在首次开启时真正打开PA */
-        if (s_pa_mgr->ref_count == 1 && s_pa_mgr->current_state != 1) {
+        if (s_pa_mgr->ref_count == 1 && s_pa_mgr->current_state != 1 &&
+            !s_pa_mgr->seek_gated) {
             int ret = s_pa_mgr->ctrl_callback != NULL ? s_pa_mgr->ctrl_callback(1) : -1;
 
             if (ret == 0) {
@@ -252,6 +255,10 @@ int pa_manager_control(int onoff, uint32_t delay_ms)
                   __builtin_return_address(0));
 
         if (s_pa_mgr->ref_count == 0) {
+            if (s_pa_mgr->seek_gated) {
+                s_pa_mgr->seek_gated = false;
+                LISA_LOGI(TAG, "Seek PA gate cleared by final release");
+            }
             if (delay_ms == 0) {
                 s_pa_mgr->delayed_off_pending = false;
                 (void)pa_timer_stop_locked("immediate PA OFF");
@@ -272,6 +279,68 @@ int pa_manager_control(int onoff, uint32_t delay_ms)
         }
     }
 
+    lisa_mutex_unlock(s_pa_mgr->mutex);
+    return 0;
+}
+
+int pa_manager_seek_gate_begin(void)
+{
+    int ret = 0;
+
+    if (!s_pa_mgr) {
+        LISA_LOGE(TAG, "PA manager not initialized");
+        return -1;
+    }
+
+    lisa_mutex_lock(s_pa_mgr->mutex, LISA_OS_WAIT_FOREVER);
+    if (s_pa_mgr->seek_gated) {
+        lisa_mutex_unlock(s_pa_mgr->mutex);
+        return 0;
+    }
+
+    if (s_pa_mgr->current_state == 1) {
+        ret = s_pa_mgr->ctrl_callback != NULL ? s_pa_mgr->ctrl_callback(0) : -1;
+        if (ret != 0) {
+            LISA_LOGE(TAG, "Seek gate PA OFF failed: %d", ret);
+            lisa_mutex_unlock(s_pa_mgr->mutex);
+            return ret;
+        }
+        s_pa_mgr->current_state = 0;
+        LISA_LOGI(TAG, "PA gated OFF for Seek (ref_count=%d)", s_pa_mgr->ref_count);
+    }
+
+    s_pa_mgr->seek_gated = true;
+    lisa_mutex_unlock(s_pa_mgr->mutex);
+    return 0;
+}
+
+int pa_manager_seek_gate_resume(void)
+{
+    int ret = 0;
+
+    if (!s_pa_mgr) {
+        LISA_LOGE(TAG, "PA manager not initialized");
+        return -1;
+    }
+
+    lisa_mutex_lock(s_pa_mgr->mutex, LISA_OS_WAIT_FOREVER);
+    if (!s_pa_mgr->seek_gated) {
+        lisa_mutex_unlock(s_pa_mgr->mutex);
+        return 0;
+    }
+
+    if (s_pa_mgr->ref_count > 0 && s_pa_mgr->current_state != 1) {
+        ret = s_pa_mgr->ctrl_callback != NULL ? s_pa_mgr->ctrl_callback(1) : -1;
+        if (ret != 0) {
+            LISA_LOGE(TAG, "Seek gate PA resume failed: %d", ret);
+            lisa_mutex_unlock(s_pa_mgr->mutex);
+            return ret;
+        }
+        s_pa_mgr->current_state = 1;
+        LISA_LOGI(TAG, "PA resumed after Seek (ref_count=%d)", s_pa_mgr->ref_count);
+    }
+
+    s_pa_mgr->seek_gated = false;
     lisa_mutex_unlock(s_pa_mgr->mutex);
     return 0;
 }

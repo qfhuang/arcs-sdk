@@ -7,9 +7,13 @@
 #include "lisa_thread.h"
 #include "lisa_typedef.h"
 #include "lisa_semaphore.h"
+#include "arcs_track_fade.h"
 #include "schedule/track/platform_track.h"
 
 #define TAG "arcs-track"
+
+extern void audio_play_send_pcm(char *data, int size);
+extern int audio_play_reset_for_seek(uint32_t fade_out_ms);
 
 // pcm play thread name
 #define ARCS_TRACK_THREAD_NAME ("pcm_play")
@@ -47,6 +51,7 @@ typedef struct arcs_track_ctx {
 	bool wait_stop;
 	// send buffer
 	uint8_t *buffer;
+	lisa_thread_t *thread;
 	// ring buffer
 	uint8_t *bufaddr;
 	// ring buffer handle
@@ -55,10 +60,19 @@ typedef struct arcs_track_ctx {
 	bool running;
 	// wait stop sem
 	lisa_semaphore_t *wait_stop_sem;
+	lisa_semaphore_t *flush_sem;
 	// stop lock
 	lisa_mutex_t *stop_lock;
+	lisa_mutex_t *ring_lock;
 	// Max size when play
 	uint32_t play_buf_max_size;
+	uint32_t configured_play_buf_max_size;
+	uint32_t sample_rate;
+	volatile uint32_t generation;
+	volatile uint32_t flushed_generation;
+	int flush_result;
+	uint32_t fade_in_samples;
+	uint32_t fade_in_samples_left;
 } arcs_track_ctx;
 
 #define ARCS_DAC_USE_LITE_DAC 	(0)
@@ -77,6 +91,9 @@ typedef struct arcs_track_ctx {
 #define ARCS_DEFAULT_ONE_FRAME_SIZE 		(512)
 #define ARCS_TRACK_DEFAULT_SAMPLERATE 		(16000)
 #define ARCS_TRACK_DEFAULT_SAMPLERATE_ENUM 	(0)
+#define ARCS_TRACK_SEEK_FADE_OUT_MS 		(10U)
+#define ARCS_TRACK_SEEK_FADE_IN_MS 		(10U)
+#define ARCS_TRACK_FLUSH_TIMEOUT_MS 		(3000)
 /**
  * 返回采样率
  */
@@ -101,6 +118,7 @@ static void __arcs_module_start(arcs_track_ctx *ctx)
 	if (!ctx->has_start) {
 		LISA_PLY_LOGD(TAG, "ARCS track ready start");
 		ctx->has_start = true;
+		ctx->play_buf_max_size = ctx->configured_play_buf_max_size;
 	}
 }
 
@@ -118,6 +136,29 @@ static void __arcs_module_stop(arcs_track_ctx *ctx)
 	}
 }
 
+static void __arcs_ring_clear(arcs_track_ctx *ctx)
+{
+	lisa_mutex_lock(ctx->ring_lock, LISA_OS_WAIT_FOREVER);
+	ring_buffer_clear(ctx->ringbuf);
+	lisa_mutex_unlock(ctx->ring_lock);
+}
+
+static bool __arcs_ring_put_if_current(arcs_track_ctx *ctx, uint32_t generation,
+		const uint8_t *pcm, int len)
+{
+	bool accepted = false;
+
+	lisa_mutex_lock(ctx->ring_lock, LISA_OS_WAIT_FOREVER);
+	if (!ctx->wait_stop &&
+		generation == __atomic_load_n(&ctx->generation, __ATOMIC_ACQUIRE) &&
+		generation == __atomic_load_n(&ctx->flushed_generation, __ATOMIC_ACQUIRE)) {
+		ring_buffer_put(ctx->ringbuf, (uint8_t *)pcm, len);
+		accepted = true;
+	}
+	lisa_mutex_unlock(ctx->ring_lock);
+	return accepted;
+}
+
 /**
  * @brief 	停止并重置
  * @param  	ctx		context
@@ -129,9 +170,26 @@ static void __arcs_logic_stop(arcs_track_ctx *ctx)
 	// Reset flag
 	ctx->wait_stop = false;
 	// Clear RingBuffer
-	ring_buffer_clear(ctx->ringbuf);
+	__arcs_ring_clear(ctx);
 	// Give wait sem
 	lisa_semaphore_give(ctx->wait_stop_sem);
+}
+
+static void __arcs_apply_fade_in(arcs_track_ctx *ctx, int bytes)
+{
+	uint32_t count;
+	uint32_t done;
+
+	if (ctx == NULL || bytes <= 0 || ctx->fade_in_samples_left == 0U ||
+		ctx->fade_in_samples == 0U) {
+		return;
+	}
+
+	count = (uint32_t)bytes / sizeof(int16_t);
+	done = ctx->fade_in_samples - ctx->fade_in_samples_left;
+	count = arcs_track_apply_fade_in((int16_t *)ctx->buffer, count,
+			ctx->fade_in_samples, done);
+	ctx->fade_in_samples_left -= count;
 }
 
 /**
@@ -148,9 +206,30 @@ static void __arcs_pcm_play_td(void *arg)
 	int rlen = 0;
 	int w_ret = 0;
 	while (ctx->running) {
+		uint32_t generation = __atomic_load_n(&ctx->generation, __ATOMIC_ACQUIRE);
+		if (generation !=
+			__atomic_load_n(&ctx->flushed_generation, __ATOMIC_ACQUIRE)) {
+			__arcs_module_stop(ctx);
+			ctx->flush_result =
+				audio_play_reset_for_seek(ARCS_TRACK_SEEK_FADE_OUT_MS);
+			lisa_mutex_lock(ctx->ring_lock, LISA_OS_WAIT_FOREVER);
+			ring_buffer_clear(ctx->ringbuf);
+			memset(ctx->buffer, 0, ctx->play_cfg.one_frame_size);
+			ctx->play_buf_max_size = arcs_track_seek_prebuffer_bytes(
+					ctx->configured_play_buf_max_size,
+					ctx->play_cfg.two_frame_size);
+			ctx->fade_in_samples = arcs_track_fade_samples(ctx->sample_rate,
+					ARCS_TRACK_SEEK_FADE_IN_MS);
+			ctx->fade_in_samples_left = ctx->fade_in_samples;
+			__atomic_store_n(&ctx->flushed_generation, generation, __ATOMIC_RELEASE);
+			lisa_mutex_unlock(ctx->ring_lock);
+			lisa_semaphore_give(ctx->flush_sem);
+			continue;
+		}
+
 		remain_len = ring_buffer_len(ctx->ringbuf);
 
-		if (remain_len > ctx->play_buf_max_size) {
+		if (remain_len >= ctx->play_buf_max_size) {
 			// Start Module
 			__arcs_module_start(ctx);
 		}
@@ -165,6 +244,7 @@ static void __arcs_pcm_play_td(void *arg)
 		}
 
 		if (ctx->has_start) {
+			rlen = 0;
 			if (remain_len >= play_cfg->one_frame_size) {
 				rlen = ring_buffer_get(ctx->ringbuf, ctx->buffer, play_cfg->one_frame_size);
 				if (rlen < play_cfg->one_frame_size) {
@@ -201,6 +281,8 @@ static void __arcs_pcm_play_td(void *arg)
 				LISA_PLY_LOGE(TAG, "unknow error!!!");
 			}
 
+			__arcs_apply_fade_in(ctx, rlen);
+
 			// Send PCM Data to CP
 			// LISA_PLY_LOGV(TAG, "send pcm s");
 		#if ARCS_DAC_USE_LITE_DAC
@@ -212,7 +294,6 @@ static void __arcs_pcm_play_td(void *arg)
 			}
 		#else
 			#if ARCS_DACE_USE_AP_DAC
-				extern void audio_play_send_pcm(char *data, int size);
 				audio_play_send_pcm((char *)ctx->buffer, play_cfg->one_frame_size);
 				#if ARCS_DAC_SYNC_AUDIO_PLAY
 				w_ret = play_cfg->one_frame_size;
@@ -323,6 +404,18 @@ int arcs_track_init(struct audio_track_s *h, dev_config_t *out_cfg)
 	if(!ctx->stop_lock) {
 		goto ERR_INIT;
 	}
+	ctx->ring_lock = lisa_mutex_create();
+	if(!ctx->ring_lock) {
+		goto ERR_INIT;
+	}
+	ctx->flush_sem = lisa_semaphore_create(1);
+	if(!ctx->flush_sem) {
+		goto ERR_INIT;
+	}
+
+	ctx->play_buf_max_size = ctx->play_cfg.play_size;
+	ctx->configured_play_buf_max_size = ctx->play_cfg.play_size;
+	ctx->sample_rate = (uint32_t)samplerate;
 
 	// create pcm play thread
 	ctx->running = true;
@@ -331,9 +424,11 @@ int arcs_track_init(struct audio_track_s *h, dev_config_t *out_cfg)
 			.priority = ARCS_TRACK_THREAD_PRIO,
 			.stack_size = ARCS_TRACK_THREAD_STACK_SIZE,
 	};
-	lisa_thread_create(&attr, __arcs_pcm_play_td, ctx);
-
-	ctx->play_buf_max_size = ctx->play_cfg.play_size;
+	ctx->thread = lisa_thread_create(&attr, __arcs_pcm_play_td, ctx);
+	if (ctx->thread == NULL) {
+		ctx->running = false;
+		goto ERR_INIT;
+	}
 
 	// assign out param
 	out_cfg->sample_rate = samplerate;
@@ -351,6 +446,8 @@ ERR_INIT:
 		if (ctx->bufaddr) lisa_mem_sram_free(ctx->bufaddr);
 		if (ctx->wait_stop_sem) lisa_semaphore_delete(ctx->wait_stop_sem);
 		if (ctx->stop_lock) lisa_mutex_delete(ctx->stop_lock);
+		if (ctx->ring_lock) lisa_mutex_delete(ctx->ring_lock);
+		if (ctx->flush_sem) lisa_semaphore_delete(ctx->flush_sem);
 		lisa_mem_sram_free(ctx);
 	}
 	LISA_PLY_LOGE(TAG, "arcs_track_init failed");
@@ -377,11 +474,14 @@ int arcs_track_uninit(struct audio_track_s *h)
 	if (ctx->bufaddr) lisa_mem_sram_free(ctx->bufaddr);
 	if (ctx->wait_stop_sem) lisa_semaphore_delete(ctx->wait_stop_sem);
 	if (ctx->stop_lock) lisa_mutex_delete(ctx->stop_lock);
+	if (ctx->ring_lock) lisa_mutex_delete(ctx->ring_lock);
+	if (ctx->flush_sem) lisa_semaphore_delete(ctx->flush_sem);
 	lisa_mem_sram_free(ctx);
 	return 0;
 }
 
-int arcs_track_write(struct audio_track_s *h, const uint8_t *pcm, int len)
+int arcs_track_write_generation(struct audio_track_s *h, const uint8_t *pcm,
+		int len, uint32_t generation)
 {
 	platform_track_t *handle = (platform_track_t *)h;
 	if (!handle || !handle->usr_ctx) return -1;
@@ -391,8 +491,14 @@ int arcs_track_write(struct audio_track_s *h, const uint8_t *pcm, int len)
 
 	arcs_track_ctx *ctx = (arcs_track_ctx *)(handle->usr_ctx);
 	track_play_config_t *play_cfg = &(ctx->play_cfg);
-
-	if (ctx->wait_stop) {
+	while (!ctx->wait_stop && ctx->running &&
+		generation == __atomic_load_n(&ctx->generation, __ATOMIC_ACQUIRE) &&
+		generation != __atomic_load_n(&ctx->flushed_generation, __ATOMIC_ACQUIRE)) {
+		lisa_thread_mdelay(1);
+	}
+	if (ctx->wait_stop ||
+		generation != __atomic_load_n(&ctx->generation, __ATOMIC_ACQUIRE) ||
+		generation != __atomic_load_n(&ctx->flushed_generation, __ATOMIC_ACQUIRE)) {
 		LISA_PLY_LOGD(TAG, "track wait stop, ignore write audio");
 		return 0;
 	}
@@ -406,37 +512,45 @@ int arcs_track_write(struct audio_track_s *h, const uint8_t *pcm, int len)
 		// 剩余空间
 		int remain_len = ctx->play_cfg.ringbuffer_size - ring_buffer_len(ctx->ringbuf);
 		if (len <= remain_len) {
-			ring_buffer_put(ctx->ringbuf, (uint8_t *)pcm, len);
+			(void)__arcs_ring_put_if_current(ctx, generation, pcm, len);
 		} else {
 			int left = len;
 			int index = 0;
 			while (left > 0) {
-				if (ctx->wait_stop) {
+				if (ctx->wait_stop ||
+					generation != __atomic_load_n(&ctx->generation, __ATOMIC_ACQUIRE) ||
+					generation != __atomic_load_n(&ctx->flushed_generation, __ATOMIC_ACQUIRE)) {
 					LISA_PLY_LOGW(TAG, "play wait stop, break write data");
 					break;
 				}
 				if (left <= remain_len) {
-					ring_buffer_put(ctx->ringbuf, (uint8_t *)pcm + index, left);
+					(void)__arcs_ring_put_if_current(ctx, generation,
+							pcm + index, left);
 					break;
 				} else {
 					if (remain_len >= play_cfg->five_frame_size) {
-						ring_buffer_put(ctx->ringbuf, (uint8_t *)pcm + index, play_cfg->five_frame_size);
+						(void)__arcs_ring_put_if_current(ctx, generation,
+								pcm + index, play_cfg->five_frame_size);
 						left -= play_cfg->five_frame_size;
 						index += play_cfg->five_frame_size;
 					} else if (remain_len >= play_cfg->four_frame_size) {
-						ring_buffer_put(ctx->ringbuf, (uint8_t *)pcm + index, play_cfg->four_frame_size);
+						(void)__arcs_ring_put_if_current(ctx, generation,
+								pcm + index, play_cfg->four_frame_size);
 						left -= play_cfg->four_frame_size;
 						index += play_cfg->four_frame_size;
 					} else if (remain_len >= play_cfg->three_frame_size) {
-						ring_buffer_put(ctx->ringbuf, (uint8_t *)pcm + index, play_cfg->three_frame_size);
+						(void)__arcs_ring_put_if_current(ctx, generation,
+								pcm + index, play_cfg->three_frame_size);
 						left -= play_cfg->three_frame_size;
 						index += play_cfg->three_frame_size;
 					} else if (remain_len >= play_cfg->two_frame_size) {
-						ring_buffer_put(ctx->ringbuf, (uint8_t *)pcm + index, play_cfg->two_frame_size);
+						(void)__arcs_ring_put_if_current(ctx, generation,
+								pcm + index, play_cfg->two_frame_size);
 						left -= play_cfg->two_frame_size;
 						index += play_cfg->two_frame_size;
 					} else if (remain_len >= play_cfg->one_frame_size) {
-						ring_buffer_put(ctx->ringbuf, (uint8_t *)pcm + index, play_cfg->one_frame_size);
+						(void)__arcs_ring_put_if_current(ctx, generation,
+								pcm + index, play_cfg->one_frame_size);
 						left -= play_cfg->one_frame_size;
 						index += play_cfg->one_frame_size;
 					} else {
@@ -453,11 +567,55 @@ int arcs_track_write(struct audio_track_s *h, const uint8_t *pcm, int len)
 			remain_len = ring_buffer_len(ctx->ringbuf);
 		}
 
-		ring_buffer_put(ctx->ringbuf, pcm, len);
+		(void)__arcs_ring_put_if_current(ctx, generation, pcm, len);
 #endif
 	}
 
 	return 0;
+}
+
+uint32_t arcs_track_get_generation(struct audio_track_s *h)
+{
+	platform_track_t *handle = (platform_track_t *)h;
+	if (handle == NULL || handle->usr_ctx == NULL) {
+		return 0U;
+	}
+	return __atomic_load_n(&((arcs_track_ctx *)handle->usr_ctx)->generation,
+			__ATOMIC_ACQUIRE);
+}
+
+int arcs_track_write(struct audio_track_s *h, const uint8_t *pcm, int len)
+{
+	return arcs_track_write_generation(h, pcm, len,
+			arcs_track_get_generation(h));
+}
+
+int arcs_track_flush(struct audio_track_s *h)
+{
+	platform_track_t *handle = (platform_track_t *)h;
+	arcs_track_ctx *ctx;
+	uint32_t generation;
+
+	if (handle == NULL || handle->usr_ctx == NULL) {
+		return -1;
+	}
+	ctx = (arcs_track_ctx *)handle->usr_ctx;
+	if (!ctx->running) {
+		return -1;
+	}
+
+	/* Writers capture the generation on entry.  Incrementing it first makes
+	 * every pre-seek writer stale, including one already waiting for space. */
+	generation = __atomic_add_fetch(&ctx->generation, 1U, __ATOMIC_ACQ_REL);
+	if (lisa_semaphore_take(ctx->flush_sem, ARCS_TRACK_FLUSH_TIMEOUT_MS) != LISA_OK) {
+		LISA_PLY_LOGE(TAG, "wait track flush timeout");
+		return -1;
+	}
+	if (generation !=
+		__atomic_load_n(&ctx->flushed_generation, __ATOMIC_ACQUIRE)) {
+		return -1;
+	}
+	return ctx->flush_result;
 }
 
 #define ARCS_TRACK_START_10MS_COUNT (300)
@@ -513,6 +671,7 @@ int arcs_track_update_running_config(struct audio_track_s *h, dev_running_config
 		platform_track_t *handle = (platform_track_t *)h;
 		arcs_track_ctx *ctx = (arcs_track_ctx *)(handle->usr_ctx);
 		ctx->play_buf_max_size = config->ready_play_max_size;
+		ctx->configured_play_buf_max_size = config->ready_play_max_size;
 	}
 	return 0;
 }
@@ -522,8 +681,11 @@ void ARCS_platform_track_build(platform_track_t *track)
 	track->base.init = arcs_track_init;
 	track->base.uninit = arcs_track_uninit;
 	track->base.write = arcs_track_write;
+	track->base.get_generation = arcs_track_get_generation;
+	track->base.write_generation = arcs_track_write_generation;
 	track->base.start = arcs_track_start;
 	track->base.stop = arcs_track_stop;
+	track->base.flush = arcs_track_flush;
 	track->base.update_running_cfg = arcs_track_update_running_config;
 	track->usr_ctx = NULL;
 }

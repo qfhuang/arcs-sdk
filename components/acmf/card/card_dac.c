@@ -243,6 +243,32 @@ static int dac_write(void *ctx, const int16_t *data, int samples)
 #endif
 }
 
+static int dac_reset_output(void *ctx, uint32_t fade_ms)
+{
+    struct dac_ctx *c = ctx;
+    int ret = 0;
+
+#ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
+    if (c->prepared) {
+        ret = tunner_audio_play_reset_for_seek(fade_ms);
+        if (ret == 0) {
+            c->prepared = false;
+            c->first_write_logged = false;
+        }
+    }
+#else
+    (void)fade_ms;
+    if (c->playback_started && c->dev) {
+        ret = lisa_audio_play_stop(c->dev);
+        if (ret == LISA_DEVICE_OK) {
+            c->playback_started = false;
+            c->playback_active = false;
+        }
+    }
+#endif
+    return ret;
+}
+
 static int dac_get_hw_config(void *ctx, acmf_hw_config_t *cfg)
 {
     struct dac_ctx *c = ctx;
@@ -291,6 +317,7 @@ static const acmf_ops_t s_dac_ops = {
     .open = dac_open,
     .close = dac_close,
     .write = dac_write,
+    .reset_output = dac_reset_output,
     .get_hw_config = dac_get_hw_config,
     .set_hw_config = dac_set_hw_config,
 };

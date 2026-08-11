@@ -12,10 +12,25 @@
 #define AUDIO_BUFFER_SAMPLES 256
 
 static app_player_pcm_output_cb_t s_pcm_output_cb = NULL;
+static app_player_pcm_discontinuity_cb_t s_pcm_discontinuity_cb = NULL;
 
 void app_player_adapter_set_pcm_output(app_player_pcm_output_cb_t cb)
 {
     s_pcm_output_cb = cb;
+}
+
+void app_player_adapter_set_pcm_discontinuity(
+    app_player_pcm_discontinuity_cb_t cb)
+{
+    s_pcm_discontinuity_cb = cb;
+}
+
+int audio_play_reset_for_seek(uint32_t fade_out_ms)
+{
+    if (s_pcm_discontinuity_cb == NULL) {
+        return 0;
+    }
+    return s_pcm_discontinuity_cb(fade_out_ms);
 }
 
 void audio_play_send_pcm(char *data, int size)

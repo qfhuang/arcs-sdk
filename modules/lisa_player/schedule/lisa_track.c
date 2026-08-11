@@ -122,28 +122,28 @@ ls_track_t *lisa_track_create(const char *const card_name)
 	handle->m_max_throw_size = 0;
 
 #ifdef LISA_PLATFORM_TRACK
-	handle->m_track = (audio_track_t *)lisa_mem_alloc(sizeof(platform_track_t));
+	handle->m_track = (audio_track_t *)lisa_mem_calloc(1, sizeof(platform_track_t));
 	if (!(handle->m_track)) {
 		LISA_PLY_LOGE(TRACK_TAG, "malloc platform track fail");
 		goto TRACK_MGR_ERR_BUILD_TRACK;
 	}
 	platform_track_build((platform_track_t *)handle->m_track);
 #elif CSK6_PLATFORM
-	handle->m_track = (audio_track_t *)lisa_mem_alloc(sizeof(platform_track_t));
+	handle->m_track = (audio_track_t *)lisa_mem_calloc(1, sizeof(platform_track_t));
 	if (!(handle->m_track)) {
 		LISA_PLY_LOGE(TRACK_TAG, "malloc platform track fail");
 		goto TRACK_MGR_ERR_BUILD_TRACK;
 	}
 	csk6_platform_track_build((platform_track_t *)handle->m_track);
 #elif ARCS_PLATFORM
-	handle->m_track = (audio_track_t *)lisa_mem_alloc(sizeof(platform_track_t));
+	handle->m_track = (audio_track_t *)lisa_mem_calloc(1, sizeof(platform_track_t));
 	if (!(handle->m_track)) {
 		LISA_PLY_LOGE(TRACK_TAG, "malloc platform track fail");
 		goto TRACK_MGR_ERR_BUILD_TRACK;
 	}
 	ARCS_platform_track_build((platform_track_t *)handle->m_track);
 #else
-	handle->m_track = (audio_track_t *)lisa_mem_alloc(sizeof(file_track_t));
+	handle->m_track = (audio_track_t *)lisa_mem_calloc(1, sizeof(file_track_t));
 	if (!(handle->m_track)) {
 		LISA_PLY_LOGE(TRACK_TAG, "malloc file track fail");
 		goto TRACK_MGR_ERR_BUILD_TRACK;
@@ -312,7 +312,8 @@ int lisa_track_give_owner(ls_track_t *handle, TRACK_OWNER_ID id)
 	return -1;
 }
 
-int lisa_track_write(ls_track_t *handle, TRACK_OWNER_ID id, const uint8_t *data, int len)
+static int _lisa_track_write(ls_track_t *handle, TRACK_OWNER_ID id,
+		const uint8_t *data, int len, bool check_generation, uint32_t generation)
 {
 	if (!handle) return -1;
 	// 检查Track是否创建
@@ -352,9 +353,47 @@ int lisa_track_write(ls_track_t *handle, TRACK_OWNER_ID id, const uint8_t *data,
 	handle->m_vol_ctx->process(handle->m_vol_ctx, (int16_t *)data, size);
 
 	// Write data to audio card
-	int ret = handle->m_track->write(handle->m_track, (uint8_t *)data, len);
+	int ret;
+	if (check_generation && handle->m_track->write_generation != NULL) {
+		ret = handle->m_track->write_generation(handle->m_track,
+				(uint8_t *)data, len, generation);
+	} else {
+		ret = handle->m_track->write(handle->m_track, (uint8_t *)data, len);
+	}
 
 	return ret;
+}
+
+int lisa_track_write(ls_track_t *handle, TRACK_OWNER_ID id, const uint8_t *data, int len)
+{
+	return _lisa_track_write(handle, id, data, len, false, 0U);
+}
+
+uint32_t lisa_track_get_generation(ls_track_t *handle)
+{
+	if (handle == NULL || handle->m_track == NULL ||
+		handle->m_track->get_generation == NULL) {
+		return 0U;
+	}
+	return handle->m_track->get_generation(handle->m_track);
+}
+
+int lisa_track_write_generation(ls_track_t *handle, TRACK_OWNER_ID id,
+		const uint8_t *data, int len, uint32_t generation)
+{
+	return _lisa_track_write(handle, id, data, len, true, generation);
+}
+
+int lisa_track_flush(ls_track_t *handle, TRACK_OWNER_ID id)
+{
+	if (handle == NULL || handle->m_track == NULL) {
+		return -1;
+	}
+	if (handle->m_owner_id != id || handle->m_track->flush == NULL) {
+		return 0;
+	}
+
+	return handle->m_track->flush(handle->m_track);
 }
 
 int lisa_track_set_track_play_buf_size(ls_track_t *handle, uint32_t size)

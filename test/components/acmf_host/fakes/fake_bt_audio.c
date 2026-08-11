@@ -14,6 +14,7 @@ typedef struct {
     int open_result;
     int write_result;
     int drain_result;
+    int discard_result;
     int encode_result;
     uint32_t auto_sample_rate;
     uint8_t auto_channels;
@@ -32,6 +33,7 @@ static fake_bt_state_t s_bt = {
     },
     .open_result = BT_AUDIO_OK,
     .drain_result = BT_AUDIO_OK,
+    .discard_result = BT_AUDIO_OK,
     .encode_result = BT_AUDIO_OK,
     .callbacks_enabled = true,
 };
@@ -69,6 +71,7 @@ void fake_bt_reset(void)
     s_bt.open_result = BT_AUDIO_OK;
     s_bt.write_result = 0;
     s_bt.drain_result = BT_AUDIO_OK;
+    s_bt.discard_result = BT_AUDIO_OK;
     s_bt.encode_result = BT_AUDIO_OK;
     s_bt.auto_sample_rate = 0;
     s_bt.auto_channels = 0;
@@ -140,6 +143,13 @@ void fake_bt_set_drain_result(int result)
 {
     pthread_mutex_lock(&s_bt.lock);
     s_bt.drain_result = result;
+    pthread_mutex_unlock(&s_bt.lock);
+}
+
+void fake_bt_set_discard_result(int result)
+{
+    pthread_mutex_lock(&s_bt.lock);
+    s_bt.discard_result = result;
     pthread_mutex_unlock(&s_bt.lock);
 }
 
@@ -350,6 +360,18 @@ bt_audio_error_t vintf_playback_drain(uint32_t timeout_ms)
     s_bt.snapshot.drain_calls++;
     s_bt.snapshot.drain_timeout_ms = timeout_ms;
     result = s_bt.drain_result;
+    pthread_mutex_unlock(&s_bt.lock);
+    return (bt_audio_error_t)result;
+}
+
+bt_audio_error_t vintf_playback_discard(uint32_t timeout_ms)
+{
+    int result;
+
+    pthread_mutex_lock(&s_bt.lock);
+    s_bt.snapshot.discard_calls++;
+    s_bt.snapshot.discard_timeout_ms = timeout_ms;
+    result = s_bt.discard_result;
     pthread_mutex_unlock(&s_bt.lock);
     return (bt_audio_error_t)result;
 }

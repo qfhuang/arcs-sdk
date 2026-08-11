@@ -55,6 +55,7 @@ lisa_demux_t *lisa_demux_create(
 	handle->m_demux_len = 0;
 	handle->m_complete = false;
 	handle->m_will_exit = false;
+	handle->m_drop_data = false;
 
 	uint32_t que_count = lisa_demux_calc_que_count(quebuf_size);
 	LISA_PLY_LOGI(TAG, "Demux Param [ %u %u max %u %d %d %u ]",
@@ -173,6 +174,15 @@ int lisa_demux_data_interrupt(lisa_demux_t *h, bool will_exit)
 	return -1;
 }
 
+int lisa_demux_drop_data_for_seek(lisa_demux_t *h)
+{
+	if (h == NULL) {
+		return -1;
+	}
+	__atomic_store_n(&h->m_drop_data, true, __ATOMIC_RELEASE);
+	return 0;
+}
+
 int lisa_demux_exit_data_link(lisa_demux_t *h)
 {
 	if (h) {
@@ -219,7 +229,8 @@ int32_t _demux_data_callback(const uint8_t *data, uint16_t size, void *arg)
 	// 将解析的数据放入Queue中
 	lisa_demux_t *handle = (lisa_demux_t *)arg;
 	if (handle) {
-		if (handle->m_will_exit) {
+		if (handle->m_will_exit ||
+			__atomic_load_n(&handle->m_drop_data, __ATOMIC_ACQUIRE)) {
 			return 0;
 		}
 		if (handle->base.vt.data_func.input_data(&(handle->base), data, size) != 0) {
@@ -295,6 +306,10 @@ flow_ret demux_proc_data(void *h)
 		// 没有数据了, 暂停线程运行
 		return FLOW_RET_PAUSE;
 	} else if (err < 0) {  // 解析错误
+		if (__atomic_load_n(&handle->m_drop_data, __ATOMIC_ACQUIRE)) {
+			LISA_PLY_LOGD(TAG, "ignore stale demux err %d during seek", err);
+			return FLOW_RET_OK;
+		}
 		LISA_PLY_LOGE(TAG, "demux proc data fail %d", err);
 
 		// 添加Null长度为-3001的数据到队列, 告诉后续模块到此处结束
@@ -330,6 +345,8 @@ flow_ret demux_proc_data_seek(void *h, uint32_t ms)
 
 	// 清除完成标记: 数据可能已经读到文件尾, Seek后需要从新位置继续读取
 	handle->m_complete = false;
+	/* 从这里开始的 callback 均属于目标位置，重新允许入队。 */
+	__atomic_store_n(&handle->m_drop_data, false, __ATOMIC_RELEASE);
 
 	// Seek到指定位置
 	int seek_ret =

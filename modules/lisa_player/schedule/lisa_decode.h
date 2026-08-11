@@ -90,6 +90,11 @@ typedef struct lisa_decode_t {
 	bool m_complete;
 	// Will exit decode
 	bool m_will_exit;
+	// Seek reset completion, signaled by the decode thread
+	struct lisa_semaphore_t *m_seek_reset_sem;
+	// Player releases this after queues and track have been flushed
+	struct lisa_semaphore_t *m_seek_resume_sem;
+	int m_seek_reset_result;
 } lisa_decode_t;
 
 /**
@@ -129,5 +134,11 @@ int lisa_decode_exit_data_link(lisa_decode_t *h);
  *       Seek后需要重新解码新位置的数据
  */
 int lisa_decode_reset_complete(lisa_decode_t *h);
+
+/** 在 decode 线程完成 codec/resampler 重置后返回。 */
+int lisa_decode_reset_for_seek(lisa_decode_t *h, uint32_t seek_ms);
+
+/** 释放完成 reset 后停在 gate 上的 decode 线程。 */
+int lisa_decode_resume_after_seek(lisa_decode_t *h);
 
 #endif

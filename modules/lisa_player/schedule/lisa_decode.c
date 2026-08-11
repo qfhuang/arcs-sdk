@@ -8,6 +8,7 @@
 #include "player_common.h"
 #include <string.h>
 #include <lisa_mem.h>
+#include <lisa_semaphore.h>
 #include <player_log.h>
 #include <lisa_typedef.h>
 #include "utils/pcm_mixer.h"
@@ -18,6 +19,7 @@
 #endif
 
 #define TAG "decode"
+#define DECODE_SEEK_RESET_TIMEOUT_MS (3000)
 
 #ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
 #define AUDIO_CACHE_LOG_INTERVAL_SEC (1U)
@@ -26,6 +28,7 @@
 extern const ResampleContext resample_context_templet;
 
 flow_ret decode_proc_data(void *h);
+flow_ret decode_proc_data_seek(void *h, uint32_t seek_ms);
 flow_ret decode_proc_hook(void *h, flow_ctl_state state);
 
 #ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
@@ -131,6 +134,18 @@ lisa_decode_t *lisa_decode_create(struct URLContext *url_ctx, struct lisa_demux_
 	handle->m_resample_init = false;
 	handle->m_resample_multi = 0;
 	handle->m_will_exit = false;
+	handle->m_seek_reset_sem =
+			(struct lisa_semaphore_t *)lisa_semaphore_create(1);
+	if (handle->m_seek_reset_sem == NULL) {
+		LISA_PLY_LOGE(TAG, "create seek reset semaphore fail");
+		goto LISA_DECODE_ERR_SEEK_SEM;
+	}
+	handle->m_seek_resume_sem =
+			(struct lisa_semaphore_t *)lisa_semaphore_create(1);
+	if (handle->m_seek_resume_sem == NULL) {
+		LISA_PLY_LOGE(TAG, "create seek resume semaphore fail");
+		goto LISA_DECODE_ERR_SEEK_RESUME_SEM;
+	}
 
 	LISA_PLY_LOGI(TAG, "Decode Param [ %u %d %d %d %d %u ]",
 						handle->m_prepared_count,
@@ -142,6 +157,7 @@ lisa_decode_t *lisa_decode_create(struct URLContext *url_ctx, struct lisa_demux_
 
 	flow_func_t func = {0};
 	func.proc_func.proc_data = decode_proc_data;
+	func.proc_func.proc_data_seek = decode_proc_data_seek;
 	func.proc_func.proc_hook = decode_proc_hook;
 	flow_attr_t attr = {
 			.name = "decode",
@@ -164,6 +180,10 @@ lisa_decode_t *lisa_decode_create(struct URLContext *url_ctx, struct lisa_demux_
 	return handle;
 
 LISA_DECODE_ERR_FLOW:
+	lisa_semaphore_delete((lisa_semaphore_t *)handle->m_seek_resume_sem);
+LISA_DECODE_ERR_SEEK_RESUME_SEM:
+	lisa_semaphore_delete((lisa_semaphore_t *)handle->m_seek_reset_sem);
+LISA_DECODE_ERR_SEEK_SEM:
 	lisa_mem_free(handle->m_get_param.user_buf);
 LISA_DECODE_ERR_GET_PARAM:
 	lisa_mem_free(handle->m_resample_ctx);
@@ -179,7 +199,18 @@ void lisa_decode_destory(lisa_decode_t *h)
 	LISA_PLY_LOGI(TAG, "lisa decode destory [in]");
 	if (!h) return;
 
+	/* A Seek transaction may have reset the codec and parked this thread at
+	 * the resume gate.  Release it before flow_base_uninit waits for td_fini. */
+	if (h->m_seek_resume_sem) {
+		lisa_semaphore_give((lisa_semaphore_t *)h->m_seek_resume_sem);
+	}
 	flow_base_uninit(&h->base);
+	if (h->m_seek_reset_sem) {
+		lisa_semaphore_delete((lisa_semaphore_t *)h->m_seek_reset_sem);
+	}
+	if (h->m_seek_resume_sem) {
+		lisa_semaphore_delete((lisa_semaphore_t *)h->m_seek_resume_sem);
+	}
 	if (h->m_decode_ctx && h->m_decode_h) {
 		LISA_PLY_LOGD(TAG, "uninit decode instance");
 		h->m_decode_ctx->decode_uninit(h->m_decode_h);
@@ -358,6 +389,86 @@ flow_ret decode_proc_hook(void *h, flow_ctl_state state)
 {
 	// LISA_PLY_LOGI(TAG, "decode hook, flow state %d", state);
 	return FLOW_RET_OK;
+}
+
+flow_ret decode_proc_data_seek(void *h, uint32_t seek_ms)
+{
+	lisa_decode_t *handle = (lisa_decode_t *)h;
+	flow_ret result = FLOW_RET_OK;
+
+	(void)seek_ms;
+	if (handle == NULL || handle->m_decode_ctx == NULL) {
+		return FLOW_RET_ERR;
+	}
+
+	/* Run on the decode thread so a codec cannot be destroyed while decode()
+	 * is using it.  Recreating the handle also clears buffered compressed data
+	 * inside the format decoder and the remote MP3 decoder's bit reservoir. */
+	if (handle->m_decode_h != NULL) {
+		if (handle->m_decode_ctx->decode_uninit(handle->m_decode_h) != 0) {
+			LISA_PLY_LOGE(TAG, "seek reset decode handle fail");
+			result = FLOW_RET_ERR;
+			goto RESET_DONE;
+		}
+		handle->m_decode_h = NULL;
+	}
+
+	if (handle->m_resample_ctx != NULL && handle->m_resample_init) {
+		handle->m_resample_ctx->uninit(handle->m_resample_ctx);
+		handle->m_resample_init = false;
+	}
+	handle->m_resample_multi = 0;
+	handle->m_format_ready = false;
+	handle->sample_rate = 0;
+	handle->channel = 0;
+	handle->bits = 0;
+
+	LISA_PLY_LOGI(TAG, "decode state reset for seek");
+
+RESET_DONE:
+	handle->m_seek_reset_result = result;
+	lisa_semaphore_give((lisa_semaphore_t *)handle->m_seek_reset_sem);
+	if (result == FLOW_RET_OK &&
+		lisa_semaphore_take((lisa_semaphore_t *)handle->m_seek_resume_sem,
+				LISA_OS_WAIT_FOREVER) != LISA_OK) {
+		LISA_PLY_LOGE(TAG, "wait seek resume fail");
+		return FLOW_RET_ERR;
+	}
+	return result;
+}
+
+int lisa_decode_reset_for_seek(lisa_decode_t *h, uint32_t seek_ms)
+{
+	if (h == NULL || h->base.ctx == NULL || !h->base.ctx->running ||
+		h->base.ctx->td_fini || h->base.vt.ctrl_func.seek == NULL ||
+		h->base.vt.ctrl_func.continuee == NULL || h->m_seek_reset_sem == NULL) {
+		return -1;
+	}
+
+	h->m_seek_reset_result = FLOW_RET_ERR;
+	if (h->base.vt.ctrl_func.seek(&h->base, seek_ms) != 0) {
+		return -1;
+	}
+	/* A completed stream may have its flow thread blocked in PAUSE. */
+	if (h->base.vt.ctrl_func.continuee(&h->base) != 0) {
+		return -1;
+	}
+	if (lisa_semaphore_take((lisa_semaphore_t *)h->m_seek_reset_sem,
+			DECODE_SEEK_RESET_TIMEOUT_MS) != LISA_OK) {
+		LISA_PLY_LOGE(TAG, "wait seek reset timeout");
+		lisa_semaphore_give((lisa_semaphore_t *)h->m_seek_resume_sem);
+		return -1;
+	}
+	return h->m_seek_reset_result == FLOW_RET_OK ? 0 : -1;
+}
+
+int lisa_decode_resume_after_seek(lisa_decode_t *h)
+{
+	if (h == NULL || h->m_seek_resume_sem == NULL) {
+		return -1;
+	}
+	return lisa_semaphore_give((lisa_semaphore_t *)h->m_seek_resume_sem) ==
+			LISA_OK ? 0 : -1;
 }
 
 int lisa_decode_stop_decode(lisa_decode_t *h)

@@ -192,6 +192,7 @@ static int condition_wait_until(pthread_cond_t *condition,
     }
     return result;
 #else
+    (void)clock_id;
     return pthread_cond_timedwait(condition, mutex, deadline);
 #endif
 }

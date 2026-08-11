@@ -121,6 +121,7 @@ static acmf_card_t *resolve_default_unlocked(acmf_cap_t required_caps);
 static void refresh_default_proxies_unlocked(void);
 static int handle_setup_resampler(acmf_handle_t *h);
 static void handle_teardown_resampler(acmf_handle_t *h);
+static int handle_reset_write_resampler(acmf_handle_t *h);
 static void link_handle(acmf_card_t *card, acmf_handle_t *h);
 static void unlink_handle(acmf_card_t *card, acmf_handle_t *h);
 static void card_capture_dispatch(const acmf_card_capture_event_t *event, void *ctx);
@@ -697,6 +698,46 @@ int acmf_handle_set_hw_config(acmf_handle_t *handle, const acmf_hw_config_t *cfg
 
     ACMF_UNLOCK();
     return 0;
+}
+
+int acmf_handle_reset_output(acmf_handle_t *handle, uint32_t fade_ms)
+{
+    if (!s_acmf.initialized || !handle) {
+        return -EINVAL;
+    }
+
+    ACMF_LOCK();
+    if (!handle->in_use || !handle->card || !handle->card->in_use) {
+        ACMF_UNLOCK();
+        return -ENODEV;
+    }
+
+    acmf_card_t *card = handle->card;
+    if (!card->ops || !card->ops->reset_output) {
+        ACMF_UNLOCK();
+        return -ENOTSUP;
+    }
+
+    int (*reset_fn)(void *, uint32_t) = card->ops->reset_output;
+    void *ctx = card->ctx;
+    card->io_ref_count++;
+    ACMF_UNLOCK();
+
+    lisa_mutex_lock(s_acmf.io_mutex, -1);
+    int ret = reset_fn(ctx, fade_ms);
+    lisa_mutex_unlock(s_acmf.io_mutex);
+
+    ACMF_LOCK();
+    if (ret == 0 && handle->in_use && handle->card == card && card->in_use) {
+        ret = handle_reset_write_resampler(handle);
+        if (ret != 0) {
+            LISA_LOGW(TAG, "write resampler rebuild after output reset failed: %d", ret);
+        }
+    }
+    card->io_ref_count--;
+    complete_card_io_unlocked(card);
+    ACMF_UNLOCK();
+    return ret;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1737,6 +1778,54 @@ static int handle_setup_resampler(acmf_handle_t *h)
         h->capture_channel_buf_samples = cap_ch_samples;
     }
 
+    return 0;
+}
+
+static int handle_reset_write_resampler(acmf_handle_t *h)
+{
+    audio_resampler_t *new_left = NULL;
+    audio_resampler_t *new_right = NULL;
+    acmf_cap_t handle_caps;
+
+    if (h == NULL || h->card == NULL) {
+        return -EINVAL;
+    }
+
+    handle_caps = h->required_caps ? h->required_caps : h->card->caps;
+    if ((handle_caps & ACMF_CAP_OUTPUT) == 0) {
+        return -ENOTSUP;
+    }
+
+    if (h->format.sample_rate != h->hw_config.sample_rate) {
+        new_left = audio_resample_create(h->format.sample_rate,
+                                         h->hw_config.sample_rate);
+        if (new_left == NULL) {
+            return -ENOMEM;
+        }
+
+        if (h->format.channels == 2 && h->hw_config.channels == 2) {
+            new_right = audio_resample_create(h->format.sample_rate,
+                                              h->hw_config.sample_rate);
+            if (new_right == NULL) {
+                audio_resample_destroy(new_left);
+                return -ENOMEM;
+            }
+        }
+    }
+
+    audio_resample_destroy(h->wr_resampler);
+    audio_resample_destroy(h->wr_resampler_r);
+    h->wr_resampler = new_left;
+    h->wr_resampler_r = new_right;
+
+    if (h->resample_buf != NULL && h->resample_buf_samples > 0) {
+        memset(h->resample_buf, 0,
+               (size_t)h->resample_buf_samples * sizeof(*h->resample_buf));
+    }
+    if (h->channel_buf != NULL && h->channel_buf_samples > 0) {
+        memset(h->channel_buf, 0,
+               (size_t)h->channel_buf_samples * sizeof(*h->channel_buf));
+    }
     return 0;
 }
 

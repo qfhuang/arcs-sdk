@@ -266,7 +266,10 @@ bt_audio_error_t bt_audio_session_destroy(bt_audio_session_handle_t session)
     
     /* 如果会话正在运行，先停止（stop 会清理 ringbuf） */
     if (sess->state == SESSION_STATE_STARTED || sess->state == SESSION_STATE_PAUSED) {
-        bt_audio_session_stop(session);
+        bt_audio_error_t ret = bt_audio_session_stop(session);
+        if (ret != BT_AUDIO_OK) {
+            return ret;
+        }
     }
     
     sess->in_use = false;
@@ -587,6 +590,7 @@ bt_audio_error_t bt_audio_session_stop(bt_audio_session_handle_t session)
         if (sess->downlink.downlink_task || sess->downlink.playback_task) {
             LISA_LOGW(TAG, "Tasks did not exit cleanly: downlink=%p, playback=%p",
                       sess->downlink.downlink_task, sess->downlink.playback_task);
+            return BT_AUDIO_ERR_TIMEOUT;
         } else {
             LISA_LOGI(TAG, "All playback tasks stopped");
         }
@@ -617,6 +621,7 @@ bt_audio_error_t bt_audio_session_stop(bt_audio_session_handle_t session)
             
             if (sess->uplink.uplink_task) {
                 LISA_LOGW(TAG, "Uplink task did not exit cleanly");
+                return BT_AUDIO_ERR_TIMEOUT;
             } else {
                 LISA_LOGI(TAG, "Uplink task stopped");
             }

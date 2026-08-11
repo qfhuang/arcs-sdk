@@ -300,6 +300,7 @@ flow_ret play_proc_data(void *h)
 	// LISA_PLY_LOGV(TAG, "play proc data [S]");
 
 	lisa_play_t *handle = (lisa_play_t *)h;
+	uint32_t track_generation = lisa_track_get_generation(handle->m_track);
 
 	// Play模块第一次不需要播放, 先暂停
 	if (handle->m_first_pause) {
@@ -353,7 +354,9 @@ flow_ret play_proc_data(void *h)
 		return FLOW_RET_OK;
 	} else if (len > 0) {
 		// 此处将获取的数据直接交给硬件播放
-		int w_ret = lisa_track_write(handle->m_track, handle->m_track_id, handle->m_get_param.user_buf, len);
+		int w_ret = lisa_track_write_generation(handle->m_track,
+				handle->m_track_id, handle->m_get_param.user_buf, len,
+				track_generation);
 		if (w_ret < 0) {
 			LISA_PLY_LOGE(TAG, "track write fail %d", w_ret);
 			if (handle->m_cb) {

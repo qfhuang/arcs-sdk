@@ -206,6 +206,18 @@ int tunner_audio_play_stop(void)
     return result;
 }
 
+int tunner_audio_play_reset_for_seek(uint32_t fade_ms)
+{
+    pthread_mutex_lock(&s_lock);
+    record_call(FAKE_TUNNER_OP_RESET_FOR_SEEK, fade_ms, 0);
+    s_state.snapshot.reset_for_seek_calls++;
+    s_state.snapshot.last_reset_fade_ms = fade_ms;
+    s_state.snapshot.prepared = false;
+    s_state.snapshot.prepared_rate = 0;
+    pthread_mutex_unlock(&s_lock);
+    return 0;
+}
+
 void tunner_audio_play_deinit(void)
 {
     pthread_mutex_lock(&s_lock);

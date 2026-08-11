@@ -216,6 +216,8 @@ int app_player_init(const app_player_config_t *config)
 
     // 设置 PCM 输出回调（如果提供）
     app_player_adapter_set_pcm_output(config->pcm_output_callback);
+    app_player_adapter_set_pcm_discontinuity(
+        config->pcm_discontinuity_callback);
 
     // 初始化 PA 管理器
     pa_manager_config_t pa_config = {

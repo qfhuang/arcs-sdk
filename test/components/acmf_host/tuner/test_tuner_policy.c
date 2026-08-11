@@ -87,6 +87,40 @@ void test_tuner_policy_stall_boundary_and_pending_suppression(void)
                                                        UINT32_MAX, 500U));
 }
 
+void test_tuner_policy_seek_fade_gain_is_clamped_and_monotonic(void)
+{
+    int8_t previous = -12;
+
+    TEST_ASSERT_EQUAL_INT8(-12,
+        tunner_audio_fade_gain_db(-12, -113, 0U, 10U));
+    for (uint32_t step = 1U; step <= 10U; ++step) {
+        int8_t gain = tunner_audio_fade_gain_db(-12, -113, step, 10U);
+
+        TEST_ASSERT_LESS_THAN_INT8(previous, gain);
+        previous = gain;
+    }
+    TEST_ASSERT_EQUAL_INT8(-113, previous);
+    TEST_ASSERT_EQUAL_INT8(-113,
+        tunner_audio_fade_gain_db(-12, -113, 11U, 10U));
+    TEST_ASSERT_EQUAL_INT8(-113,
+        tunner_audio_fade_gain_db(-12, -113, 0U, 0U));
+}
+
+void test_tuner_policy_seek_fade_in_gain_is_monotonic_and_exact(void)
+{
+    int8_t previous = -113;
+
+    TEST_ASSERT_EQUAL_INT8(-113,
+        tunner_audio_fade_gain_db(-113, -12, 0U, 10U));
+    for (uint32_t step = 1U; step <= 10U; ++step) {
+        int8_t gain = tunner_audio_fade_gain_db(-113, -12, step, 10U);
+
+        TEST_ASSERT_GREATER_THAN_INT8(previous, gain);
+        previous = gain;
+    }
+    TEST_ASSERT_EQUAL_INT8(-12, previous);
+}
+
 void run_tuner_policy_tests(void)
 {
     RUN_TEST(test_tuner_policy_buffer_samples_cover_16_ms_at_supported_rates);
@@ -94,4 +128,6 @@ void run_tuner_policy_tests(void)
     RUN_TEST(test_tuner_policy_prebuffer_started_and_forced_boundaries);
     RUN_TEST(test_tuner_policy_budget_quantum_and_flush_all_boundaries);
     RUN_TEST(test_tuner_policy_stall_boundary_and_pending_suppression);
+    RUN_TEST(test_tuner_policy_seek_fade_gain_is_clamped_and_monotonic);
+    RUN_TEST(test_tuner_policy_seek_fade_in_gain_is_monotonic_and_exact);
 }

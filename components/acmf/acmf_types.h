@@ -80,6 +80,7 @@ typedef struct acmf_ops {
     int (*get_hw_config)(void *ctx, acmf_hw_config_t *cfg);
     int (*set_hw_config)(void *ctx, const acmf_hw_config_t *cfg);
     int (*set_capture_cb)(void *ctx, acmf_card_capture_cb_t cb, void *cb_ctx);
+    int (*reset_output)(void *ctx, uint32_t fade_ms);
 } acmf_ops_t;
 
 /* ================================================================== */

@@ -52,6 +52,12 @@ typedef struct audio_track_s {
 	 */
 	int (*write)(struct audio_track_s *h, const uint8_t *pcm, int len);
 	/**
+	 * @brief 获取输出代次，并按指定代次写入（均为可选）
+	 */
+	uint32_t (*get_generation)(struct audio_track_s *h);
+	int (*write_generation)(struct audio_track_s *h, const uint8_t *pcm,
+			int len, uint32_t generation);
+	/**
 	 * @brief 开始播放
 	 */
 	int (*start)(struct audio_track_s *h);
@@ -59,6 +65,10 @@ typedef struct audio_track_s {
 	 * @brief 停止播放
 	 */
 	int (*stop)(struct audio_track_s *h);
+	/**
+	 * @brief 丢弃尚未播放的 PCM 并重新进入预缓冲状态（可选）
+	 */
+	int (*flush)(struct audio_track_s *h);
 	/**
 	 * @brief 更新运行中的配置
 	 * @param h 句柄

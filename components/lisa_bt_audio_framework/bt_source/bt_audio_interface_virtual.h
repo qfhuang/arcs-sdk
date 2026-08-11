@@ -86,6 +86,13 @@ int vintf_playback_write(const void *buffer, size_t size);
 bt_audio_error_t vintf_playback_drain(uint32_t timeout_ms);
 
 /**
+ * @brief 丢弃 A2DP 本地播放管线中尚未发送的音频，不关闭 profile
+ * @param timeout_ms 等待在途 session 操作结束的最大时间
+ * @return BT_AUDIO_OK: 丢弃并恢复成功, 其他: 错误码
+ */
+bt_audio_error_t vintf_playback_discard(uint32_t timeout_ms);
+
+/**
  * @brief 设置音频帧参数（为透传模式使用）
  * @param frame_duration_us 单帧时长，单位微秒
  * @param frame_size_bytes 单帧大小，单位字节

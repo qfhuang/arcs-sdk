@@ -119,6 +119,18 @@ int lisa_track_give_owner(ls_track_t *handle, TRACK_OWNER_ID id);
  */
 int lisa_track_write(ls_track_t *handle, TRACK_OWNER_ID id, const uint8_t *data, int len);
 
+/** 捕获平台输出代次，用于拒绝 Seek 前已取出的在途 PCM。 */
+uint32_t lisa_track_get_generation(ls_track_t *handle);
+
+/** 仅当 generation 仍为当前代次时写入；不支持代次的平台保持原行为。 */
+int lisa_track_write_generation(ls_track_t *handle, TRACK_OWNER_ID id,
+		const uint8_t *data, int len, uint32_t generation);
+
+/**
+ * @brief 丢弃当前 owner 尚未播放的 PCM；平台不支持时保持 no-op
+ */
+int lisa_track_flush(ls_track_t *handle, TRACK_OWNER_ID id);
+
 /**
  * @brief 	更新此次播放的 Track 最大缓存大小
  * @param   handle      句柄

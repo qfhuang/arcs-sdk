@@ -14,6 +14,7 @@ typedef enum {
     FAKE_TUNNER_OP_WRITE,
     FAKE_TUNNER_OP_DRAIN,
     FAKE_TUNNER_OP_STOP,
+    FAKE_TUNNER_OP_RESET_FOR_SEEK,
     FAKE_TUNNER_OP_DEINIT,
 } fake_tunner_op_t;
 
@@ -29,6 +30,7 @@ typedef struct {
     unsigned int write_calls;
     unsigned int drain_calls;
     unsigned int stop_calls;
+    unsigned int reset_for_seek_calls;
     unsigned int deinit_calls;
     unsigned int write_auto_recovery_calls;
     unsigned int rejected_write_calls;
@@ -36,6 +38,7 @@ typedef struct {
     uint32_t last_write_bytes;
     uint32_t last_write_rate;
     uint32_t last_drain_timeout_ms;
+    uint32_t last_reset_fade_ms;
     uint32_t prepared_rate;
     uint8_t write_data[FAKE_TUNNER_WRITE_DATA_MAX];
     size_t write_data_size;

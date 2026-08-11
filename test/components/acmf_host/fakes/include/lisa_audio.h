@@ -10,6 +10,7 @@
 #define FAKE_LISA_AUDIO_WRITE_MAX_SAMPLES 8192U
 #define FAKE_LISA_AUDIO_OPS_MAX 64U
 #define FAKE_LISA_AUDIO_CAPTURE_MAX_BYTES 32768U
+#define FAKE_LISA_AUDIO_GAIN_HISTORY_MAX 32U
 
 typedef enum {
     FAKE_LISA_AUDIO_OP_CONFIG,
@@ -17,6 +18,7 @@ typedef enum {
     FAKE_LISA_AUDIO_OP_WRITE,
     FAKE_LISA_AUDIO_OP_FLUSH,
     FAKE_LISA_AUDIO_OP_STOP,
+    FAKE_LISA_AUDIO_OP_SET_GAIN,
     FAKE_LISA_AUDIO_OP_RECORD_CONFIG,
     FAKE_LISA_AUDIO_OP_RECORD_SET_CHANNEL_GAIN,
     FAKE_LISA_AUDIO_OP_CALLBACK_REGISTER,
@@ -114,6 +116,7 @@ typedef struct {
     unsigned int stop_calls;
     unsigned int write_calls;
     unsigned int flush_calls;
+    unsigned int set_gain_calls;
     unsigned int record_config_calls;
     unsigned int record_channel_gain_calls;
     unsigned int record_start_calls;
@@ -124,6 +127,7 @@ typedef struct {
     bool record_started;
     lisa_audio_status_t status;
     lisa_audio_play_config_t config;
+    lisa_audio_gain_t gain_history[FAKE_LISA_AUDIO_GAIN_HISTORY_MAX];
     lisa_audio_record_config_t record_config;
     lisa_audio_record_channel_gain_t record_channel_gain;
     lisa_audio_phase_compensation_t phase;
@@ -158,6 +162,8 @@ int lisa_audio_play_config(lisa_device_t *dev,
                            const lisa_audio_play_config_t *config);
 int lisa_audio_play_start(lisa_device_t *dev);
 int lisa_audio_play_stop(lisa_device_t *dev);
+int lisa_audio_play_set_gain(lisa_device_t *dev,
+                             const lisa_audio_gain_t *gain);
 int lisa_audio_play_write(lisa_device_t *dev, const void *buffer,
                           uint32_t samples);
 int lisa_audio_play_flush(lisa_device_t *dev);
@@ -175,6 +181,7 @@ void fake_lisa_audio_set_status(lisa_audio_status_t status, int result);
 void fake_lisa_audio_set_config_result(int result);
 void fake_lisa_audio_set_start_result(int result);
 void fake_lisa_audio_set_stop_result(int result);
+void fake_lisa_audio_set_gain_result(int result);
 void fake_lisa_audio_set_write_result(int result);
 void fake_lisa_audio_set_flush_result(int result);
 bool fake_lisa_audio_deliver(const int16_t *record, uint32_t record_samples,

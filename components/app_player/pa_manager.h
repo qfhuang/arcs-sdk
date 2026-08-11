@@ -70,6 +70,20 @@ int pa_manager_init(const pa_manager_config_t *config);
 int pa_manager_control(int onoff, uint32_t delay_ms);
 
 /**
+ * @brief Seek 前临时关闭 PA，但不改变播放实例持有的引用
+ * @return 0: 成功或已经处于门控状态, 其他值: PA 硬件关闭失败
+ */
+int pa_manager_seek_gate_begin(void);
+
+/**
+ * @brief Seek 后解除 PA 门控
+ * @return 0: 成功、无需恢复或已经解除, 其他值: PA 硬件开启失败
+ *
+ * @note 仅当仍有 PA 引用时才重新开启。开启失败时保留门控状态，允许调用方重试。
+ */
+int pa_manager_seek_gate_resume(void);
+
+/**
  * @brief 获取当前 PA 状态
  * @return 1: PA已打开, 0: PA已关闭
  */

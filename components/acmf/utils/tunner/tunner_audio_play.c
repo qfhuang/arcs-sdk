@@ -39,6 +39,10 @@
 #define TUNNER_RX_STALL_MS_DIRECT      2500
 #define TUNNER_WRITE_TIMEOUT_MS        500
 #define TUNNER_PARAM_OVERRIDE_BYTES    512
+#define TUNNER_OUTPUT_ANALOG_GAIN_DB   0
+#define TUNNER_OUTPUT_DIGITAL_GAIN_DB  (-12)
+#define TUNNER_OUTPUT_MUTE_GAIN_DB     (-113)
+#define TUNNER_SEEK_FADE_MAX_STEPS     10U
 
 typedef struct {
     SemaphoreHandle_t lock;
@@ -59,6 +63,7 @@ typedef struct {
     bool direct_mode;
     bool rx_started;
     bool output_started;
+    bool seek_fade_in_pending;
     bool trace_input_logged;
     bool trace_tx_logged;
     bool trace_rx_logged;
@@ -66,6 +71,7 @@ typedef struct {
     uint32_t pending_len;
     uint32_t direct_pending_len;
     uint32_t output_pending_len;
+    uint32_t seek_fade_in_ms;
     uint32_t param_override_len;
     bool param_override_valid;
     TickType_t last_rx_tick;
@@ -159,6 +165,40 @@ bool tunner_audio_play_supports_sample_rate(uint32_t sample_rate)
     return (int)tunner_audio_rate_from_hz(sample_rate) >= 0;
 }
 
+static void tunner_audio_ramp_gain_locked(int8_t start_db, int8_t end_db,
+                                          uint32_t fade_ms,
+                                          const char *direction)
+{
+    uint32_t steps = fade_ms;
+    uint32_t step_ms;
+
+    if (g_tunner_audio.audio_dev == NULL || fade_ms == 0U) {
+        return;
+    }
+    if (steps > TUNNER_SEEK_FADE_MAX_STEPS) {
+        steps = TUNNER_SEEK_FADE_MAX_STEPS;
+    }
+    step_ms = fade_ms / steps;
+    if (step_ms == 0U) {
+        step_ms = 1U;
+    }
+
+    for (uint32_t step = 1U; step <= steps; ++step) {
+        lisa_audio_gain_t gain = {
+            .analog_gain = TUNNER_OUTPUT_ANALOG_GAIN_DB,
+            .digital_gain = tunner_audio_fade_gain_db(
+                start_db, end_db, step, steps),
+        };
+        int ret = lisa_audio_play_set_gain(g_tunner_audio.audio_dev, &gain);
+
+        if (ret != LISA_DEVICE_OK) {
+            LISA_LOGW(TAG, "seek %s gain failed: step=%u ret=%d",
+                      direction, step, ret);
+        }
+        vTaskDelay(pdMS_TO_TICKS(step_ms));
+    }
+}
+
 static void tunner_audio_event_callback(uint32_t event, void *event_data,
                                         uint32_t event_data_len, void *priv)
 {
@@ -186,6 +226,14 @@ static int tunner_audio_output_write_direct(const void *data, uint32_t len)
         LISA_LOGI(TAG, "first physical DAC write: bytes=%u samples=%u ret=%d",
                   len, len / (uint32_t)sizeof(int16_t), ret);
         g_tunner_audio.trace_dac_logged = true;
+    }
+    if (ret > 0 && g_tunner_audio.seek_fade_in_pending) {
+        tunner_audio_ramp_gain_locked(TUNNER_OUTPUT_MUTE_GAIN_DB,
+                                      TUNNER_OUTPUT_DIGITAL_GAIN_DB,
+                                      g_tunner_audio.seek_fade_in_ms,
+                                      "fade-in");
+        g_tunner_audio.seek_fade_in_pending = false;
+        g_tunner_audio.seek_fade_in_ms = 0U;
     }
     return ret;
 }
@@ -269,8 +317,9 @@ static int tunner_audio_output_prepare(uint32_t sample_rate)
             .sample_bits = LISA_AUDIO_BIT_16,
         },
         .gain = {
-            .analog_gain = 0,
-            .digital_gain = -12,
+            .analog_gain = TUNNER_OUTPUT_ANALOG_GAIN_DB,
+            .digital_gain = g_tunner_audio.seek_fade_in_pending ?
+                TUNNER_OUTPUT_MUTE_GAIN_DB : TUNNER_OUTPUT_DIGITAL_GAIN_DB,
         },
         .buffer_count = TUNNER_AUDIO_BUFFER_COUNT,
         .buffer_samples = buffer_samples,
@@ -759,6 +808,8 @@ static void tunner_audio_stop_audio_output(void)
 static void tunner_audio_stop_session(bool destroy_streams, bool stop_audio)
 {
     tunner_audio_abort_session();
+    g_tunner_audio.seek_fade_in_pending = false;
+    g_tunner_audio.seek_fade_in_ms = 0U;
     if (destroy_streams) {
         tunner_audio_destroy_streams();
     }
@@ -1332,6 +1383,40 @@ int tunner_audio_play_stop(void)
     return 0;
 }
 
+int tunner_audio_play_reset_for_seek(uint32_t fade_ms)
+{
+    int ret = 0;
+
+    if (g_tunner_audio.lock == NULL) {
+        return 0;
+    }
+    if (xSemaphoreTake(g_tunner_audio.lock, portMAX_DELAY) != pdPASS) {
+        return -1;
+    }
+
+    if (g_tunner_audio.audio_started && g_tunner_audio.audio_dev != NULL) {
+        tunner_audio_ramp_gain_locked(TUNNER_OUTPUT_DIGITAL_GAIN_DB,
+                                      TUNNER_OUTPUT_MUTE_GAIN_DB,
+                                      fade_ms, "fade-out");
+
+        ret = lisa_audio_play_stop(g_tunner_audio.audio_dev);
+        if (ret != LISA_DEVICE_OK) {
+            LISA_LOGE(TAG, "seek reset audio stop failed: %d", ret);
+            xSemaphoreGive(g_tunner_audio.lock);
+            return ret;
+        }
+        g_tunner_audio.audio_started = false;
+        g_tunner_audio.audio_sample_rate = 0U;
+    }
+
+    tunner_audio_abort_session();
+    g_tunner_audio.direct_mode = false;
+    g_tunner_audio.seek_fade_in_pending = fade_ms > 0U;
+    g_tunner_audio.seek_fade_in_ms = fade_ms;
+    xSemaphoreGive(g_tunner_audio.lock);
+    return 0;
+}
+
 void tunner_audio_play_deinit(void)
 {
     if (g_tunner_audio.lock != NULL) {
@@ -1389,6 +1474,8 @@ void tunner_audio_play_deinit(void)
     g_tunner_audio.pending_len = 0;
     g_tunner_audio.direct_pending_len = 0;
     g_tunner_audio.output_pending_len = 0;
+    g_tunner_audio.seek_fade_in_pending = false;
+    g_tunner_audio.seek_fade_in_ms = 0U;
     tunner_audio_inflight_reset();
     g_tunner_audio.bypass_active = false;
     g_tunner_audio.rx_started = false;

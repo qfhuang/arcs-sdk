@@ -417,6 +417,43 @@ void test_card_bt_fallback_formats_and_a2dp_capture_rejection(void)
                                            &s_capture_fixture));
 }
 
+void test_card_bt_a2dp_reset_discards_without_drain_or_close(void)
+{
+    fake_bt_snapshot_t snapshot;
+    acmf_handle_t *handle;
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP));
+    handle = open_bt(ACMF_CAP_OUTPUT, &s_a2dp_format);
+    TEST_ASSERT_NOT_NULL(handle);
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_reset_output(handle, 10U));
+    TEST_ASSERT_TRUE(fake_bt_get_snapshot(&snapshot));
+    TEST_ASSERT_EQUAL_UINT(1, snapshot.discard_calls);
+    TEST_ASSERT_EQUAL_UINT32(500U, snapshot.discard_timeout_ms);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.drain_calls);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.close_calls);
+    TEST_ASSERT_TRUE(snapshot.profile_open);
+}
+
+void test_card_bt_reset_propagates_discard_error_and_rejects_hfp(void)
+{
+    fake_bt_snapshot_t snapshot;
+    acmf_handle_t *handle;
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP));
+    handle = open_bt(ACMF_CAP_OUTPUT, &s_a2dp_format);
+    TEST_ASSERT_NOT_NULL(handle);
+    fake_bt_set_discard_result(BT_AUDIO_ERR_TIMEOUT);
+    TEST_ASSERT_EQUAL_INT(-ETIMEDOUT,
+                          acmf_handle_reset_output(handle, 10U));
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_HFP));
+    TEST_ASSERT_EQUAL_INT(-ENOTSUP,
+                          acmf_handle_reset_output(handle, 10U));
+    TEST_ASSERT_TRUE(fake_bt_get_snapshot(&snapshot));
+    TEST_ASSERT_EQUAL_UINT(1, snapshot.discard_calls);
+}
+
 void run_card_bt_tests(void)
 {
     RUN_TEST(test_card_bt_a2dp_open_negotiates_encode_write_drain_and_close);
@@ -429,4 +466,6 @@ void run_card_bt_tests(void)
     RUN_TEST(test_card_bt_hfp_ring_wrap_full_and_empty_timeout);
     RUN_TEST(test_card_bt_profile_switch_reopens_and_updates_format);
     RUN_TEST(test_card_bt_fallback_formats_and_a2dp_capture_rejection);
+    RUN_TEST(test_card_bt_a2dp_reset_discards_without_drain_or_close);
+    RUN_TEST(test_card_bt_reset_propagates_discard_error_and_rejects_hfp);
 }

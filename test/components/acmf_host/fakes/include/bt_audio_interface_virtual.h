@@ -36,6 +36,7 @@ bool vintf_profile_is_opened(void);
 bt_audio_error_t vintf_profile_abort_open(uint32_t timeout_ms);
 int vintf_playback_write(const void *buffer, size_t size);
 bt_audio_error_t vintf_playback_drain(uint32_t timeout_ms);
+bt_audio_error_t vintf_playback_discard(uint32_t timeout_ms);
 bt_audio_error_t bt_vintf_set_encode_mode(bool encode_pcm);
 bt_audio_error_t bt_vintf_set_frame_params(uint32_t frame_duration_us,
                                            size_t frame_size_bytes);
@@ -50,6 +51,7 @@ typedef struct {
     unsigned int abort_calls;
     unsigned int write_calls;
     unsigned int drain_calls;
+    unsigned int discard_calls;
     unsigned int encode_mode_calls;
     vintf_profile_type_t profile;
     bool profile_open;
@@ -58,6 +60,7 @@ typedef struct {
     size_t write_size;
     uint8_t write_data[FAKE_BT_WRITE_MAX_BYTES];
     uint32_t drain_timeout_ms;
+    uint32_t discard_timeout_ms;
     uint32_t abort_timeout_ms;
     unsigned int callbacks_inflight;
     bool open_callback_registered;
@@ -71,6 +74,7 @@ void fake_bt_inject_hfp(const int16_t *samples, size_t sample_count);
 void fake_bt_set_open_result(int result);
 void fake_bt_set_write_result(int result);
 void fake_bt_set_drain_result(int result);
+void fake_bt_set_discard_result(int result);
 void fake_bt_set_encode_result(int result);
 void fake_bt_set_auto_complete(bool enabled);
 void fake_bt_set_auto_format(uint32_t sample_rate, uint8_t channels);

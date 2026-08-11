@@ -25,6 +25,7 @@
 #define VINTF_OPEN_TIMEOUT_MS 5000
 #define VINTF_ABORT_OPEN_TIMEOUT_MS 500
 #define VINTF_DRAIN_TIMEOUT_MS 500
+#define VINTF_DISCARD_TIMEOUT_MS 500
 
 extern bt_audio_error_t bt_vintf_set_encode_mode(bool encode_pcm);
 
@@ -363,6 +364,48 @@ static int bt_get_hw_config(void *ctx, acmf_hw_config_t *cfg)
     return 0;
 }
 
+static int bt_audio_error_to_errno(bt_audio_error_t err)
+{
+    switch (err) {
+    case BT_AUDIO_OK:
+        return 0;
+    case BT_AUDIO_ERR_INVALID_PARAM:
+        return -EINVAL;
+    case BT_AUDIO_ERR_NOT_INITIALIZED:
+    case BT_AUDIO_ERR_NOT_FOUND:
+        return -ENODEV;
+    case BT_AUDIO_ERR_NOT_SUPPORTED:
+        return -ENOTSUP;
+    case BT_AUDIO_ERR_BUSY:
+        return -EBUSY;
+    case BT_AUDIO_ERR_TIMEOUT:
+        return -ETIMEDOUT;
+    case BT_AUDIO_ERR_INVALID_STATE:
+        return -EAGAIN;
+    default:
+        return -EIO;
+    }
+}
+
+static int bt_reset_output(void *ctx, uint32_t fade_ms)
+{
+    struct bt_ctx *c = ctx;
+
+    (void)fade_ms;
+    if (c == NULL) {
+        return -EINVAL;
+    }
+    if (bt_current_profile() == ACMF_BT_PROFILE_HFP) {
+        return -ENOTSUP;
+    }
+    if (!c->vintf_opened || !vintf_profile_is_opened()) {
+        return -EAGAIN;
+    }
+
+    return bt_audio_error_to_errno(
+        vintf_playback_discard(VINTF_DISCARD_TIMEOUT_MS));
+}
+
 static int bt_set_capture_cb(void *ctx, acmf_card_capture_cb_t cb, void *cb_ctx)
 {
     struct bt_ctx *c = ctx;
@@ -392,6 +435,7 @@ static const acmf_ops_t s_bt_ops = {
     .read = bt_read,
     .get_hw_config = bt_get_hw_config,
     .set_capture_cb = bt_set_capture_cb,
+    .reset_output = bt_reset_output,
 };
 
 void acmf_card_bt_init(void)

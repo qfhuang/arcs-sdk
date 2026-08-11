@@ -24,6 +24,7 @@
 #include <sys/time.h>
 #include <errno.h>
 #endif
+#include "http_recv_control.h"
 #include <stdbool.h>
 #ifdef PLAYER_SSL
 #include <ze_transport_ssl.h>
@@ -39,7 +40,6 @@
 
 #define HTTPS_PORT (443)
 #define HTTP_PORT (80)
-#define HTTP_RECV_TIMEOUT (500)
 #define HTTPS_RECV_TIMEOUT (3000)
 #define HTTP_CONNECT_TIMEOUT_MS (3000)
 #define HEADER_MAX_LEN (4 * 1024)
@@ -216,7 +216,8 @@ int32_t _ssl_recv(NetworkContext_t *pNetworkContext, void *pBuffer, size_t bytes
 				break;
 			}
 		}
-	} while (((uint32_t)retry_cnt < read_retry_count) && (pNetworkContext->end_retry == 0));
+	} while (((uint32_t)retry_cnt < read_retry_count) &&
+		!http_recv_is_cancelled(&pNetworkContext->end_retry));
 
 	lisaplayer_http_received_hook(read_len);
 #ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
@@ -247,8 +248,9 @@ int32_t _ssl_send(NetworkContext_t *pNetworkContext, const void *pBuffer, size_t
 int32_t _recv(NetworkContext_t *pNetworkContext, void *pBuffer, size_t bytesToRecv)
 {
 	int read_len = 0;
-	int retry_cnt = 0;
 	const uint32_t read_retry_count = _http_get_read_retry_count(pNetworkContext->read_retry_count);
+	const uint32_t poll_limit = http_recv_poll_limit(read_retry_count);
+	uint32_t poll_count = 0;
 #ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
 	uint64_t recv_start_ms = lisa_os_get_ticks();
 	uint32_t outside_cost_ms = pNetworkContext->last_recv_exit_ms ?
@@ -256,16 +258,17 @@ int32_t _recv(NetworkContext_t *pNetworkContext, void *pBuffer, size_t bytesToRe
 #endif
 
 	do {
-
 		read_len = recv(pNetworkContext->mocked, pBuffer, bytesToRecv, 0);
 		if (read_len < 0 && (errno == EWOULDBLOCK || errno == EINTR)) {
-			LISA_PLY_LOGE(TAG, "[%d]recv timeout and retry", __LINE__);
-			lisa_thread_mdelay(10);
-			retry_cnt++;
+			poll_count++;
+			if ((poll_count % HTTP_RECV_POLLS_PER_RETRY) == 0U) {
+				LISA_PLY_LOGE(TAG, "[%d]recv timeout and retry", __LINE__);
+			}
 		} else {
 			break;
 		}
-	} while (((uint32_t)retry_cnt < read_retry_count) && (pNetworkContext->end_retry == 0));
+	} while (poll_count < poll_limit &&
+		!http_recv_is_cancelled(&pNetworkContext->end_retry));
 
 	lisaplayer_http_received_hook(read_len);
 #ifdef LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
@@ -383,7 +386,7 @@ CONN_FAIL_DNS_CACHE_RETRY:
 	} else {
 #endif
 		struct timeval tv = {0};
-		_ms_to_timeval(HTTP_RECV_TIMEOUT, &tv);
+		_ms_to_timeval(HTTP_RECV_POLL_TIMEOUT_MS, &tv);
 
 		/* Standard platform: Set non-blocking mode for connection timeout */
 	#ifdef PLAYER_SUPPORT_SET_CONNECT_TIMEOUT
@@ -400,6 +403,7 @@ CONN_FAIL_DNS_CACHE_RETRY:
 		}
 	#endif
 		setsockopt(tcp_socket, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		_ms_to_timeval(HTTP_RECV_RETRY_WINDOW_MS, &tv);
 		setsockopt(tcp_socket, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 		ret = connect(tcp_socket, (struct sockaddr *)(&remote_ip), sizeof(struct sockaddr));
 		if (ret < 0) {
@@ -600,7 +604,7 @@ static int _http_client_connect(NetContext *c, const char *url, const char *head
 		}
 	}
 	net_context->mocked = tcp_socket;
-	net_context->end_retry = 0;
+	http_recv_clear_cancel(&net_context->end_retry);
 	net_context->read_retry_count = _http_get_read_retry_count(c->read_retry_count);
 
 	// add headers and reqestinfo
@@ -924,6 +928,7 @@ static int _http_client_read(NetContext *c, int size)
 
 static int _http_open_retry(NetContext *c, int64_t pos) {
 	_http_client_close(c);
+	http_recv_clear_cancel(&c->trans_info->pNetworkContext->end_retry);
 	c->response->eof = 0;
 	c->resp_read_len = 0;
 	// connect socket
@@ -1210,18 +1215,10 @@ static int http_pre_close(URLContext *h)
 	NetContext *c = h->priv_data;
 	if (!c) return -1;
 
-#if 1
-	// 停止重试
 	if (c->trans_info && c->trans_info->pNetworkContext) {
-		c->trans_info->pNetworkContext->end_retry = 1;
+		NetworkContext_t *network = c->trans_info->pNetworkContext;
+		http_recv_request_cancel(&network->end_retry);
 	}
-#else
-	// 直接关闭 Socket
-	if (c->socket < 0) return -1;
-
-	closesocket(c->socket);
-	c->socket = -1;
-#endif
 	return 0;
 }
 

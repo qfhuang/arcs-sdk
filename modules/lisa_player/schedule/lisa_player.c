@@ -1666,19 +1666,30 @@ PlayerErr _player_seek(PLAYER_HANDLE h, int seek_ms)
 
 	LISA_PLY_LOGI(TAG, "player seek player status : %d", handle->m_player_state);
 
+	if (lisa_demux_drop_data_for_seek(handle->m_demux) != 0) {
+		LISA_PLY_LOGE(TAG, "enable demux seek data gate fail");
+		return PLAYER_OP_FAIL;
+	}
+	if (handle->m_url_ctx && handle->m_url_ctx->prot &&
+		handle->m_url_ctx->prot->url_pre_close) {
+		/* Cancel the old-position read before waiting for the demux thread
+		 * to run the target Range seek. */
+		(void)handle->m_url_ctx->prot->url_pre_close(handle->m_url_ctx);
+	}
+
+	// 先打断 Demux，避免 clear 后旧输入再次进入队列
+	LISA_PLY_LOGI(TAG, "player seek step: interrupt demux data");
+	ret = lisa_demux_data_interrupt(handle->m_demux, false);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "interrupt demux data fail");
+		return PLAYER_OP_FAIL;
+	}
+
 	// 清除Demux数据
 	LISA_PLY_LOGI(TAG, "player seek step: clear demux data");
 	ret = demux_base.vt.data_func.clear_data(&demux_base);
 	if (ret != 0) {
 		LISA_PLY_LOGE(TAG, "demux flow: clear fail %d", ret);
-		return PLAYER_OP_FAIL;
-	}
-
-	// 打断Demux数据解析
-	LISA_PLY_LOGI(TAG, "player seek step: interrupt demux data");
-	ret = lisa_demux_data_interrupt(handle->m_demux, false);
-	if (ret != 0) {
-		LISA_PLY_LOGE(TAG, "interrupt demux data fail");
 		return PLAYER_OP_FAIL;
 	}
 
@@ -1708,11 +1719,43 @@ PlayerErr _player_seek(PLAYER_HANDLE h, int seek_ms)
 		return PLAYER_OP_FAIL;
 	}
 
+	/* Reset codec-owned state on the decode thread before post-seek data is
+	 * consumed.  MP3 keeps compressed tail bytes and a cross-frame bit
+	 * reservoir, neither of which may survive a discontinuous seek. */
+	LISA_PLY_LOGI(TAG, "player seek step: reset decode state");
+	ret = lisa_decode_reset_for_seek(handle->m_decode, (uint32_t)seek_ms);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "decode flow: seek reset fail %d", ret);
+		return PLAYER_OP_FAIL;
+	}
+	/* A decode already in flight when Seek started may have queued one final
+	 * old PCM block before handling the reset request. */
+	ret = decode_base.vt.data_func.clear_data(&decode_base);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "decode flow: post-reset clear fail %d", ret);
+		lisa_decode_resume_after_seek(handle->m_decode);
+		return PLAYER_OP_FAIL;
+	}
+
+	LISA_PLY_LOGI(TAG, "player seek step: flush track data");
+	ret = lisa_track_flush(handle->m_track, handle->m_play->m_track_id);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "track flush fail %d", ret);
+		lisa_decode_resume_after_seek(handle->m_decode);
+		return PLAYER_OP_FAIL;
+	}
+
 	// Seek Demux
 	LISA_PLY_LOGI(TAG, "player seek step: seek demux");
 	ret = demux_base.vt.ctrl_func.seek(&demux_base, seek_ms);
 	if (ret != 0) {
 		LISA_PLY_LOGE(TAG, "demux flow: seek fail %d", ret);
+		lisa_decode_resume_after_seek(handle->m_decode);
+		return PLAYER_OP_FAIL;
+	}
+	ret = lisa_decode_resume_after_seek(handle->m_decode);
+	if (ret != 0) {
+		LISA_PLY_LOGE(TAG, "decode flow: resume after seek fail %d", ret);
 		return PLAYER_OP_FAIL;
 	}
 	// 唤醒可能已经暂停的Demux/Decode线程
@@ -1728,10 +1771,12 @@ PlayerErr _player_seek(PLAYER_HANDLE h, int seek_ms)
 	ret = demux_base.vt.ctrl_func.start(&demux_base);
 	if (ret != 0) {
 		LISA_PLY_LOGE(TAG, "demux flow: start fail %d", ret);
+		return PLAYER_OP_FAIL;
 	}
 	ret = decode_base.vt.ctrl_func.start(&decode_base);
 	if (ret != 0) {
 		LISA_PLY_LOGE(TAG, "decode flow: start fail %d", ret);
+		return PLAYER_OP_FAIL;
 	}
 
 	lisa_play_clear_data(handle->m_play);

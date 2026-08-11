@@ -444,6 +444,29 @@ void test_card_dac_tuner_refcount_and_force_unregister_cleanup_once(void)
     TEST_ASSERT_FALSE(after_stale_close.prepared);
 }
 
+void test_card_dac_tuner_seek_reset_preserves_handle_and_reprepares(void)
+{
+    const int16_t data[] = {1, -1};
+    fake_tunner_snapshot_t snapshot;
+    acmf_handle_t *handle = open_dac("dac");
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(2, acmf_handle_write(handle, data, 2));
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_reset_output(handle, 10U));
+    snapshot = tuner_snapshot();
+    TEST_ASSERT_EQUAL_UINT(1U, snapshot.reset_for_seek_calls);
+    TEST_ASSERT_EQUAL_UINT32(10U, snapshot.last_reset_fade_ms);
+    TEST_ASSERT_FALSE(snapshot.prepared);
+    TEST_ASSERT_TRUE(snapshot.initialized);
+
+    TEST_ASSERT_EQUAL_INT(2, acmf_handle_write(handle, data, 2));
+    snapshot = tuner_snapshot();
+    TEST_ASSERT_EQUAL_UINT(2U, snapshot.prepare_calls);
+    TEST_ASSERT_EQUAL_UINT(2U, snapshot.write_calls);
+    TEST_ASSERT_TRUE(snapshot.prepared);
+    TEST_ASSERT_EQUAL_INT(0, acmf_dac_tuner_close_handle(handle));
+}
+
 void run_card_dac_tuner_tests(void)
 {
     RUN_TEST(test_card_dac_tuner_init_failure_stops_before_prepare);
@@ -458,4 +481,5 @@ void run_card_dac_tuner_tests(void)
     RUN_TEST(test_card_dac_tuner_active_rate_change_defers_reprepare_and_can_retry);
     RUN_TEST(test_card_dac_tuner_closed_and_failed_open_handles_reject_operations);
     RUN_TEST(test_card_dac_tuner_refcount_and_force_unregister_cleanup_once);
+    RUN_TEST(test_card_dac_tuner_seek_reset_preserves_handle_and_reprepares);
 }

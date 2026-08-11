@@ -20,6 +20,15 @@ static void reset_after_session(void)
     tuner_test_reset_fakes();
 }
 
+static bool audio_gain_calls_reached(void *ctx)
+{
+    const unsigned *expected_calls = ctx;
+    fake_lisa_audio_snapshot_t audio;
+
+    fake_lisa_audio_get_snapshot(&audio);
+    return audio.set_gain_calls >= *expected_calls;
+}
+
 void test_tuner_init_creation_failures_are_retryable(void)
 {
     static const fake_freertos_create_type_t failures[] = {
@@ -214,6 +223,66 @@ void test_tuner_direct_deinit_stops_audio_and_allows_clean_reprepare(void)
     TEST_ASSERT_EQUAL_UINT(1U, audio.stop_calls);
 }
 
+void test_tuner_seek_reset_fades_then_discards_and_can_reprepare(void)
+{
+    uint8_t output[4096] = {0};
+    fake_lisa_audio_snapshot_t audio;
+    const unsigned expected_gain_calls = 20U;
+    size_t stop_index = SIZE_MAX;
+    size_t resume_write_index = SIZE_MAX;
+    size_t resume_gain_index = SIZE_MAX;
+
+    TEST_ASSERT_EQUAL_INT(0, tunner_audio_play_prepare(16000U));
+    TEST_ASSERT_EQUAL_INT(0, tunner_audio_play_reset_for_seek(10U));
+    fake_lisa_audio_get_snapshot(&audio);
+
+    TEST_ASSERT_EQUAL_UINT(10U, audio.set_gain_calls);
+    TEST_ASSERT_EQUAL_INT8(-113, audio.gain_history[9].digital_gain);
+    TEST_ASSERT_EQUAL_UINT(1U, audio.stop_calls);
+    TEST_ASSERT_EQUAL_UINT(0U, audio.flush_calls);
+    TEST_ASSERT_FALSE(audio.playback_started);
+
+    for (size_t i = 0U; i < audio.op_count; ++i) {
+        if (audio.ops[i] == FAKE_LISA_AUDIO_OP_STOP) {
+            stop_index = i;
+            break;
+        }
+    }
+    TEST_ASSERT_NOT_EQUAL(SIZE_MAX, stop_index);
+    TEST_ASSERT_EQUAL_INT(FAKE_LISA_AUDIO_OP_SET_GAIN,
+                          audio.ops[stop_index - 1U]);
+
+    TEST_ASSERT_EQUAL_INT(0, tunner_audio_play_prepare(16000U));
+    fake_lisa_audio_get_snapshot(&audio);
+    TEST_ASSERT_EQUAL_UINT(2U, audio.config_calls);
+    TEST_ASSERT_EQUAL_UINT(2U, audio.start_calls);
+    TEST_ASSERT_TRUE(audio.playback_started);
+    TEST_ASSERT_EQUAL_INT8(-113, audio.config.gain.digital_gain);
+
+    TEST_ASSERT_TRUE(fake_acomp_tuner_inject_rx(1, output, sizeof(output), 91U));
+    tuner_test_wake_worker();
+    TEST_ASSERT_TRUE(tuner_test_wait_for_audio_writes(1U, 200U));
+    TEST_ASSERT_TRUE(acmf_test_wait_until(audio_gain_calls_reached,
+                                          (void *)&expected_gain_calls, 200U));
+    fake_lisa_audio_get_snapshot(&audio);
+
+    TEST_ASSERT_EQUAL_UINT(expected_gain_calls, audio.set_gain_calls);
+    TEST_ASSERT_EQUAL_INT8(
+        -12, audio.gain_history[expected_gain_calls - 1U].digital_gain);
+    for (size_t i = stop_index + 1U; i < audio.op_count; ++i) {
+        if (audio.ops[i] == FAKE_LISA_AUDIO_OP_WRITE &&
+            resume_write_index == SIZE_MAX) {
+            resume_write_index = i;
+        } else if (audio.ops[i] == FAKE_LISA_AUDIO_OP_SET_GAIN &&
+                   resume_gain_index == SIZE_MAX) {
+            resume_gain_index = i;
+        }
+    }
+    TEST_ASSERT_NOT_EQUAL(SIZE_MAX, resume_write_index);
+    TEST_ASSERT_NOT_EQUAL(SIZE_MAX, resume_gain_index);
+    TEST_ASSERT_TRUE(resume_write_index < resume_gain_index);
+}
+
 void run_tuner_lifecycle_tests(void)
 {
     RUN_TEST(test_tuner_init_creation_failures_are_retryable);
@@ -224,4 +293,5 @@ void run_tuner_lifecycle_tests(void)
     RUN_TEST(test_tuner_prepare_rate_change_reuses_tuner_and_restarts_audio);
     RUN_TEST(test_tuner_stop_and_deinit_are_repeatable_and_release_controls);
     RUN_TEST(test_tuner_direct_deinit_stops_audio_and_allows_clean_reprepare);
+    RUN_TEST(test_tuner_seek_reset_fades_then_discards_and_can_reprepare);
 }

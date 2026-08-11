@@ -21,6 +21,7 @@ typedef struct {
     int config_result;
     int start_result;
     int stop_result;
+    int set_gain_result;
     int write_result;
     int flush_result;
     lisa_audio_callback_t callback;
@@ -148,6 +149,13 @@ void fake_lisa_audio_set_stop_result(int result)
 {
     pthread_mutex_lock(&s_lock);
     s_state.stop_result = result;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void fake_lisa_audio_set_gain_result(int result)
+{
+    pthread_mutex_lock(&s_lock);
+    s_state.set_gain_result = result;
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -366,6 +374,25 @@ int lisa_audio_play_stop(lisa_device_t *dev)
     if (result == LISA_DEVICE_OK) {
         s_state.snapshot.playback_started = false;
     }
+    pthread_mutex_unlock(&s_lock);
+    return result;
+}
+
+int lisa_audio_play_set_gain(lisa_device_t *dev,
+                             const lisa_audio_gain_t *gain)
+{
+    int result;
+
+    if (dev == NULL || gain == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    pthread_mutex_lock(&s_lock);
+    record_op(FAKE_LISA_AUDIO_OP_SET_GAIN);
+    if (s_state.snapshot.set_gain_calls < FAKE_LISA_AUDIO_GAIN_HISTORY_MAX) {
+        s_state.snapshot.gain_history[s_state.snapshot.set_gain_calls] = *gain;
+    }
+    s_state.snapshot.set_gain_calls++;
+    result = s_state.set_gain_result;
     pthread_mutex_unlock(&s_lock);
     return result;
 }

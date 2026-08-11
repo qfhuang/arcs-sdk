@@ -19,6 +19,23 @@ static inline uint16_t tunner_audio_buffer_samples(uint32_t sample_rate,
     return (uint16_t)samples;
 }
 
+static inline int8_t tunner_audio_fade_gain_db(int8_t start_db,
+                                               int8_t mute_db,
+                                               uint32_t step,
+                                               uint32_t steps)
+{
+    if (steps == 0U || step >= steps) {
+        return mute_db;
+    }
+    if (step == 0U) {
+        return start_db;
+    }
+
+    int32_t delta = (int32_t)mute_db - (int32_t)start_db;
+    return (int8_t)((int32_t)start_db +
+                    (delta * (int32_t)step) / (int32_t)steps);
+}
+
 static inline size_t tunner_audio_output_flush_bytes(size_t buffered_bytes,
                                                      bool playback_started,
                                                      size_t prebuffer_bytes,

@@ -60,6 +60,8 @@ bool bt_audio_stream_lifecycle_begin(bt_audio_stream_lifecycle_t *lc,
                                      bt_audio_session_handle_t *session);
 void bt_audio_stream_lifecycle_end(bt_audio_stream_lifecycle_t *lc);
 void bt_audio_stream_lifecycle_wait_idle(bt_audio_stream_lifecycle_t *lc);
+bool bt_audio_stream_lifecycle_wait_idle_timeout(bt_audio_stream_lifecycle_t *lc,
+                                                 uint32_t timeout_ms);
 
 #ifdef __cplusplus
 }

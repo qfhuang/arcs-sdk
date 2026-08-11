@@ -55,6 +55,12 @@ int acmf_handle_get_hw_config(acmf_handle_t *handle, acmf_hw_config_t *cfg);
 int acmf_handle_set_hw_config(acmf_handle_t *handle, const acmf_hw_config_t *cfg);
 
 /**
+ * End the current output stream at a discontinuity and discard queued audio.
+ * The handle remains open and may accept a new stream after this call.
+ */
+int acmf_handle_reset_output(acmf_handle_t *handle, uint32_t fade_ms);
+
+/**
  * Write audio data through a handle (resampled to hw rate if needed).
  * @return hardware/output samples accepted, 0 when conversion buffered the
  *         input without producing hardware samples, or a negative errno.

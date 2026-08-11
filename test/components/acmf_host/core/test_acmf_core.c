@@ -129,19 +129,45 @@ static int direct_open(void *ctx)
     return 0;
 }
 
+static bool s_direct_reset_in_callback;
+static bool s_direct_close_during_reset;
+static int s_direct_close_calls;
+static uint32_t s_direct_hw_rate = 16000U;
+
 static void direct_close(void *ctx)
 {
     (void)ctx;
+    s_direct_close_calls++;
+    s_direct_close_during_reset |= s_direct_reset_in_callback;
 }
 
 static int direct_get_hw_config(void *ctx, acmf_hw_config_t *cfg)
 {
     (void)ctx;
     *cfg = (acmf_hw_config_t){
-        .sample_rate = 16000,
+        .sample_rate = s_direct_hw_rate,
         .channels = 1,
         .bits_per_sample = 16,
     };
+    return 0;
+}
+
+static uint32_t s_direct_reset_fade_ms;
+static int s_direct_reset_calls;
+static acmf_card_t *s_direct_reset_unregister_card;
+static int s_direct_reset_unregister_result;
+
+static int direct_reset_output(void *ctx, uint32_t fade_ms)
+{
+    (void)ctx;
+    s_direct_reset_in_callback = true;
+    s_direct_reset_calls++;
+    s_direct_reset_fade_ms = fade_ms;
+    if (s_direct_reset_unregister_card != NULL) {
+        s_direct_reset_unregister_result =
+            tracked_card_unregister(s_direct_reset_unregister_card);
+    }
+    s_direct_reset_in_callback = false;
     return 0;
 }
 
@@ -149,6 +175,13 @@ static const acmf_ops_t s_ops_without_hw_set = {
     .open = direct_open,
     .close = direct_close,
     .get_hw_config = direct_get_hw_config,
+};
+
+static const acmf_ops_t s_ops_with_output_reset = {
+    .open = direct_open,
+    .close = direct_close,
+    .get_hw_config = direct_get_hw_config,
+    .reset_output = direct_reset_output,
 };
 
 static acmf_card_t *register_card(fake_card_t *fake, const char *name,
@@ -1144,6 +1177,89 @@ void test_acmf_io_propagates_driver_errors_and_validates_closed_handles(void)
     cleanup_card(card, &fake);
 }
 
+void test_acmf_output_reset_validates_support_and_forwards_duration(void)
+{
+    acmf_card_t *plain_card = tracked_card_register(
+        "plain-reset", ACMF_CAP_OUTPUT, 0, 0,
+        &s_ops_without_hw_set, NULL);
+    acmf_card_t *reset_card = tracked_card_register(
+        "with-reset", ACMF_CAP_OUTPUT, 0, 0,
+        &s_ops_with_output_reset, NULL);
+    acmf_handle_t *plain = tracked_handle_open(
+        "plain-reset", ACMF_CAP_OUTPUT, &s_mono_16k);
+    acmf_handle_t *reset = tracked_handle_open(
+        "with-reset", ACMF_CAP_OUTPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(plain_card);
+    TEST_ASSERT_NOT_NULL(reset_card);
+    TEST_ASSERT_NOT_NULL(plain);
+    TEST_ASSERT_NOT_NULL(reset);
+    TEST_ASSERT_EQUAL_INT(-EINVAL, acmf_handle_reset_output(NULL, 10U));
+    TEST_ASSERT_EQUAL_INT(-ENOTSUP, acmf_handle_reset_output(plain, 10U));
+
+    s_direct_reset_calls = 0;
+    s_direct_reset_fade_ms = 0U;
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_reset_output(reset, 10U));
+    TEST_ASSERT_EQUAL_INT(1, s_direct_reset_calls);
+    TEST_ASSERT_EQUAL_UINT32(10U, s_direct_reset_fade_ms);
+
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(reset));
+    TEST_ASSERT_EQUAL_INT(-ENODEV, acmf_handle_reset_output(reset, 10U));
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(plain));
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(reset_card));
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(plain_card));
+}
+
+void test_acmf_output_reset_keeps_card_alive_until_callback_returns(void)
+{
+    acmf_card_t *card = tracked_card_register(
+        "reset-lifetime", ACMF_CAP_OUTPUT, 0, 0,
+        &s_ops_with_output_reset, NULL);
+    acmf_handle_t *handle = tracked_handle_open(
+        "reset-lifetime", ACMF_CAP_OUTPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(card);
+    TEST_ASSERT_NOT_NULL(handle);
+    s_direct_reset_unregister_card = card;
+    s_direct_reset_unregister_result = -1;
+    s_direct_reset_in_callback = false;
+    s_direct_close_during_reset = false;
+    s_direct_close_calls = 0;
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_reset_output(handle, 10U));
+    TEST_ASSERT_EQUAL_INT(0, s_direct_reset_unregister_result);
+    TEST_ASSERT_FALSE(s_direct_close_during_reset);
+    TEST_ASSERT_EQUAL_INT(1, s_direct_close_calls);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+
+    s_direct_reset_unregister_card = NULL;
+}
+
+void test_acmf_output_reset_recreates_write_resampler(void)
+{
+    int attempts_before;
+    int reset_result;
+    acmf_card_t *card;
+    acmf_handle_t *handle;
+
+    s_direct_hw_rate = 48000U;
+    card = tracked_card_register("reset-resampler", ACMF_CAP_OUTPUT, 0, 0,
+                                 &s_ops_with_output_reset, NULL);
+    handle = tracked_handle_open("reset-resampler", ACMF_CAP_OUTPUT,
+                                 &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(card);
+    TEST_ASSERT_NOT_NULL(handle);
+    attempts_before = g_fake_runtime.allocation_attempts;
+    reset_result = acmf_handle_reset_output(handle, 10U);
+    s_direct_hw_rate = 16000U;
+
+    TEST_ASSERT_EQUAL_INT(0, reset_result);
+    TEST_ASSERT_EQUAL_INT(1, g_fake_runtime.allocation_attempts - attempts_before);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
+}
+
 void run_acmf_core_tests(void)
 {
     RUN_TEST(test_acmf_init_reports_mutex_allocation_failure);
@@ -1183,4 +1299,7 @@ void run_acmf_core_tests(void)
     RUN_TEST(test_acmf_chunked_read_returns_converted_partial_driver_data);
     RUN_TEST(test_acmf_chunked_read_returns_output_before_zero_or_error);
     RUN_TEST(test_acmf_io_propagates_driver_errors_and_validates_closed_handles);
+    RUN_TEST(test_acmf_output_reset_validates_support_and_forwards_duration);
+    RUN_TEST(test_acmf_output_reset_keeps_card_alive_until_callback_returns);
+    RUN_TEST(test_acmf_output_reset_recreates_write_resampler);
 }
