@@ -181,6 +181,19 @@ uint8_t lisa_bt_avrcp_play_status_set(uint8_t conidx, uint8_t play_status)
     return bt_classic_send_evt(BT_OS_AVRCP_PLAY_STATUS_SET_EVT, &info, sizeof(info));
 }
 
+uint8_t lisa_bt_avrcp_volume_set(uint8_t conidx, uint8_t volume)
+{
+    bt_avrcp_absolute_volume_info_t info;
+
+    if (volume > 0x7FU) {
+        return 1;
+    }
+    info.conidx = conidx;
+    info.volume = volume;
+    return bt_classic_send_evt(BT_OS_AVRCP_LOCAL_VOLUME_CHANGED_EVT,
+                               &info, sizeof(info));
+}
+
 /*
  * GAP API
  ****************************************************************************************

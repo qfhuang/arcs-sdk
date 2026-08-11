@@ -150,6 +150,19 @@ uint8_t lisa_bt_hfp_send_audio(uint8_t conidx, uint16_t len, const uint8_t *data
  */
 uint8_t lisa_bt_avrcp_play_status_set(uint8_t conidx, uint8_t play_status);
 
+/**
+ * @brief Set the desired AVRCP absolute volume
+ *
+ * The value is retained for capability synchronization. In Source role it is
+ * sent to a connected peer that supports absolute volume; in Target role it
+ * updates the local AVRCP volume.
+ *
+ * @param conidx Connection index
+ * @param volume Absolute volume in the range 0x00..0x7f
+ * @return 0 on success, non-zero on invalid input or queue failure
+ */
+uint8_t lisa_bt_avrcp_volume_set(uint8_t conidx, uint8_t volume);
+
 /*
  * GAP API
  ****************************************************************************************

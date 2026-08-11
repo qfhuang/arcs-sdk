@@ -29,6 +29,7 @@
 #include "ble_prf.h"
 
 #include "bt_classic_if.h"
+#include "avrcp_volume_sync_policy.h"
 
 #include "bt_stack_cfg.h"
 #include "bt_stack_hal.h"
@@ -53,6 +54,9 @@ static gap_bdaddr_t s_classic_peer_addr;
 static bool s_classic_peer_valid;
 static bool s_profile_connect_pending;
 static uint8_t s_profile_connect_conidx;
+#if BT_MUSIC_PRESENT
+static avrcp_volume_sync_policy_t s_avrcp_volume_sync_policy;
+#endif
 
 /*
  * DEFINES
@@ -121,6 +125,9 @@ static void avrcp_set_absolute_volume_cmp(uint8_t conidx, uint16_t status);
 static void avrcp_absolute_volume_support_ind(uint8_t conidx, uint8_t support);
 static void avrcp_set_absolute_volume_ind(uint8_t conidx, uint8_t volume);
 static void avrcp_disconnect_ind(uint8_t conidx, uint16_t reason);
+static void avrcp_source_volume_request(uint8_t conidx, uint8_t volume,
+                                        const char *reason);
+static void avrcp_source_volume_complete(uint8_t conidx, const char *reason);
 #endif
 
 #if BT_CALL_PRESENT
@@ -349,6 +356,7 @@ void bt_stack_classic_conn_ind(uint8_t conidx, uint16_t conhdl, gap_bdaddr_t *pe
     stack_env->bt_classic_conidx = conidx;
     
 #if BT_MUSIC_PRESENT
+    avrcp_volume_sync_policy_reset(&s_avrcp_volume_sync_policy);
     stack_env->bt_music_send_cnt = 0;
     stack_env->bt_music_full = 0;
     stack_env->bt_avrcp_local_volume = BT_STACK_AVRCP_VOLUME_DEFAULT;
@@ -436,6 +444,7 @@ void bt_stack_classic_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
     stack_env->bt_classic_hfp_connected = 0;
 
 #if BT_MUSIC_PRESENT
+    avrcp_volume_sync_policy_reset(&s_avrcp_volume_sync_policy);
     stack_env->bt_avrcp_local_play_status = BT_AVRCP_PLAYBACK_STATUS_STOPPED;
     stack_env->bt_avrcp_peer_play_status = BT_AVRCP_PLAYBACK_STATUS_STOPPED;
     stack_env->bt_avrcp_absolute_volume_support = BT_AVRCP_ABSOLUTE_VOLUME_UNKNOWN;
@@ -745,6 +754,7 @@ static void avrcp_connect_cmp(uint8_t conidx, uint16_t status)
     if(status == BT_ERROR_NO_ERROR)
     {
         /* Capability discovery runs in the lower layer after AVCTP connects. */
+        avrcp_volume_sync_policy_reset(&s_avrcp_volume_sync_policy);
         stack_env->bt_avrcp_absolute_volume_support = BT_AVRCP_ABSOLUTE_VOLUME_UNKNOWN;
     }
 
@@ -758,6 +768,7 @@ static void avrcp_disconnect_cmp(uint8_t conidx, uint16_t status)
     /* A failed disconnect request does not mean that the AVCTP link is gone. */
     if((conidx == stack_env->bt_classic_conidx) && (status == BT_ERROR_NO_ERROR))
     {
+        avrcp_volume_sync_policy_reset(&s_avrcp_volume_sync_policy);
         stack_env->bt_classic_avrcp_connected = 0;
         stack_env->bt_avrcp_absolute_volume_support = BT_AVRCP_ABSOLUTE_VOLUME_UNKNOWN;
     }
@@ -782,6 +793,35 @@ static void avrcp_media_cmp(uint8_t conidx, uint16_t status)
     CLOGI("avrcp META_CMP,c:%u,s:%x", conidx, status);
 }
 
+static void avrcp_source_volume_request(uint8_t conidx, uint8_t volume,
+                                        const char *reason)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+    uint8_t send_volume;
+
+    if(avrcp_volume_sync_policy_request(&s_avrcp_volume_sync_policy,
+                                        volume, &send_volume))
+    {
+        stack_env->bt_avrcp_peer_volume = send_volume;
+        app_avrcp_set_absolute_volume(conidx, send_volume);
+        CLOGI("avrcp VOL_%s,c:%u,v:%u", reason, conidx, send_volume);
+    }
+}
+
+static void avrcp_source_volume_complete(uint8_t conidx, const char *reason)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+    uint8_t send_volume;
+
+    if(avrcp_volume_sync_policy_complete(&s_avrcp_volume_sync_policy,
+                                         &send_volume))
+    {
+        stack_env->bt_avrcp_peer_volume = send_volume;
+        app_avrcp_set_absolute_volume(conidx, send_volume);
+        CLOGI("avrcp VOL_%s_NEXT,c:%u,v:%u", reason, conidx, send_volume);
+    }
+}
+
 void bt_stack_avrcp_local_volume_set(uint8_t conidx, uint8_t volume)
 {
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
@@ -791,6 +831,20 @@ void bt_stack_avrcp_local_volume_set(uint8_t conidx, uint8_t volume)
     if(volume != 0)
     {
         stack_env->bt_avrcp_local_volume_before_mute = volume;
+    }
+
+    if(stack_env->bt_role == BT_STACK_CLASSIC_SOURCE)
+    {
+        if((stack_env->bt_open == BT_STATE_OPENED) &&
+           stack_env->bt_classic_connected &&
+           stack_env->bt_classic_avrcp_connected &&
+           (conidx == stack_env->bt_classic_conidx) &&
+           (stack_env->bt_avrcp_absolute_volume_support ==
+            BT_AVRCP_ABSOLUTE_VOLUME_SUPPORTED))
+        {
+            avrcp_source_volume_request(conidx, volume, "LOCAL_SYNC");
+        }
+        return;
     }
 
     /* Apply hardware gain first, then publish the effective Target volume. */
@@ -907,8 +961,18 @@ static void avrcp_notify_ind(uint8_t conidx, uint8_t c_r, uint8_t event_id, uint
     }
     
     CLOGI("avrcp notify ind,c_r:%d,event_id:0x%x-0x%x", c_r, event_id, event_value);
-    bt_stack_upper_classic_avrcp_event(
-        conidx, c_r, event_id, event_value);
+
+    if((event_id == BT_AVRCP_NOTIFI_VOLUME_CHANGED) &&
+       (stack_env->bt_role == BT_STACK_CLASSIC_SOURCE) &&
+       !avrcp_volume_sync_policy_notification_allowed(
+           &s_avrcp_volume_sync_policy))
+    {
+        CLOGI("avrcp NTF_VOL_SYNC_PENDING,c:%u,r:%u,v:%u", conidx, c_r,
+              event_value & 0x7f);
+        return;
+    }
+
+    bt_stack_upper_classic_avrcp_event(conidx, c_r, event_id, event_value);
 
     /*
      * This callback always describes the peer Target while the local device is
@@ -922,15 +986,7 @@ static void avrcp_notify_ind(uint8_t conidx, uint8_t c_r, uint8_t event_id, uint
             CLOGI("avrcp NTF_PLAY,c:%u,r:%u,s:%u", conidx, c_r, event_value);
             break;
         case BT_AVRCP_NOTIFI_VOLUME_CHANGED:
-            /*
-             * INTERIM is only the state returned when registration succeeds.
-             * Some peers report 0 before media starts; do not let that become
-             * the desired source volume and mute the next SetAbsoluteVolume.
-             */
-            if(c_r == BT_AVRCP_NOTIFICATION_TYPE_CHANGED)
-            {
-                stack_env->bt_avrcp_peer_volume = event_value & 0x7f;
-            }
+            stack_env->bt_avrcp_peer_volume = event_value & 0x7f;
             CLOGI("avrcp NTF_VOL,c:%u,r:%u,v:%u", conidx, c_r,
                   event_value & 0x7f);
             break;
@@ -955,16 +1011,26 @@ static void avrcp_absolute_volume_cfm(uint8_t conidx, uint16_t status, uint8_t v
      * is distinct from VolumeChanged notification and is authoritative only
      * when the peer accepted the command.
      */
-    if((conidx == stack_env->bt_classic_conidx) && (status == BT_ERROR_NO_ERROR))
+    if(conidx == stack_env->bt_classic_conidx)
     {
-        stack_env->bt_avrcp_peer_volume = volume & 0x7f;
+        if(status == BT_ERROR_NO_ERROR)
+        {
+            stack_env->bt_avrcp_peer_volume = volume & 0x7f;
+        }
+        avrcp_source_volume_complete(conidx, "CFM");
     }
     CLOGI("avrcp VOL_CFM,c:%u,s:%x,v:%u", conidx, status, volume & 0x7f);
 }
 
 static void avrcp_set_absolute_volume_cmp(uint8_t conidx, uint16_t status)
 {
-    /* Submission succeeded when the command was queued to AVCTP/L2CAP. */
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    if((conidx == stack_env->bt_classic_conidx) &&
+       (status != BT_ERROR_NO_ERROR))
+    {
+        avrcp_source_volume_complete(conidx, "FAIL");
+    }
     CLOGI("avrcp VOL_CMP,c:%u,s:%x", conidx, status);
 }
 
@@ -992,17 +1058,9 @@ static void avrcp_absolute_volume_support_ind(uint8_t conidx, uint8_t support)
        stack_env->bt_classic_avrcp_connected &&
        (stack_env->bt_role == BT_STACK_CLASSIC_SOURCE))
     {
-        uint8_t volume = stack_env->bt_avrcp_local_volume & 0x7f;
-
-        if(volume == 0)
-        {
-            volume = BT_STACK_AVRCP_VOLUME_DEFAULT;
-            stack_env->bt_avrcp_local_volume = volume;
-            stack_env->bt_avrcp_local_volume_before_mute = volume;
-        }
-        stack_env->bt_avrcp_peer_volume = volume;
-        app_avrcp_set_absolute_volume(conidx, volume);
-        CLOGI("avrcp VOL_SYNC,c:%u,v:%u", conidx, volume);
+        avrcp_source_volume_request(conidx,
+                                    stack_env->bt_avrcp_local_volume & 0x7f,
+                                    "SYNC");
     }
 
     CLOGI("avrcp CAP,c:%u,vol:%u", conidx, support);
@@ -1036,6 +1094,7 @@ static void avrcp_disconnect_ind(uint8_t conidx, uint16_t reason)
     /* A remote AVCTP close must clear AVRCP state even while ACL stays up. */
     if(conidx == stack_env->bt_classic_conidx)
     {
+        avrcp_volume_sync_policy_reset(&s_avrcp_volume_sync_policy);
         stack_env->bt_classic_avrcp_connected = 0;
         stack_env->bt_avrcp_absolute_volume_support = BT_AVRCP_ABSOLUTE_VOLUME_UNKNOWN;
     }

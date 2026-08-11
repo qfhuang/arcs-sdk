@@ -63,6 +63,7 @@ if (CONFIG_LISA_BLUETOOTH)
 
         if (CONFIG_LISA_BLUETOOTH_CLASSIC)
             listenai_library_sources(
+                avrcp_volume_sync_policy.c
                 bt_classic_user.c
                 lisa_bt_classic_api_local.c
             )
