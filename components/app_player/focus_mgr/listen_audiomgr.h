@@ -80,6 +80,11 @@ void listen_audiomgr_acquire_channel(listen_audiomgr_t *handle, int id);
 void listen_audiomgr_release_channel(listen_audiomgr_t *handle, int id);
 
 /**
+ * @brief 注销焦点通道并释放其通道槽位
+ */
+void listen_audiomgr_unregister_channel(listen_audiomgr_t *handle, int id);
+
+/**
  * @brief 获取通道名称（用于日志）
  * @param handle 焦点管理器句柄
  * @param id 通道ID

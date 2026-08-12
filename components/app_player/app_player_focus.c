@@ -315,7 +315,7 @@ int app_player_focus_unregister(app_player_t *player)
 
     if (s_audio_focus_mgr && player->focus_channel_id >= 0) {
         LISA_LOGI(TAG, "Releasing focus for player %s before destroy", player->name);
-        listen_audiomgr_release_channel(s_audio_focus_mgr, player->focus_channel_id);
+        listen_audiomgr_unregister_channel(s_audio_focus_mgr, player->focus_channel_id);
         player->focus_channel_id = -1;
     }
 

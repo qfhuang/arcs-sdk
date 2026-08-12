@@ -26,7 +26,7 @@ const char *listen_audiomgr_get_channel_name(listen_audiomgr_t *handle, int id)
     if (handle == NULL) {
         return "UNKNOWN";
     }
-    for (int i = 0; i < handle->channel_count; i++) {
+    for (int i = 0; i < MAX_PLAYER_COUNT; i++) {
         if (handle->channels[i].id == id && handle->channels[i].registered) {
             return handle->channels[i].name ? handle->channels[i].name : "UNKNOWN";
         }
@@ -77,13 +77,8 @@ int listen_audiomgr_register_channel(listen_audiomgr_t *handle,
         return -1;
     }
 
-    if (handle->channel_count >= MAX_PLAYER_COUNT) {
-        LISA_LOGE(TAG, "Max channel count reached");
-        return -1;
-    }
-
     // 检查ID是否已存在
-    for (int i = 0; i < handle->channel_count; i++) {
+    for (int i = 0; i < MAX_PLAYER_COUNT; i++) {
         if (handle->channels[i].id == id && handle->channels[i].registered) {
             LISA_LOGE(TAG, "Channel id %d already registered", id);
             return -1;
@@ -91,7 +86,17 @@ int listen_audiomgr_register_channel(listen_audiomgr_t *handle,
     }
 
     // 注册新通道
-    focus_channel_t *channel = &handle->channels[handle->channel_count];
+    focus_channel_t *channel = NULL;
+    for (int i = 0; i < MAX_PLAYER_COUNT; i++) {
+        if (!handle->channels[i].registered) {
+            channel = &handle->channels[i];
+            break;
+        }
+    }
+    if (channel == NULL) {
+        LISA_LOGE(TAG, "Max channel count reached");
+        return -1;
+    }
     channel->id = id;
     channel->name = (char *)name;
     channel->priority = priority;
@@ -119,7 +124,7 @@ int listen_audiomgr_register_channel(listen_audiomgr_t *handle,
  */
 static focus_channel_t *_get_channel_by_id(listen_audiomgr_t *handle, int id)
 {
-    for (int i = 0; i < handle->channel_count; i++) {
+    for (int i = 0; i < MAX_PLAYER_COUNT; i++) {
         if (handle->channels[i].id == id && handle->channels[i].registered) {
             return &handle->channels[i];
         }
@@ -276,6 +281,25 @@ void listen_audiomgr_release_channel(listen_audiomgr_t *handle, int id)
     // 如果无前景但有背景，背景升为前景
     if (prev_state == FOREGROUND && handle->foreground_id < 0 && handle->background_id >= 0) {
         _set_channel_focus(handle, handle->background_id, FOREGROUND, id);
+    }
+}
+
+void listen_audiomgr_unregister_channel(listen_audiomgr_t *handle, int id)
+{
+    if (handle == NULL) {
+        return;
+    }
+
+    focus_channel_t *channel = _get_channel_by_id(handle, id);
+    if (channel == NULL || !channel->registered) {
+        return;
+    }
+
+    listen_audiomgr_release_channel(handle, id);
+    memset(channel, 0, sizeof(*channel));
+    channel->state = FOCUS_NONE;
+    if (handle->channel_count > 0) {
+        handle->channel_count--;
     }
 }
 
