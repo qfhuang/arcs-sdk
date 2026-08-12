@@ -70,7 +70,7 @@ typedef struct {
     uint32_t record_drop_samples;
 
     volatile uint32_t pending_record_drops;  // Number of record frames to drop for sync
-    volatile uint32_t pending_echo_drops;    // Number of echo frames to drop for
+    volatile uint32_t pending_echo_drops;    // Number of echo frames to drop for sync
 } lisa_audio_priv_t;
 
 static bool audio_api_enter(lisa_audio_priv_t *priv)
@@ -206,7 +206,9 @@ static int audio_record_control(lisa_device_t *dev, uint32_t cmd, void *arg)
                 }
                 priv->record_running = true;
                 priv->record_drop_samples = 0;
+                taskENTER_CRITICAL();
                 priv->pending_record_drops = 0;
+                taskEXIT_CRITICAL();
             } else {
                 /* Publish the stopped state only after DMA stopped successfully. */
                 priv->record_running = false;
@@ -314,7 +316,9 @@ static int audio_play_control(lisa_device_t *dev, uint32_t cmd, void *arg)
                 }
                 priv->play_running = true;
                 priv->echo_drop_samples = 0;
+                taskENTER_CRITICAL();
                 priv->pending_echo_drops = 0;
+                taskEXIT_CRITICAL();
             } else {
                 /* Keep the PM-visible state running until DAC stop succeeds. */
                 priv->play_running = false;
@@ -353,10 +357,14 @@ static int audio_ioctl(lisa_device_t *dev, uint8_t cmd, void *arg)
             lisa_mutex_lock(priv->mutex, -1);
             priv->phase_comp = *(lisa_audio_phase_compensation_t *)arg;
             priv->record_drop_samples = 0;
+            taskENTER_CRITICAL();
             priv->pending_record_drops = 0;
+            taskEXIT_CRITICAL();
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
             priv->echo_drop_samples = 0;
+            taskENTER_CRITICAL();
             priv->pending_echo_drops = 0;
+            taskEXIT_CRITICAL();
 #endif
             lisa_mutex_unlock(priv->mutex);
             break;
@@ -533,8 +541,13 @@ int audio_submit_event_from_isr(internal_audio_event_t *event)
     /* Select target queue and skip counter based on event type */
     if (event->type == AUDIO_EVENT_TYPE_RECORD) {
         
-        if(audio_priv.pending_record_drops > 0){
+        UBaseType_t critical_status = taskENTER_CRITICAL_FROM_ISR();
+        bool drop_pending = audio_priv.pending_record_drops > 0U;
+        if (drop_pending) {
             audio_priv.pending_record_drops--;
+        }
+        taskEXIT_CRITICAL_FROM_ISR(critical_status);
+        if (drop_pending) {
             return 0;
         }
 
@@ -543,18 +556,24 @@ int audio_submit_event_from_isr(internal_audio_event_t *event)
                                      &audio_priv.record_drop_samples)) {
             return 0;
         }
-            /* Send to target queue */
+        /* Send to target queue */
         if (xQueueSendFromISR(audio_priv.record_queue, event, &yield) != pdPASS) {
-            /* Queue full - frame dropped (logged in dispatch thread) */
-            audio_priv.pending_echo_drops++;
-            LOGE("Record queue full, frame dropped");
+            /* Queue full - frame dropped. */
+            critical_status = taskENTER_CRITICAL_FROM_ISR();
+            audio_priv.pending_record_drops++;
+            taskEXIT_CRITICAL_FROM_ISR(critical_status);
             ret = LISA_DEVICE_ERR_NO_MEM;
         }
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
     } else if (event->type == AUDIO_EVENT_TYPE_ECHO) {
 
-        if(audio_priv.pending_echo_drops > 0){
+        UBaseType_t critical_status = taskENTER_CRITICAL_FROM_ISR();
+        bool drop_pending = audio_priv.pending_echo_drops > 0U;
+        if (drop_pending) {
             audio_priv.pending_echo_drops--;
+        }
+        taskEXIT_CRITICAL_FROM_ISR(critical_status);
+        if (drop_pending) {
             return 0;
         }
 
@@ -566,9 +585,10 @@ int audio_submit_event_from_isr(internal_audio_event_t *event)
 
         /* Send to target queue */
         if (xQueueSendFromISR(audio_priv.echo_queue, event, &yield) != pdPASS) {
-            /* Queue full - frame dropped (logged in dispatch thread) */
-            audio_priv.pending_record_drops++;
-            LOGE("Echo queue full, frame dropped");
+            /* Queue full - frame dropped. */
+            critical_status = taskENTER_CRITICAL_FROM_ISR();
+            audio_priv.pending_echo_drops++;
+            taskEXIT_CRITICAL_FROM_ISR(critical_status);
             ret = LISA_DEVICE_ERR_NO_MEM;
         }
 #endif

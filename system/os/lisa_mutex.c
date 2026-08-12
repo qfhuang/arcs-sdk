@@ -52,7 +52,10 @@ lisa_err_t lisa_mutex_lock(lisa_mutex_t *mutex, int32_t block_time)
 		}
 	} else {
 		TickType_t wait_tick;
-		if (block_time == LISA_OS_WAIT_FOREVER) {
+		/* Existing drivers use -1 as the legacy spelling of wait forever.
+		 * Treat every negative timeout as an infinite wait so a transiently
+		 * held mutex cannot make the audio dispatcher abandon consumption. */
+		if (block_time < 0 || block_time == LISA_OS_WAIT_FOREVER) {
 			wait_tick = portMAX_DELAY;
 		} else {
 			wait_tick = pdMS_TO_TICKS(block_time);
