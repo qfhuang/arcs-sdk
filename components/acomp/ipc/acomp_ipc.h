@@ -48,6 +48,8 @@ typedef union{
 #define ACOMP_IPC_CMD_STREAM_CREATE       (0x06)
 #define ACOMP_IPC_CMD_STREAM_DESTROY      (0x07)
 #define ACOMP_IPC_CMD_STREAM_UPDATE       (0x08) /*sync stream update*/
+#define ACOMP_IPC_CMD_HW_ACQUIRE          (0x09)
+#define ACOMP_IPC_CMD_HW_RELEASE          (0x0A)
 
 
 /*components subcmd  ALGO CORE ->  APP CORE*/

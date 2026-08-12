@@ -44,7 +44,7 @@ typedef struct {
     sys_dlist_t dev_info_list;
     SemaphoreHandle_t reply_sem;
     SemaphoreHandle_t send_mutex;  // 保护 acomp_ipc_build_frame_send_sync 避免重入
-
+    int reply_result;
 } acomp_ipc_handle_t;
 
 acomp_ipc_handle_t *ipc_handle = NULL;
@@ -76,6 +76,8 @@ static int32_t acomp_ipc_callback_wrap(ic_message_handle_info_t *handle_info, ic
     acomp_ipc_message_t *ipc_msg = (acomp_ipc_message_t *)msg->msg;
 
     if (ipc_msg->hdr.hdr.cmd == ACOMP_CONTEXT_IPC_GLB_REPLY) {
+        handle->reply_result =
+            ipc_msg->hdr.hdr.resp ? -(ipc_msg->reply.err ? (int)ipc_msg->reply.err : EIO) : 0;
         xSemaphoreGive(handle->reply_sem);
         return 0;
     }
@@ -206,6 +208,16 @@ int acomp_ipc_build_frame_send_sync(int dev_index, int cmd, int acomp_cmd, uint8
     uint8_t *pdata;
     int ret = 0;
 
+    if (ipc_handle == NULL || ipc_handle->send_mutex == NULL) {
+        LISA_LOGE(TAG, "acomp ipc is not initialized");
+        return ACOMP_ERR_INVALID_STATE;
+    }
+
+    if ((cmd & IPC_HEADER_REQ_REPALY) && (ipc_handle->reply_sem == NULL)) {
+        LISA_LOGE(TAG, "acomp ipc reply semaphore is not initialized");
+        return ACOMP_ERR_INVALID_STATE;
+    }
+
     // 加锁：防止多任务并发调用导致信号量混乱
     if (xSemaphoreTake(ipc_handle->send_mutex, portMAX_DELAY) != pdTRUE) {
         LISA_LOGE(TAG, "Failed to acquire send mutex");
@@ -224,6 +236,7 @@ int acomp_ipc_build_frame_send_sync(int dev_index, int cmd, int acomp_cmd, uint8
                "comp ipc buffer not aligned cache line(32)");
         HAL_FlushDCache_by_Addr((void *)data, len);
     }
+    ipc_handle->reply_result = 0;
     pdata = (uint8_t *)&ipc_msg;
     ic_message_msg_send_by_id(IC_MESSAGE_ID_ACOMP, IC_MESSAGE_MSG_TYPE_CMD, (uint8_t *)&ipc_msg,
                               sizeof(acomp_ipc_message_t));
@@ -233,6 +246,8 @@ int acomp_ipc_build_frame_send_sync(int dev_index, int cmd, int acomp_cmd, uint8
             CLOGE("[%s %d]urpc_send_async_client hdr(0x%x) timeout(%d),ret %d !\n", __FUNCTION__, __LINE__,
                   ipc_msg.hdr.glb_cmd, IPC_TIMOUT_MS, ret);
             ret = -ACOMP_ERR_TIMEOUT;
+        } else {
+            ret = ipc_handle->reply_result;
         }
     }
 
