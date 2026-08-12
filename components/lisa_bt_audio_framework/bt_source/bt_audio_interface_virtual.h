@@ -1,10 +1,10 @@
 
 /**
  * @file bt_audio_interface_virtual.h
- * @brief 蓝牙虚拟音频接口（A2DP/HFP自动，极简阻塞API）
+ * @brief 蓝牙虚拟音频接口（A2DP/HFP自动，异步 open + 阻塞兼容层）
  *
  * - playback: 固定A2DP，capture: 固定HFP
- * - open自动阻塞等待链路ready，open返回后可安全write
+ * - open 发起链路启动并立即返回；需要阻塞语义的旧调用方由 ACMF card 层轮询
  * - 支持编码/透传两种模式
  */
 
@@ -22,7 +22,8 @@ typedef enum {
     VINTF_PROFILE_CAPTURE = 1
 } vintf_profile_type_t;
 
-typedef void (*vintf_open_complete_callback_t)(bt_audio_format_t format);
+typedef void (*vintf_open_complete_callback_t)(bt_audio_format_t format,
+                                               void *user_data);
 
 /**
  * @brief 录音数据到达回调
@@ -35,6 +36,7 @@ typedef void (*bt_audio_capture_callback_t)(const void *buffer, size_t size, voi
 typedef struct {
     vintf_profile_type_t type;
     vintf_open_complete_callback_t open_complete_callback;
+    void *open_user_data;
     bt_audio_capture_callback_t audio_data_callback;
     void *user_data;
 } vintf_open_info_t;
@@ -66,7 +68,10 @@ bt_audio_error_t vintf_profile_close_with_timeout(uint32_t timeout_ms);
 bool vintf_profile_is_opened(void);
 
 /**
- * @brief Abort a pending profile open and force the virtual interface back to IDLE.
+ * @brief Abort a pending profile open.
+ *
+ * A timed-out lower-layer stop leaves the interface quarantined until its
+ * eventual stop event arrives, so a late start cannot complete a newer open.
  */
 bt_audio_error_t vintf_profile_abort_open(uint32_t timeout_ms);
 
@@ -115,6 +120,14 @@ bt_audio_error_t vintf_set_volume(uint8_t volume);
  * @return BT_AUDIO_OK: 成功, 其他: 错误码
  */
 bt_audio_error_t vintf_get_volume(uint8_t *volume);
+
+#if defined(BT_VINTF_HOST_TEST)
+bt_audio_error_t vintf_test_reset(void);
+void vintf_test_cleanup(void);
+void vintf_test_on_bt_start(uint8_t conidx, uint8_t aud_type,
+                            uint8_t channels, uint32_t sample_rate);
+void vintf_test_on_bt_stop(uint8_t conidx, uint8_t status);
+#endif
 
 #ifdef __cplusplus
 }

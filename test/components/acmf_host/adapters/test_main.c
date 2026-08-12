@@ -20,6 +20,7 @@
 
 int card_adc_test_cleanup_concurrency(void);
 int card_bt_test_cleanup_concurrency(void);
+int acmf_bt_test_cleanup_concurrency(void);
 
 static void *s_handles[ADAPTER_TRACK_MAX];
 static void *s_cards[ADAPTER_TRACK_MAX];
@@ -129,6 +130,7 @@ void setUp(void)
     fake_lisa_audio_reset();
     fake_lisa_i2s_reset();
     fake_bt_reset();
+    (void)acmf_bt_set_route_lost_callback(NULL, NULL);
     (void)acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP);
     (void)acmf_bt_set_profile_caps(0);
     (void)acmf_on_caps_changed(NULL);
@@ -144,6 +146,10 @@ void tearDown(void)
     }
     if (card_bt_test_cleanup_concurrency() != 0) {
         fputs("adapter teardown: BT helper thread join failed\n", stderr);
+        abort();
+    }
+    if (acmf_bt_test_cleanup_concurrency() != 0) {
+        fputs("adapter teardown: BT lifecycle thread join failed\n", stderr);
         abort();
     }
     if (!fake_bt_disable_callbacks_and_wait(ADAPTER_DRAIN_BUDGET_MS)) {

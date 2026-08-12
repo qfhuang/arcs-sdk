@@ -12,6 +12,9 @@
 
 extern void acmf_card_bt_init(void);
 extern acmf_card_t *acmf_card_bt_register(acmf_cap_t caps);
+extern int acmf_card_bt_prepare_a2dp_async(uint32_t generation,
+                                           acmf_bt_prepare_cb_t callback,
+                                           void *user_data);
 
 acmf_card_t *acmf_adapter_track_card(acmf_card_t *card);
 acmf_handle_t *acmf_adapter_track_handle(acmf_handle_t *handle);
@@ -45,6 +48,17 @@ typedef struct {
 static bt_open_fixture_t s_open_fixture;
 static bt_capture_fixture_t s_capture_fixture;
 static bt_inject_fixture_t s_inject_fixture;
+static unsigned int s_prepare_complete_calls;
+static uint32_t s_prepare_complete_generation;
+
+static void card_prepare_complete(uint32_t generation, int status,
+                                  void *user_data)
+{
+    (void)status;
+    (void)user_data;
+    s_prepare_complete_calls++;
+    s_prepare_complete_generation = generation;
+}
 
 static acmf_card_t *register_bt_card(acmf_cap_t caps)
 {
@@ -216,6 +230,47 @@ void test_card_bt_manual_async_open_completion_is_bounded(void)
     TEST_ASSERT_TRUE(fake_bt_get_snapshot(&snapshot));
     TEST_ASSERT_TRUE(snapshot.open_callback_registered);
     TEST_ASSERT_EQUAL_UINT(0, snapshot.callbacks_inflight);
+}
+
+void test_card_bt_stopped_synchronous_open_does_not_create_handle(void)
+{
+    fake_bt_snapshot_t snapshot;
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP));
+    TEST_ASSERT_NOT_NULL(register_bt_card(ACMF_CAP_OUTPUT));
+    fake_bt_set_auto_complete(false);
+    TEST_ASSERT_TRUE(begin_async_open(ACMF_CAP_OUTPUT, &s_a2dp_format));
+    TEST_ASSERT_TRUE(fake_bt_wait_for_open_calls(1, 500));
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_stop_stream());
+    TEST_ASSERT_NULL(finish_async_open());
+    TEST_ASSERT_TRUE(fake_bt_get_snapshot(&snapshot));
+    TEST_ASSERT_EQUAL_UINT(1, snapshot.abort_calls);
+    TEST_ASSERT_FALSE(snapshot.profile_open);
+}
+
+void test_card_bt_canceled_sync_waiter_cannot_consume_next_prepare(void)
+{
+    acmf_handle_t *stale_handle;
+
+    s_prepare_complete_calls = 0U;
+    s_prepare_complete_generation = 0U;
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP));
+    TEST_ASSERT_NOT_NULL(register_bt_card(ACMF_CAP_OUTPUT));
+    fake_bt_set_auto_complete(false);
+    TEST_ASSERT_TRUE(begin_async_open(ACMF_CAP_OUTPUT, &s_a2dp_format));
+    TEST_ASSERT_TRUE(fake_bt_wait_for_open_calls(1, 500));
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_stop_stream());
+    TEST_ASSERT_EQUAL_INT(
+        ACMF_BT_PREPARE_PENDING,
+        acmf_card_bt_prepare_a2dp_async(77U, card_prepare_complete, NULL));
+    fake_bt_complete_open(48000, 2);
+
+    stale_handle = finish_async_open();
+    TEST_ASSERT_NULL(stale_handle);
+    TEST_ASSERT_EQUAL_UINT(1, s_prepare_complete_calls);
+    TEST_ASSERT_EQUAL_UINT32(77U, s_prepare_complete_generation);
 }
 
 void test_card_bt_open_and_allocation_failures_clean_resources(void)
@@ -458,6 +513,8 @@ void run_card_bt_tests(void)
 {
     RUN_TEST(test_card_bt_a2dp_open_negotiates_encode_write_drain_and_close);
     RUN_TEST(test_card_bt_manual_async_open_completion_is_bounded);
+    RUN_TEST(test_card_bt_stopped_synchronous_open_does_not_create_handle);
+    RUN_TEST(test_card_bt_canceled_sync_waiter_cannot_consume_next_prepare);
     RUN_TEST(test_card_bt_open_and_allocation_failures_clean_resources);
     RUN_TEST(test_card_bt_playback_error_and_drain_error_paths);
     RUN_TEST(test_card_bt_stopped_profile_gates_subsequent_writes);

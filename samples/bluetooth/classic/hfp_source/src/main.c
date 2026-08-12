@@ -354,9 +354,11 @@ static void capture_callback_handler(const void *data, size_t len, void *user_da
     }
 }
 
-static void open_complete_handler(const bt_audio_format_t format)
+static void open_complete_handler(const bt_audio_format_t format,
+                                  void *user_data)
 {
     int ret;
+    (void)user_data;
     lisa_audio_play_config_t play_config = {
         .format = {
             .sample_rate = convert_sample_rate(format.sample_rate),
@@ -566,6 +568,7 @@ static int cmd_bt_audio_start(int argc, char *argv[])
 
     info.type = VINTF_PROFILE_CAPTURE;
     info.open_complete_callback = open_complete_handler;
+    info.open_user_data = NULL;
     info.audio_data_callback = capture_callback_handler;
     info.user_data = NULL;
 

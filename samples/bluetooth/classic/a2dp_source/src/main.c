@@ -312,8 +312,10 @@ static void audio_source_task(void *pvParameters)
     vTaskDelete(NULL);
 }
 
-static void open_complete_handler(const bt_audio_format_t format)
+static void open_complete_handler(const bt_audio_format_t format,
+                                  void *user_data)
 {   
+    (void)user_data;
     if (xTaskCreate(audio_source_task, "audio_src", 4096, NULL, 8, &audio_task_handle) != pdPASS) {
         LOGE("Failed to create audio source task");
         vintf_profile_close();
@@ -482,6 +484,7 @@ static int cmd_bt_audio_start(int argc, char *argv[])
 
     info.type = VINTF_PROFILE_PLAYBACK;
     info.open_complete_callback = open_complete_handler;
+    info.open_user_data = NULL;
     info.audio_data_callback = NULL;
     info.user_data = NULL;
 

@@ -64,9 +64,10 @@ static void coex_audio_source_task(void *arg)
     vTaskDelete(NULL);
 }
 
-static void coex_audio_open_complete(bt_audio_format_t format)
+static void coex_audio_open_complete(bt_audio_format_t format, void *user_data)
 {
     (void)format;
+    (void)user_data;
 
     if (xTaskCreate(coex_audio_source_task, "coex_audio", 4096, NULL, 8, &g_audio_task_handle) != pdPASS) {
         LOGE("failed to create coex audio task");

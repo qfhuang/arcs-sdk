@@ -16,13 +16,15 @@ typedef enum {
     VINTF_PROFILE_CAPTURE = 1,
 } vintf_profile_type_t;
 
-typedef void (*vintf_open_complete_callback_t)(bt_audio_format_t format);
+typedef void (*vintf_open_complete_callback_t)(bt_audio_format_t format,
+                                               void *user_data);
 typedef void (*bt_audio_capture_callback_t)(const void *buffer, size_t size,
                                             void *user_data);
 
 typedef struct {
     vintf_profile_type_t type;
     vintf_open_complete_callback_t open_complete_callback;
+    void *open_user_data;
     bt_audio_capture_callback_t audio_data_callback;
     void *user_data;
 } vintf_open_info_t;
@@ -70,16 +72,20 @@ typedef struct {
 
 void fake_bt_reset(void);
 void fake_bt_complete_open(uint32_t sample_rate, uint8_t channels);
+void fake_bt_complete_stale_open(uint32_t sample_rate, uint8_t channels);
 void fake_bt_inject_hfp(const int16_t *samples, size_t sample_count);
 void fake_bt_set_open_result(int result);
 void fake_bt_set_write_result(int result);
 void fake_bt_set_drain_result(int result);
 void fake_bt_set_discard_result(int result);
 void fake_bt_set_encode_result(int result);
+void fake_bt_set_abort_result(int result);
 void fake_bt_set_auto_complete(bool enabled);
+void fake_bt_set_block_open(bool enabled);
 void fake_bt_set_auto_format(uint32_t sample_rate, uint8_t channels);
 bool fake_bt_get_snapshot(fake_bt_snapshot_t *snapshot);
 bool fake_bt_wait_for_open_calls(unsigned int count, uint32_t timeout_ms);
+bool fake_bt_wait_for_open_blocked(uint32_t timeout_ms);
 bool fake_bt_disable_callbacks_and_wait(uint32_t timeout_ms);
 
 #ifdef __cplusplus

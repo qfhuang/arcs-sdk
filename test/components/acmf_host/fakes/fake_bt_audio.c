@@ -16,10 +16,16 @@ typedef struct {
     int drain_result;
     int discard_result;
     int encode_result;
+    int abort_result;
     uint32_t auto_sample_rate;
     uint8_t auto_channels;
     bool auto_format_set;
+    bool block_open;
+    bool open_blocked;
     vintf_open_complete_callback_t open_callback;
+    void *open_user_data;
+    vintf_open_complete_callback_t stale_open_callback;
+    void *stale_open_user_data;
     bt_audio_capture_callback_t capture_callback;
     void *capture_user_data;
     bool callbacks_enabled;
@@ -35,6 +41,7 @@ static fake_bt_state_t s_bt = {
     .drain_result = BT_AUDIO_OK,
     .discard_result = BT_AUDIO_OK,
     .encode_result = BT_AUDIO_OK,
+    .abort_result = BT_AUDIO_OK,
     .callbacks_enabled = true,
 };
 
@@ -73,10 +80,16 @@ void fake_bt_reset(void)
     s_bt.drain_result = BT_AUDIO_OK;
     s_bt.discard_result = BT_AUDIO_OK;
     s_bt.encode_result = BT_AUDIO_OK;
+    s_bt.abort_result = BT_AUDIO_OK;
     s_bt.auto_sample_rate = 0;
     s_bt.auto_channels = 0;
     s_bt.auto_format_set = false;
+    s_bt.block_open = false;
+    s_bt.open_blocked = false;
     s_bt.open_callback = NULL;
+    s_bt.open_user_data = NULL;
+    s_bt.stale_open_callback = NULL;
+    s_bt.stale_open_user_data = NULL;
     s_bt.capture_callback = NULL;
     s_bt.capture_user_data = NULL;
     s_bt.callbacks_enabled = true;
@@ -86,6 +99,7 @@ void fake_bt_reset(void)
 void fake_bt_complete_open(uint32_t sample_rate, uint8_t channels)
 {
     vintf_open_complete_callback_t callback = NULL;
+    void *user_data = NULL;
     bt_audio_format_t format = {
         .sample_rate = sample_rate,
         .channels = channels,
@@ -95,11 +109,35 @@ void fake_bt_complete_open(uint32_t sample_rate, uint8_t channels)
     pthread_mutex_lock(&s_bt.lock);
     if (s_bt.callbacks_enabled && s_bt.open_callback != NULL) {
         callback = s_bt.open_callback;
+        user_data = s_bt.open_user_data;
         s_bt.snapshot.callbacks_inflight++;
     }
     pthread_mutex_unlock(&s_bt.lock);
     if (callback != NULL) {
-        callback(format);
+        callback(format, user_data);
+        callback_finished();
+    }
+}
+
+void fake_bt_complete_stale_open(uint32_t sample_rate, uint8_t channels)
+{
+    vintf_open_complete_callback_t callback = NULL;
+    void *user_data = NULL;
+    bt_audio_format_t format = {
+        .sample_rate = sample_rate,
+        .channels = channels,
+        .bits_per_sample = 16,
+    };
+
+    pthread_mutex_lock(&s_bt.lock);
+    if (s_bt.callbacks_enabled && s_bt.stale_open_callback != NULL) {
+        callback = s_bt.stale_open_callback;
+        user_data = s_bt.stale_open_user_data;
+        s_bt.snapshot.callbacks_inflight++;
+    }
+    pthread_mutex_unlock(&s_bt.lock);
+    if (callback != NULL) {
+        callback(format, user_data);
         callback_finished();
     }
 }
@@ -160,10 +198,25 @@ void fake_bt_set_encode_result(int result)
     pthread_mutex_unlock(&s_bt.lock);
 }
 
+void fake_bt_set_abort_result(int result)
+{
+    pthread_mutex_lock(&s_bt.lock);
+    s_bt.abort_result = result;
+    pthread_mutex_unlock(&s_bt.lock);
+}
+
 void fake_bt_set_auto_complete(bool enabled)
 {
     pthread_mutex_lock(&s_bt.lock);
     s_bt.snapshot.auto_complete = enabled;
+    pthread_mutex_unlock(&s_bt.lock);
+}
+
+void fake_bt_set_block_open(bool enabled)
+{
+    pthread_mutex_lock(&s_bt.lock);
+    s_bt.block_open = enabled;
+    pthread_cond_broadcast(&s_bt.cond);
     pthread_mutex_unlock(&s_bt.lock);
 }
 
@@ -202,6 +255,23 @@ bool fake_bt_wait_for_open_calls(unsigned int count, uint32_t timeout_ms)
     bool reached = s_bt.snapshot.open_calls >= count;
     pthread_mutex_unlock(&s_bt.lock);
     return reached;
+}
+
+bool fake_bt_wait_for_open_blocked(uint32_t timeout_ms)
+{
+    struct timespec deadline;
+    int result = 0;
+
+    if (!make_deadline(&deadline, timeout_ms)) {
+        return false;
+    }
+    pthread_mutex_lock(&s_bt.lock);
+    while (!s_bt.open_blocked && result == 0) {
+        result = pthread_cond_timedwait(&s_bt.cond, &s_bt.lock, &deadline);
+    }
+    bool blocked = s_bt.open_blocked;
+    pthread_mutex_unlock(&s_bt.lock);
+    return blocked;
 }
 
 bool fake_bt_disable_callbacks_and_wait(uint32_t timeout_ms)
@@ -258,11 +328,20 @@ bt_audio_error_t vintf_profile_open(vintf_open_info_t *info)
     s_bt.snapshot.profile = info->type;
     s_bt.snapshot.profile_open = true;
     s_bt.open_callback = info->open_complete_callback;
+    s_bt.open_user_data = info->open_user_data;
     s_bt.capture_callback = info->audio_data_callback;
     s_bt.capture_user_data = info->user_data;
     s_bt.snapshot.open_callback_registered = s_bt.open_callback != NULL;
     s_bt.snapshot.capture_callback_registered = s_bt.capture_callback != NULL;
     s_bt.snapshot.capture_user_data = s_bt.capture_user_data;
+    if (s_bt.block_open) {
+        s_bt.open_blocked = true;
+        pthread_cond_broadcast(&s_bt.cond);
+        while (s_bt.block_open) {
+            pthread_cond_wait(&s_bt.cond, &s_bt.lock);
+        }
+        s_bt.open_blocked = false;
+    }
     auto_complete = s_bt.snapshot.auto_complete;
     if (s_bt.auto_format_set) {
         sample_rate = s_bt.auto_sample_rate;
@@ -289,6 +368,7 @@ bt_audio_error_t vintf_profile_close(void)
     s_bt.snapshot.close_calls++;
     s_bt.snapshot.profile_open = false;
     s_bt.open_callback = NULL;
+    s_bt.open_user_data = NULL;
     s_bt.capture_callback = NULL;
     s_bt.capture_user_data = NULL;
     s_bt.snapshot.open_callback_registered = false;
@@ -319,11 +399,21 @@ bool vintf_profile_is_opened(void)
 
 bt_audio_error_t vintf_profile_abort_open(uint32_t timeout_ms)
 {
+    int result;
+
     pthread_mutex_lock(&s_bt.lock);
     s_bt.snapshot.abort_calls++;
     s_bt.snapshot.abort_timeout_ms = timeout_ms;
+    result = s_bt.abort_result;
+    if (result != BT_AUDIO_OK) {
+        pthread_mutex_unlock(&s_bt.lock);
+        return (bt_audio_error_t)result;
+    }
     s_bt.snapshot.profile_open = false;
+    s_bt.stale_open_callback = s_bt.open_callback;
+    s_bt.stale_open_user_data = s_bt.open_user_data;
     s_bt.open_callback = NULL;
+    s_bt.open_user_data = NULL;
     s_bt.capture_callback = NULL;
     s_bt.capture_user_data = NULL;
     s_bt.snapshot.open_callback_registered = false;

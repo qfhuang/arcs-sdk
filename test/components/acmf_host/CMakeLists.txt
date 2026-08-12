@@ -145,6 +145,10 @@ target_compile_definitions(acmf_bt_a2dp_only PRIVATE
     acmf_bt_get_profile_caps=acmf_bt_a2dp_get_profile_caps
     acmf_bt_register=acmf_bt_a2dp_register
     acmf_bt_unregister=acmf_bt_a2dp_unregister
+    acmf_bt_stop_stream=acmf_bt_a2dp_stop_stream
+    acmf_bt_prepare_a2dp_async=acmf_bt_a2dp_prepare_a2dp_async
+    acmf_bt_cancel_a2dp_prepare=acmf_bt_a2dp_cancel_a2dp_prepare
+    acmf_bt_set_route_lost_callback=acmf_bt_a2dp_set_route_lost_callback
 )
 
 add_acmf_host_suite(acmf_adapters_host_tests adapters/test_main.c
@@ -205,6 +209,48 @@ add_acmf_host_suite(acmf_tuner_host_tests tuner/test_main.c
     ${CMAKE_CURRENT_SOURCE_DIR}/tuner/test_tuner_failures.c
     ${ACMF_ROOT}/utils/tunner/tunner_audio_play.c
 )
+target_compile_options(acmf_tuner_host_tests PRIVATE
+    -Wno-unused-parameter
+)
+
+add_executable(vintf_lifecycle_host_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/vintf/test_vintf_lifecycle.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/vintf/fake_vintf_dependencies.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/fakes/fake_freertos.c
+    ${UNITY_ROOT}/unity.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../components/lisa_bt_audio_framework/bt_source/bt_audio_interface_virtual.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../components/lisa_bt_audio_framework/core/bt_audio_stream_lifecycle.c
+)
+target_include_directories(vintf_lifecycle_host_tests BEFORE PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../components/lisa_bt_audio_framework/bt_source
+    ${CMAKE_CURRENT_SOURCE_DIR}/vintf/fakes/include
+)
+target_include_directories(vintf_lifecycle_host_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/vintf
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../components/lisa_bt_audio_framework/core
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../components/lisa_bt_audio_framework/codecs
+    ${UNITY_ROOT}
+)
+target_compile_definitions(vintf_lifecycle_host_tests PRIVATE
+    _POSIX_C_SOURCE=200809L
+    BT_VINTF_HOST_TEST=1
+    CONFIG_AUDIO_CODEC_SBC=1
+    CONFIG_LISA_BT_AUDIO_ENCODE_TASK_STACK_SIZE=1024
+    CONFIG_LISA_BT_AUDIO_ENCODE_TASK_PRIORITY=1
+    CONFIG_LOG=0
+)
+target_compile_options(vintf_lifecycle_host_tests PRIVATE
+    -ffunction-sections
+    -fdata-sections
+    -Wno-unused-parameter
+)
+target_link_options(vintf_lifecycle_host_tests PRIVATE -Wl,--gc-sections)
+target_link_libraries(vintf_lifecycle_host_tests PRIVATE
+    acmf_host_fakes
+    Threads::Threads
+)
+add_test(NAME vintf_lifecycle_host_tests COMMAND vintf_lifecycle_host_tests)
+set_tests_properties(vintf_lifecycle_host_tests PROPERTIES TIMEOUT 15)
 target_include_directories(acmf_tuner_host_tests BEFORE PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/fakes/tuner_include
 )
@@ -221,4 +267,5 @@ acmf_add_coverage_target(
     acmf_adapters_host_tests
     acmf_dac_tuner_host_tests
     acmf_tuner_host_tests
+    vintf_lifecycle_host_tests
 )
