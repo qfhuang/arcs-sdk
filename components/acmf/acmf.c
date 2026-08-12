@@ -361,6 +361,9 @@ int acmf_card_unregister(acmf_card_t *card)
     card->in_use = false;
     card->pending_free = (card->io_ref_count > 0);
     if (!card->pending_free) {
+        if (card->ops && card->ops->deinit) {
+            card->ops->deinit(card->ctx);
+        }
         memset(card, 0, sizeof(*card));
     }
 
@@ -1519,6 +1522,9 @@ static void complete_card_io_unlocked(acmf_card_t *card)
     }
 
     if (card->pending_free) {
+        if (card->ops && card->ops->deinit) {
+            card->ops->deinit(card->ctx);
+        }
         memset(card, 0, sizeof(*card));
     }
 }

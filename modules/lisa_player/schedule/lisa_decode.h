@@ -70,6 +70,9 @@ typedef struct lisa_decode_t {
 	void *m_decode_h;
 	// 从QueueBuffer中取数据的参数
 	que_buf_get_param_t m_get_param;
+	// 非NULL时，取数缓存由Player持有；realloc后把新地址/容量回写给Player
+	void **m_shared_getbuf;
+	uint32_t *m_shared_getbuf_size;
 	// 缓存块数量
 	uint32_t m_dec_count;
 	// 多少帧数据算Prepared
@@ -107,7 +110,8 @@ typedef struct lisa_decode_t {
  */
 lisa_decode_t *lisa_decode_create(struct URLContext *url_ctx, struct lisa_demux_t *demux,
 		int format, int throw_time_ms, uint32_t prepared_count, ls_track_t *track,
-		flow_evt_callback cb, void *quebuf_mem, void *task_mem, void *arg);
+		flow_evt_callback cb, void *quebuf_mem, void *task_mem,
+		void **shared_getbuf, uint32_t *shared_getbuf_size, void *arg);
 
 /**
  * @brief Lisa Decode销毁

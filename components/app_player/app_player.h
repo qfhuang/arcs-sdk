@@ -319,6 +319,12 @@ int app_player_reset(app_player_t *player);
 int app_player_set_decode_prepared_count(app_player_t *player, uint32_t count);
 
 /**
+ * @brief 预留随播放器生命周期复用的Decode取数缓存
+ * @note 必须在播放/prepare前调用；重复调用且现有容量足够时为幂等操作。
+ */
+int app_player_reserve_decode_buffer(app_player_t *player, uint32_t size);
+
+/**
  * @brief   设置播放器 readstream 缓存大小
  * @param   player 播放器实例
  * @param   size 缓存大小，单位 byte；0 表示关闭缓存

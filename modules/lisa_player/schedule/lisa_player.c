@@ -417,6 +417,7 @@ void lisa_player_destory(PLAYER_HANDLE h)
 	if (handle->m_demux_task_mem) lisa_mem_free(handle->m_demux_task_mem);
 	if (handle->m_demux_quebuf_mem) mempool_free(handle->m_demux_quebuf_mem);
 	if (handle->m_decode_quebuf_mem) mempool_free(handle->m_decode_quebuf_mem);
+	if (handle->m_decode_getbuf_mem) lisa_mem_free(handle->m_decode_getbuf_mem);
 	if (handle) lisa_mem_free(handle);
 
 	// 内存池释放
@@ -464,6 +465,34 @@ PlayerErr lisa_player_set_decode_prepared_count(PLAYER_HANDLE h, uint32_t count)
 	LISA_PLY_LOGI(TAG, "set decode prepared count %u", count);
 
 	return PLAYER_OK;
+}
+
+PlayerErr lisa_player_reserve_decode_buffer(PLAYER_HANDLE h, uint32_t size)
+{
+	lisa_player_t *handle = (lisa_player_t *)h;
+	void *buffer;
+
+	PLAYER_CODE_HANDLE_CHECK(handle, "reserve decode buffer");
+	if (size == 0) return PLAYER_INVALID_PARAM;
+
+	lisa_mutex_lock((lisa_mutex_t *)handle->m_lock, LISA_OS_WAIT_FOREVER);
+	if (handle->m_decode != NULL) {
+		lisa_mutex_unlock((lisa_mutex_t *)handle->m_lock);
+		return PLAYER_INVALID_STATE;
+	}
+	if (handle->m_decode_getbuf_size >= size) {
+		lisa_mutex_unlock((lisa_mutex_t *)handle->m_lock);
+		return PLAYER_OK;
+	}
+	buffer = lisa_mem_realloc(handle->m_decode_getbuf_mem, size);
+	if (buffer == NULL) {
+		lisa_mutex_unlock((lisa_mutex_t *)handle->m_lock);
+		return PLAYER_NO_MEMORY;
+	}
+	handle->m_decode_getbuf_mem = buffer;
+	handle->m_decode_getbuf_size = size;
+	lisa_mutex_unlock((lisa_mutex_t *)handle->m_lock);
+    return PLAYER_OK;
 }
 
 PlayerErr lisa_player_set_readstream_buf_size(PLAYER_HANDLE h, uint32_t size)
@@ -1299,7 +1328,9 @@ PlayerErr _player_prepare(PLAYER_HANDLE h)
 	}
 	handle->m_decode = lisa_decode_create(ctx, handle->m_demux, handle->m_prob_fmt,
 			handle->m_throw_time, handle->m_decode_prepared_count, handle->m_track,
-			_flow_evt_cb, handle->m_decode_quebuf_mem, handle->m_decode_task_mem, h);
+			_flow_evt_cb, handle->m_decode_quebuf_mem, handle->m_decode_task_mem,
+			handle->m_decode_getbuf_mem ? &handle->m_decode_getbuf_mem : NULL,
+			handle->m_decode_getbuf_mem ? &handle->m_decode_getbuf_size : NULL, h);
 	if (!handle->m_decode) {
 		LISA_PLY_LOGE(TAG, "create decode fail");
 		goto PLAYER_PREPARE_ERR_DECODE;

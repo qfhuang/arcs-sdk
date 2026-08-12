@@ -78,7 +78,8 @@ static void decode_log_audio_cache(lisa_decode_t *handle, queue_buffer_t *demux_
 
 lisa_decode_t *lisa_decode_create(struct URLContext *url_ctx, struct lisa_demux_t *demux,
 		int format, int throw_time_ms, uint32_t prepared_count, ls_track_t *track,
-		flow_evt_callback cb, void *quebuf_mem, void *task_mem, void *arg)
+		flow_evt_callback cb, void *quebuf_mem, void *task_mem,
+		void **shared_getbuf, uint32_t *shared_getbuf_size, void *arg)
 {
 	LISA_PLY_LOGI(TAG, "lisa decode create [in]");
 
@@ -121,8 +122,15 @@ lisa_decode_t *lisa_decode_create(struct URLContext *url_ctx, struct lisa_demux_
 	handle->m_dec_count = 0;
 	handle->m_prepared_count = prepared_count ? prepared_count : DECODE_PREPARED_COUNT;
 
-	handle->m_get_param.user_buf_size = 4096;
-	handle->m_get_param.user_buf = lisa_mem_alloc(handle->m_get_param.user_buf_size);
+	handle->m_shared_getbuf = shared_getbuf;
+	handle->m_shared_getbuf_size = shared_getbuf_size;
+	if (shared_getbuf && shared_getbuf_size && *shared_getbuf && *shared_getbuf_size > 0) {
+		handle->m_get_param.user_buf = *shared_getbuf;
+		handle->m_get_param.user_buf_size = *shared_getbuf_size;
+	} else {
+		handle->m_get_param.user_buf_size = 4096;
+		handle->m_get_param.user_buf = lisa_mem_alloc(handle->m_get_param.user_buf_size);
+	}
 	handle->m_get_param.user_realloc = lisa_mem_realloc;
 	if (!(handle->m_get_param.user_buf)) {
 		LISA_PLY_LOGE(TAG, "malloc get param buf %d fail", handle->m_get_param.user_buf_size);
@@ -184,7 +192,7 @@ LISA_DECODE_ERR_FLOW:
 LISA_DECODE_ERR_SEEK_RESUME_SEM:
 	lisa_semaphore_delete((lisa_semaphore_t *)handle->m_seek_reset_sem);
 LISA_DECODE_ERR_SEEK_SEM:
-	lisa_mem_free(handle->m_get_param.user_buf);
+	if (!handle->m_shared_getbuf) lisa_mem_free(handle->m_get_param.user_buf);
 LISA_DECODE_ERR_GET_PARAM:
 	lisa_mem_free(handle->m_resample_ctx);
 LISA_DECODE_ERR_RESAMPLE_CREATE:
@@ -222,7 +230,7 @@ void lisa_decode_destory(lisa_decode_t *h)
 		}
 		lisa_mem_free(h->m_resample_ctx);
 	}
-	if (h->m_get_param.user_buf) {
+	if (h->m_get_param.user_buf && !h->m_shared_getbuf) {
 		lisa_mem_free(h->m_get_param.user_buf);
 	}
 
@@ -538,6 +546,10 @@ flow_ret decode_proc_data(void *h)
 	if (handle && handle->m_lisa_demux) {
 		int pick_ret = handle->m_lisa_demux->base.vt.data_func.pick_data(
 				&(handle->m_lisa_demux->base), &len, &handle->m_get_param);
+		if (handle->m_shared_getbuf) {
+			*handle->m_shared_getbuf = handle->m_get_param.user_buf;
+			*handle->m_shared_getbuf_size = handle->m_get_param.user_buf_size;
+		}
 		if (pick_ret != 0) {
 			// LISA_PLY_LOGE(TAG, "pop data fail from demux");
 			// Pop失败时, 返回0, 忽略此次操作

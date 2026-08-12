@@ -75,6 +75,8 @@ typedef void (*acmf_capture_cb_t)(const acmf_capture_event_t *event, void *user_
 typedef struct acmf_ops {
     int (*open)(void *ctx);
     void (*close)(void *ctx);
+    /* Release card-lifetime resources when the card is unregistered. */
+    void (*deinit)(void *ctx);
     int (*write)(void *ctx, const int16_t *data, int samples);
     int (*read)(void *ctx, int16_t *buf, int samples, int timeout_ms);
     int (*get_hw_config)(void *ctx, acmf_hw_config_t *cfg);

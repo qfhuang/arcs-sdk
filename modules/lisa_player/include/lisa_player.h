@@ -178,6 +178,16 @@ PlayerErr lisa_player_set_progress_interval(PLAYER_HANDLE h, uint32_t interval_m
 PlayerErr lisa_player_set_decode_prepared_count(PLAYER_HANDLE h, uint32_t count);
 
 /**
+ * @brief 预留随播放器生命周期复用的Decode取数缓存
+ * @param h 播放器句柄
+ * @param size 缓存大小，单位byte，必须大于0
+ * @return PlayerErr
+ * @note 需要在prepare前调用。缓存只在播放器销毁时释放，避免每次prepare在
+ *       内存碎片化的播放热路径重新申请连续内存。
+ */
+PlayerErr lisa_player_reserve_decode_buffer(PLAYER_HANDLE h, uint32_t size);
+
+/**
  * @brief 设置资源路径
  * @param h 句柄
  * @param url 资源路径

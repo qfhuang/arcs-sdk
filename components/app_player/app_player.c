@@ -1419,6 +1419,19 @@ int app_player_set_decode_prepared_count(app_player_t *player, uint32_t count)
     return APP_PLAYER_OK;
 }
 
+int app_player_reserve_decode_buffer(app_player_t *player, uint32_t size)
+{
+    if (!player || size == 0) {
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    PlayerErr ret = lisa_player_reserve_decode_buffer(player->hld, size);
+    if (ret == PLAYER_NO_MEMORY) {
+        return APP_PLAYER_ERR_NO_MEMORY;
+    }
+    return ret == PLAYER_OK ? APP_PLAYER_OK : APP_PLAYER_ERR_INVALID_STATE;
+}
+
 int app_player_set_readstream_buf_size(app_player_t *player, uint32_t size)
 {
     if (!player) {

@@ -94,10 +94,9 @@ void test_card_dac_tuner_first_write_prepare_failure_keeps_closeable_handle(void
     snapshot = tuner_snapshot();
     TEST_ASSERT_EQUAL_UINT(0, snapshot.drain_calls);
     TEST_ASSERT_EQUAL_UINT(0, snapshot.stop_calls);
-    TEST_ASSERT_EQUAL_UINT(1, snapshot.deinit_calls);
-    TEST_ASSERT_FALSE(snapshot.initialized);
-    TEST_ASSERT_EQUAL_UINT(3, snapshot.history_count);
-    assert_call(&snapshot, 2, FAKE_TUNNER_OP_DEINIT, 0, 0);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.deinit_calls);
+    TEST_ASSERT_TRUE(snapshot.initialized);
+    TEST_ASSERT_EQUAL_UINT(2, snapshot.history_count);
 }
 
 void test_card_dac_tuner_success_open_defers_prepare_until_first_write(void)
@@ -141,7 +140,7 @@ void test_card_dac_tuner_write_converts_samples_to_exact_bytes(void)
     assert_call(&snapshot, 2, FAKE_TUNNER_OP_WRITE, sizeof(data), 16000);
     TEST_ASSERT_EQUAL_INT(0, acmf_dac_tuner_close_handle(handle));
     snapshot = tuner_snapshot();
-    TEST_ASSERT_FALSE(snapshot.initialized);
+    TEST_ASSERT_TRUE(snapshot.initialized);
     TEST_ASSERT_FALSE(snapshot.prepared);
     TEST_ASSERT_EQUAL_UINT32(sizeof(data), snapshot.last_write_bytes);
     TEST_ASSERT_EQUAL_UINT32(16000, snapshot.last_write_rate);
@@ -150,11 +149,10 @@ void test_card_dac_tuner_write_converts_samples_to_exact_bytes(void)
     TEST_ASSERT_FALSE(snapshot.write_overflow);
     TEST_ASSERT_EQUAL_UINT(1, snapshot.drain_calls);
     TEST_ASSERT_EQUAL_UINT(1, snapshot.stop_calls);
-    TEST_ASSERT_EQUAL_UINT(1, snapshot.deinit_calls);
-    TEST_ASSERT_EQUAL_UINT(6, snapshot.history_count);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.deinit_calls);
+    TEST_ASSERT_EQUAL_UINT(5, snapshot.history_count);
     assert_call(&snapshot, 3, FAKE_TUNNER_OP_DRAIN, 1000, 0);
     assert_call(&snapshot, 4, FAKE_TUNNER_OP_STOP, 0, 0);
-    assert_call(&snapshot, 5, FAKE_TUNNER_OP_DEINIT, 0, 0);
 
     TEST_ASSERT_EQUAL_INT(3, write_result);
 }
@@ -203,14 +201,13 @@ void test_card_dac_tuner_close_is_ordered_and_failure_safe(void)
     snapshot = tuner_snapshot();
     TEST_ASSERT_EQUAL_UINT(1, snapshot.drain_calls);
     TEST_ASSERT_EQUAL_UINT(1, snapshot.stop_calls);
-    TEST_ASSERT_EQUAL_UINT(1, snapshot.deinit_calls);
-    TEST_ASSERT_FALSE(snapshot.initialized);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.deinit_calls);
+    TEST_ASSERT_TRUE(snapshot.initialized);
     TEST_ASSERT_FALSE(snapshot.prepared);
     TEST_ASSERT_EQUAL_UINT32(1000, snapshot.last_drain_timeout_ms);
-    TEST_ASSERT_EQUAL_UINT(6, snapshot.history_count);
+    TEST_ASSERT_EQUAL_UINT(5, snapshot.history_count);
     assert_call(&snapshot, 3, FAKE_TUNNER_OP_DRAIN, 1000, 0);
     assert_call(&snapshot, 4, FAKE_TUNNER_OP_STOP, 0, 0);
-    assert_call(&snapshot, 5, FAKE_TUNNER_OP_DEINIT, 0, 0);
 }
 
 void test_card_dac_tuner_hw_config_rejects_invalid_and_ignores_noops(void)
@@ -297,7 +294,7 @@ void test_card_dac_tuner_rate_change_before_first_write_prepares_new_rate(void)
     assert_call(&snapshot, 2, FAKE_TUNNER_OP_WRITE, sizeof(expected), 48000);
     TEST_ASSERT_EQUAL_INT(0, acmf_dac_tuner_close_handle(handle));
     snapshot = tuner_snapshot();
-    TEST_ASSERT_FALSE(snapshot.initialized);
+    TEST_ASSERT_TRUE(snapshot.initialized);
     TEST_ASSERT_FALSE(snapshot.prepared);
     TEST_ASSERT_EQUAL_UINT32(sizeof(expected), snapshot.last_write_bytes);
     TEST_ASSERT_EQUAL_UINT32(48000, snapshot.last_write_rate);
@@ -306,11 +303,10 @@ void test_card_dac_tuner_rate_change_before_first_write_prepares_new_rate(void)
     TEST_ASSERT_FALSE(snapshot.write_overflow);
     TEST_ASSERT_EQUAL_UINT(1, snapshot.drain_calls);
     TEST_ASSERT_EQUAL_UINT(1, snapshot.stop_calls);
-    TEST_ASSERT_EQUAL_UINT(1, snapshot.deinit_calls);
-    TEST_ASSERT_EQUAL_UINT(6, snapshot.history_count);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.deinit_calls);
+    TEST_ASSERT_EQUAL_UINT(5, snapshot.history_count);
     assert_call(&snapshot, 3, FAKE_TUNNER_OP_DRAIN, 1000, 0);
     assert_call(&snapshot, 4, FAKE_TUNNER_OP_STOP, 0, 0);
-    assert_call(&snapshot, 5, FAKE_TUNNER_OP_DEINIT, 0, 0);
 
     TEST_ASSERT_EQUAL_INT(6, write_result);
 }
@@ -345,11 +341,11 @@ void test_card_dac_tuner_active_rate_change_defers_reprepare_and_can_retry(void)
     TEST_ASSERT_EQUAL_UINT32(48000, snapshot.last_write_rate);
     TEST_ASSERT_EQUAL_UINT(2, snapshot.drain_calls);
     TEST_ASSERT_EQUAL_UINT(2, snapshot.stop_calls);
-    TEST_ASSERT_EQUAL_UINT(1, snapshot.deinit_calls);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.deinit_calls);
     TEST_ASSERT_EQUAL_UINT(0, snapshot.write_auto_recovery_calls);
-    TEST_ASSERT_FALSE(snapshot.initialized);
+    TEST_ASSERT_TRUE(snapshot.initialized);
     TEST_ASSERT_FALSE(snapshot.prepared);
-    TEST_ASSERT_EQUAL_UINT(11, snapshot.history_count);
+    TEST_ASSERT_EQUAL_UINT(10, snapshot.history_count);
     assert_call(&snapshot, 1, FAKE_TUNNER_OP_PREPARE, 16000, 0);
     assert_call(&snapshot, 2, FAKE_TUNNER_OP_WRITE, sizeof(data), 16000);
     assert_call(&snapshot, 3, FAKE_TUNNER_OP_DRAIN, 200, 0);
@@ -359,7 +355,6 @@ void test_card_dac_tuner_active_rate_change_defers_reprepare_and_can_retry(void)
     assert_call(&snapshot, 7, FAKE_TUNNER_OP_WRITE, sizeof(expected_48k), 48000);
     assert_call(&snapshot, 8, FAKE_TUNNER_OP_DRAIN, 1000, 0);
     assert_call(&snapshot, 9, FAKE_TUNNER_OP_STOP, 0, 0);
-    assert_call(&snapshot, 10, FAKE_TUNNER_OP_DEINIT, 0, 0);
 }
 
 void test_card_dac_tuner_closed_and_failed_open_handles_reject_operations(void)
@@ -390,13 +385,33 @@ void test_card_dac_tuner_closed_and_failed_open_handles_reject_operations(void)
                                        handle, &(acmf_hw_config_t){48000, 1, 16}));
     TEST_ASSERT_EQUAL_UINT(snapshot.history_count,
                            tuner_snapshot().history_count);
-    TEST_ASSERT_FALSE(snapshot.initialized);
+    TEST_ASSERT_TRUE(snapshot.initialized);
     TEST_ASSERT_FALSE(snapshot.prepared);
-    TEST_ASSERT_EQUAL_INT(-1, tunner_audio_direct_write(
-                                  data, sizeof(data), 16000));
+}
+
+void test_card_dac_tuner_reopen_reuses_card_lifetime_tuner(void)
+{
+    const int16_t data[] = {1, -1};
+    fake_tunner_snapshot_t snapshot;
+    acmf_handle_t *first = open_dac("dac");
+
+    TEST_ASSERT_NOT_NULL(first);
+    TEST_ASSERT_EQUAL_INT(2, acmf_handle_write(first, data, 2));
+    TEST_ASSERT_EQUAL_INT(0, acmf_dac_tuner_close_handle(first));
+
+    acmf_handle_t *second = open_registered_dac("dac");
+    TEST_ASSERT_NOT_NULL(second);
+    TEST_ASSERT_EQUAL_INT(2, acmf_handle_write(second, data, 2));
+    TEST_ASSERT_EQUAL_INT(0, acmf_dac_tuner_close_handle(second));
+
     snapshot = tuner_snapshot();
-    TEST_ASSERT_EQUAL_UINT(1, snapshot.rejected_write_calls);
-    TEST_ASSERT_FALSE(snapshot.initialized);
+    TEST_ASSERT_EQUAL_UINT(1, snapshot.init_calls);
+    TEST_ASSERT_EQUAL_UINT(2, snapshot.prepare_calls);
+    TEST_ASSERT_EQUAL_UINT(2, snapshot.write_calls);
+    TEST_ASSERT_EQUAL_UINT(2, snapshot.drain_calls);
+    TEST_ASSERT_EQUAL_UINT(2, snapshot.stop_calls);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.deinit_calls);
+    TEST_ASSERT_TRUE(snapshot.initialized);
     TEST_ASSERT_FALSE(snapshot.prepared);
 }
 
@@ -480,6 +495,7 @@ void run_card_dac_tuner_tests(void)
     RUN_TEST(test_card_dac_tuner_rate_change_before_first_write_prepares_new_rate);
     RUN_TEST(test_card_dac_tuner_active_rate_change_defers_reprepare_and_can_retry);
     RUN_TEST(test_card_dac_tuner_closed_and_failed_open_handles_reject_operations);
+    RUN_TEST(test_card_dac_tuner_reopen_reuses_card_lifetime_tuner);
     RUN_TEST(test_card_dac_tuner_refcount_and_force_unregister_cleanup_once);
     RUN_TEST(test_card_dac_tuner_seek_reset_preserves_handle_and_reprepares);
 }

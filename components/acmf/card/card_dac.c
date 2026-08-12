@@ -136,12 +136,14 @@ static int dac_open(void *ctx)
     }
 
 #ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
-    int ret = tunner_audio_play_init();
-    if (ret) {
-        LISA_LOGE(TAG, "tunner_audio_play_init failed: %d", ret);
-        return ret;
+    if (!c->initialized) {
+        int ret = tunner_audio_play_init();
+        if (ret) {
+            LISA_LOGE(TAG, "tunner_audio_play_init failed: %d", ret);
+            return ret;
+        }
+        c->initialized = true;
     }
-    c->initialized = true;
     c->prepared = false;
     c->first_write_logged = false;
     LISA_LOGI(TAG, "opened (tunner deferred) %uHz", c->rate);
@@ -171,10 +173,6 @@ static void dac_close(void *ctx)
         (void)tunner_audio_play_stop();
         c->prepared = false;
     }
-    if (c->initialized) {
-        tunner_audio_play_deinit();
-        c->initialized = false;
-    }
 #else
     if (c->playback_started && c->dev) {
         lisa_audio_play_stop(c->dev);
@@ -184,6 +182,22 @@ static void dac_close(void *ctx)
     c->dev = NULL;
 #endif
     LISA_LOGI(TAG, "closed");
+}
+
+static void dac_deinit(void *ctx)
+{
+#ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
+    struct dac_ctx *c = ctx;
+
+    if (c->initialized) {
+        tunner_audio_play_deinit();
+        c->initialized = false;
+    }
+    c->prepared = false;
+    c->first_write_logged = false;
+#else
+    (void)ctx;
+#endif
 }
 
 static int dac_write(void *ctx, const int16_t *data, int samples)
@@ -316,6 +330,7 @@ static int dac_set_hw_config(void *ctx, const acmf_hw_config_t *cfg)
 static const acmf_ops_t s_dac_ops = {
     .open = dac_open,
     .close = dac_close,
+    .deinit = dac_deinit,
     .write = dac_write,
     .reset_output = dac_reset_output,
     .get_hw_config = dac_get_hw_config,

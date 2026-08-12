@@ -123,6 +123,8 @@ typedef struct lisa_player_s {
 	void *m_demux_quebuf_mem; // Demux QueueBuffer内存
 	uint32_t m_demux_quebuf_size; // Demux QueueBuffer大小
 	void *m_decode_quebuf_mem; // Decode QueueBuffer内存
+	void *m_decode_getbuf_mem; // Decode取数缓存，可选，随Player生命周期复用
+	uint32_t m_decode_getbuf_size; // Decode取数缓存大小
 	ls_track_t *m_track;  // Track实例
 	struct lisa_thread_t *m_td;  // 消息线程
 	struct lisa_queue_t *m_que;  // 消息队列
