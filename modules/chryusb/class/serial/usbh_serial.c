@@ -72,12 +72,39 @@ static void usbh_serial_free(struct usbh_serial *serial)
     }
 }
 
+static void usbh_serial_callback(void *arg, int nbytes);
+
+static int usbh_serial_submit_rx(struct usbh_serial *serial, bool next_buffer)
+{
+    uint32_t offset;
+
+    if (next_buffer) {
+        offset = serial->rx_buf_index ? USBH_SERIAL_RX_NOCACHE_OFFSET : USBH_SERIAL_RX2_NOCACHE_OFFSET;
+    } else {
+        offset = serial->rx_buf_index ? USBH_SERIAL_RX2_NOCACHE_OFFSET : USBH_SERIAL_RX_NOCACHE_OFFSET;
+    }
+
+    usbh_bulk_urb_fill(&serial->bulkin_urb, serial->hport, serial->bulkin,
+                       &serial->iobuffer[offset], serial->bulkin->wMaxPacketSize,
+                       0, usbh_serial_callback, serial);
+    return usbh_submit_urb(&serial->bulkin_urb);
+}
+
 static void usbh_serial_callback(void *arg, int nbytes)
 {
     struct usbh_serial *serial = (struct usbh_serial *)arg;
     int ret;
 
     if (nbytes < 0) {
+        if (nbytes == -USB_ERR_NAK && serial->hport != NULL && serial->hport->connected &&
+            serial->ref_count != 0U) {
+            ret = usbh_serial_submit_rx(serial, false);
+            if (ret == 0) {
+                serial->rx_errorcode = 0;
+                return;
+            }
+            nbytes = ret;
+        }
         if (nbytes != -USB_ERR_SHUTDOWN) {
             USB_LOG_ERR("serial transfer error: %d\n", nbytes);
         }
@@ -95,25 +122,23 @@ static void usbh_serial_callback(void *arg, int nbytes)
 
     if (nbytes >= serial->driver->ignore_rx_header) {
         /* resubmit the read urb */
-        usbh_bulk_urb_fill(&serial->bulkin_urb, serial->hport, serial->bulkin, &serial->iobuffer[serial->rx_buf_index ? USBH_SERIAL_RX_NOCACHE_OFFSET : USBH_SERIAL_RX2_NOCACHE_OFFSET], serial->bulkin->wMaxPacketSize,
-                           0, usbh_serial_callback, serial);
-        ret = usbh_submit_urb(&serial->bulkin_urb);
+        ret = usbh_serial_submit_rx(serial, true);
         if (ret < 0) {
             USB_LOG_ERR("serial submit failed: %d\n", ret);
-            serial->rx_errorcode = ret;
-            usb_osal_sem_give(serial->rx_complete_sem);
-            return;
         }
 
         usb_ringbuffer_write(&serial->rx_rb,
-                             &serial->iobuffer[(serial->rx_buf_index ? USBH_SERIAL_RX2_NOCACHE_OFFSET : USBH_SERIAL_RX_NOCACHE_OFFSET) + serial->driver->ignore_rx_header],
+                             &serial->iobuffer[(serial->rx_buf_index
+                                                    ? USBH_SERIAL_RX2_NOCACHE_OFFSET
+                                                    : USBH_SERIAL_RX_NOCACHE_OFFSET) +
+                                               serial->driver->ignore_rx_header],
                              (nbytes - serial->driver->ignore_rx_header));
 
         if (serial->rx_complete_callback) {
             serial->rx_complete_callback(serial, nbytes - serial->driver->ignore_rx_header);
         }
         serial->rx_buf_index ^= 1;
-        serial->rx_errorcode = 0;
+        serial->rx_errorcode = ret < 0 ? ret : 0;
         usb_osal_sem_give(serial->rx_complete_sem);
     }
 }
@@ -232,6 +257,7 @@ struct usbh_serial *usbh_serial_open(const char *devname, uint32_t open_flags)
     }
 
     usb_ringbuffer_init(&serial->rx_rb, serial->rx_rb_pool, CONFIG_USBHOST_SERIAL_RX_SIZE);
+    serial->rx_errorcode = 0;
 
     serial->ref_count++;
     serial->open_flags = open_flags;
@@ -369,9 +395,11 @@ int usbh_serial_control(struct usbh_serial *serial, int cmd, void *arg)
             usb_ringbuffer_reset(&serial->rx_rb);
             usb_osal_sem_reset(serial->rx_complete_sem);
             serial->rx_buf_index = 0;
-            usbh_bulk_urb_fill(&serial->bulkin_urb, serial->hport, serial->bulkin, &serial->iobuffer[serial->rx_buf_index ? USBH_SERIAL_RX2_NOCACHE_OFFSET : USBH_SERIAL_RX_NOCACHE_OFFSET], serial->bulkin->wMaxPacketSize,
-                               0, usbh_serial_callback, serial);
-            ret = usbh_submit_urb(&serial->bulkin_urb);
+            serial->rx_errorcode = 0;
+            ret = usbh_serial_submit_rx(serial, false);
+            if (ret < 0) {
+                serial->rx_errorcode = ret;
+            }
 
             return ret;
         } break;
@@ -473,7 +501,11 @@ int usbh_serial_read(struct usbh_serial *serial, void *buffer, uint32_t buflen)
     }
 
     if (serial->open_flags & USBH_SERIAL_O_NONBLOCK) {
-        return usb_ringbuffer_read(&serial->rx_rb, buffer, buflen);
+        ret = usb_ringbuffer_read(&serial->rx_rb, buffer, buflen);
+        if (ret == 0 && serial->rx_errorcode < 0) {
+            return serial->rx_errorcode;
+        }
+        return ret;
     } else {
         if (usb_ringbuffer_get_used(&serial->rx_rb) == 0) {
             ret = usb_osal_sem_take(serial->rx_complete_sem, serial->rx_timeout_ms == 0 ? USB_OSAL_WAITING_FOREVER : serial->rx_timeout_ms);

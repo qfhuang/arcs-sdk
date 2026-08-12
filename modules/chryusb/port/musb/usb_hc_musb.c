@@ -429,6 +429,9 @@ int musb_bulk_urb_init(struct usbh_bus *bus, uint8_t chidx, struct usbh_urb *urb
         HWREGB(USB_RXHUBPORT_BASE(chidx)) = tt_hub_port;
 #endif
         HWREGB(USB_TXCSRH_BASE(chidx)) &= ~USB_TXCSRH1_MODE;
+        HWREGB(USB_RXCSRH_BASE(chidx)) =
+            (HWREGB(USB_RXCSRH_BASE(chidx)) & ~(USB_RXCSRH1_DTWE | USB_RXCSRH1_DT)) |
+            USB_RXCSRH1_DTWE | (urb->data_toggle ? USB_RXCSRH1_DT : 0U);
         HWREGB(USB_RXCSRL_BASE(chidx)) = USB_RXCSRL1_REQPKT;
 
         HWREGH(USB_BASE + MUSB_RXIE_OFFSET) |= (1 << chidx);
@@ -458,6 +461,9 @@ int musb_bulk_urb_init(struct usbh_bus *bus, uint8_t chidx, struct usbh_urb *urb
 
         musb_write_packet(bus, chidx, buffer, buflen);
         HWREGB(USB_TXCSRH_BASE(chidx)) |= USB_TXCSRH1_MODE;
+        HWREGB(USB_TXCSRH_BASE(chidx)) =
+            (HWREGB(USB_TXCSRH_BASE(chidx)) & ~(USB_TXCSRH1_DTWE | USB_TXCSRH1_DT)) |
+            USB_TXCSRH1_DTWE | (urb->data_toggle ? USB_TXCSRH1_DT : 0U);
         HWREGB(USB_TXCSRL_BASE(chidx)) = USB_TXCSRL1_TXRDY;
 
         HWREGH(USB_BASE + MUSB_TXIE_OFFSET) |= (1 << chidx);
@@ -505,6 +511,9 @@ int musb_intr_urb_init(struct usbh_bus *bus, uint8_t chidx, struct usbh_urb *urb
         HWREGB(USB_RXHUBPORT_BASE(chidx)) = tt_hub_port;
 #endif
         HWREGB(USB_TXCSRH_BASE(chidx)) &= ~USB_TXCSRH1_MODE;
+        HWREGB(USB_RXCSRH_BASE(chidx)) =
+            (HWREGB(USB_RXCSRH_BASE(chidx)) & ~(USB_RXCSRH1_DTWE | USB_RXCSRH1_DT)) |
+            USB_RXCSRH1_DTWE | (urb->data_toggle ? USB_RXCSRH1_DT : 0U);
         HWREGB(USB_RXCSRL_BASE(chidx)) = USB_RXCSRL1_REQPKT;
 
         HWREGH(USB_BASE + MUSB_RXIE_OFFSET) |= (1 << chidx);
@@ -534,6 +543,9 @@ int musb_intr_urb_init(struct usbh_bus *bus, uint8_t chidx, struct usbh_urb *urb
 
         musb_write_packet(bus, chidx, buffer, buflen);
         HWREGB(USB_TXCSRH_BASE(chidx)) |= USB_TXCSRH1_MODE;
+        HWREGB(USB_TXCSRH_BASE(chidx)) =
+            (HWREGB(USB_TXCSRH_BASE(chidx)) & ~(USB_TXCSRH1_DTWE | USB_TXCSRH1_DT)) |
+            USB_TXCSRH1_DTWE | (urb->data_toggle ? USB_TXCSRH1_DT : 0U);
         HWREGB(USB_TXCSRL_BASE(chidx)) = USB_TXCSRL1_TXRDY;
 
         HWREGH(USB_BASE + MUSB_TXIE_OFFSET) |= (1 << chidx);
@@ -1349,6 +1361,8 @@ void USBH_IRQHandler(uint8_t busid)
 
                     if (urb->transfer_buffer_length == 0) {
                         //HWREGH(USB_BASE + MUSB_TXIE_OFFSET) &= ~(1 << ep_idx);
+                        urb->data_toggle =
+                            (HWREGB(USB_TXCSRH_BASE(ep_idx)) & USB_TXCSRH1_DT) ? 1U : 0U;
                         urb->errorcode = 0;
                         musb_urb_waitup(urb);
                     } else {
@@ -1452,6 +1466,8 @@ void USBH_IRQHandler(uint8_t busid)
 
                     if ((size < USB_GET_MAXPACKETSIZE(urb->ep->wMaxPacketSize)) || (urb->transfer_buffer_length == 0)) {
                         //HWREGH(USB_BASE + MUSB_RXIE_OFFSET) &= ~(1 << ep_idx);
+                        urb->data_toggle =
+                            (HWREGB(USB_RXCSRH_BASE(ep_idx)) & USB_RXCSRH1_DT) ? 1U : 0U;
                         urb->errorcode = 0;
                         musb_urb_waitup(urb);
                     } else {
