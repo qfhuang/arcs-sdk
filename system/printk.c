@@ -39,7 +39,7 @@ int printk(const char *format, ...)
 
 void tfp_vprintf(const char *fmt, va_list ap)
 {
-    vprintf(fmt, ap);
+    (void)vprintk(fmt, ap);
 }
 
 void tfp_printf(const char *fmt, ...)
@@ -47,6 +47,6 @@ void tfp_printf(const char *fmt, ...)
     va_list args;
     va_start(args, fmt);
 
-    vprintf(fmt, args);
+    tfp_vprintf(fmt, args);
     va_end(args);
 }
