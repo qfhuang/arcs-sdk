@@ -100,6 +100,7 @@ static avrcp_volume_sync_policy_t s_avrcp_volume_sync_policy;
  ****************************************************************************************
  */
 static void bt_stack_classic_key_req(uint8_t conidx, uint8_t key_type, uint32_t key);
+static void bt_stack_classic_delete_current_bond(void);
 
 #if BT_MUSIC_PRESENT
 static void a2dp_enable_cmp(uint16_t status);
@@ -336,9 +337,6 @@ void bt_stack_bt_actv_ind(uint8_t actv, uint8_t type, uint8_t actv_id, uint8_t r
         {
             CLOGD("bt actv:act-type-id:%d-%d-%d,req:%d,sta:0x%x", actv, type, actv_id, resquester, status);
             bt_stack_upper_classic_connect_activity(actv, status);
-            if (status == 0x4c) {
-                bt_stack_upper_classic_connect_failed(actv_id, status);
-            }
         }
         break;
         default : break;
@@ -379,8 +377,18 @@ void bt_stack_classic_conn_ind(uint8_t conidx, uint16_t conhdl, gap_bdaddr_t *pe
     
     CLOGD("BT classic connected");
     if (peer_addr) {
+        uint8_t ret;
+
         s_classic_peer_addr = *peer_addr;
         s_classic_peer_valid = true;
+        ret = bt_stack_nvs_set(NVS_ID_BT_PEER_ADDRESS, sizeof(gap_bdaddr_t),
+                               (uint8_t*)peer_addr);
+        if (ret != NVDS_OK) {
+            CLOGW("peer save fail:0x%x", ret);
+        }
+    } else {
+        memset(&s_classic_peer_addr, 0, sizeof(s_classic_peer_addr));
+        s_classic_peer_valid = false;
     }
 
     CLOGD("BT classic connected,role:%d",bt_gap_get_role(conidx));
@@ -471,6 +479,8 @@ void bt_stack_classic_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
     }
 
     bt_stack_upper_classic_disconnected(conidx, conhdl, reason);
+    memset(&s_classic_peer_addr, 0, sizeof(s_classic_peer_addr));
+    s_classic_peer_valid = false;
 
 }
 
@@ -480,6 +490,24 @@ void bt_stack_classic_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
 static void bt_stack_classic_key_req(uint8_t conidx, uint8_t key_type, uint32_t key)
 {
     // ble_gap_key_cfm(conidx, 1, 123456);
+}
+
+static void bt_stack_classic_delete_current_bond(void)
+{
+    uint8_t len = sizeof(gap_bdaddr_t);
+    gap_bdaddr_t peer = {0};
+
+    if (s_classic_peer_valid) {
+        bt_paired_remove(&s_classic_peer_addr);
+        bt_stack_nvs_del(NVS_ID_BT_PEER_ADDRESS);
+        return;
+    }
+
+    if(bt_stack_nvs_get(NVS_ID_BT_PEER_ADDRESS, &len, (uint8_t*)&peer) == NVDS_OK)
+    {
+        bt_paired_remove(&peer);
+        bt_stack_nvs_del(NVS_ID_BT_PEER_ADDRESS);
+    }
 }
 
 /**
@@ -495,10 +523,6 @@ void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status)
 
     if (info == GAP_BT_LINK_AUTH_REQ && value == 0) {
         bt_gap_save_lk_mem_to_nvs(conidx);
-        if (s_classic_peer_valid) {
-            bt_stack_upper_paired_record(
-                &s_classic_peer_addr, BT_STACK_UPPER_TRANSPORT_CLASSIC);
-        }
     }
     
     switch(info)
@@ -523,39 +547,37 @@ void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status)
                     }
                 }
             } else {
-                ble_gap_disconnect(conidx, BT_ERROR_AUTH_FAILURE);
-
                 if(value == GAP_PIN_MISSING)
-                {                
-                    uint8_t len = sizeof(gap_bdaddr_t);
-                    gap_bdaddr_t peer = {0};
-                    if(bt_stack_nvs_get(NVS_ID_BT_PEER_ADDRESS, &len, (uint8_t*)&peer) == NVDS_OK)
-                    {
-                        bt_gap_delete_bond(&peer);  //clear only
-                        bt_stack_nvs_del(NVS_ID_BT_PEER_ADDRESS);
-                    }
+                {
+                    bt_stack_classic_delete_current_bond();
+                    ble_gap_disconnect(conidx, BT_ERROR_PIN_MISSING);
+                    CLOGI("bt link auth failed, reason:0x%x", value);
+                    bt_stack_upper_classic_link_auth_failed(conidx, value);
                 }
-                CLOGI("bt link auth failed, reason:0x%x", value);
-                bt_stack_upper_classic_link_auth_failed(conidx, value);
+                else
+                {
+                    ble_gap_disconnect(conidx, BT_ERROR_AUTH_FAILURE);
+                    CLOGI("bt link auth failed, reason:0x%x", value);
+                    bt_stack_upper_classic_link_auth_failed(conidx, value);
+                }
             }
         }break;
         case GAP_PAIRING_FAILED :
         {
-            ///disconnect
-            ble_gap_disconnect(conidx, BT_ERROR_AUTH_FAILURE);
-
             if(value == GAP_PIN_MISSING)
             {
-                uint8_t len = sizeof(gap_bdaddr_t);
-                gap_bdaddr_t peer = {0};
-                if(bt_stack_nvs_get(NVS_ID_BT_PEER_ADDRESS, &len, (uint8_t*)&peer) == NVDS_OK)
-                {
-                    bt_gap_delete_bond(&peer);  //clear only
-                    bt_stack_nvs_del(NVS_ID_BT_PEER_ADDRESS);
-                }
+                bt_stack_classic_delete_current_bond();
+                ble_gap_disconnect(conidx, BT_ERROR_PIN_MISSING);
+                CLOGI("bt pairing failed, reason:0x%x", value);
+                bt_stack_upper_classic_link_auth_failed(conidx, value);
             }
-            
-            CLOGI("bt pairing failed, reason:0x%x", value);
+            else
+            {
+                ///disconnect
+                ble_gap_disconnect(conidx, BT_ERROR_AUTH_FAILURE);
+                CLOGI("bt pairing failed, reason:0x%x", value);
+                bt_stack_upper_classic_link_auth_failed(conidx, value);
+            }
         }break;
         case GAP_LK_EXCH :
         {
@@ -563,6 +585,10 @@ void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status)
             {
                 stack_env->bt_classic_bond = 1;
                 CLOGI("lk save suc");
+                if (s_classic_peer_valid) {
+                    bt_stack_upper_paired_record(
+                        &s_classic_peer_addr, BT_STACK_UPPER_TRANSPORT_CLASSIC);
+                }
             }
         }break;
         default : break;
