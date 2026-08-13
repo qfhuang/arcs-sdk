@@ -166,6 +166,18 @@ static void *rgb565_pool_take(av_render_t *r)
     return ptr;
 }
 
+/* 定义必须在 qstat_maybe_log() 之前：该调用点在 POOL_STATS_LOG 配置下才参与
+ * 编译，此前一直没编到，隐式声明推导出的 int(...) 与真实定义冲突而报错。 */
+static bool should_log_every(uint64_t *last_ms, uint32_t period_ms)
+{
+    uint64_t now = lisa_os_get_tick_ms();
+    if (*last_ms == 0 || (now - *last_ms) >= period_ms) {
+        *last_ms = now;
+        return true;
+    }
+    return false;
+}
+
 #if defined(CONFIG_AVI_PLAYER_POOL_STATS_LOG)
 static uint64_t s_qstat_last_ms;
 static uint32_t s_qstat_push_ok;
@@ -190,16 +202,6 @@ static void qstat_maybe_log(av_render_t *render)
     }
 }
 #endif
-
-static bool should_log_every(uint64_t *last_ms, uint32_t period_ms)
-{
-    uint64_t now = lisa_os_get_tick_ms();
-    if (*last_ms == 0 || (now - *last_ms) >= period_ms) {
-        *last_ms = now;
-        return true;
-    }
-    return false;
-}
 
 static int renderer_acquire_rgb565(av_render_t *render,
                                    uint32_t size,

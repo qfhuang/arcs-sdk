@@ -363,7 +363,13 @@ static void mjpeg_pool_init_if_needed(void)
     }
 
     for (uint32_t i = 0; i < s_mjpeg_pool.slots; i++) {
-        s_mjpeg_pool.buf[i] = (uint8_t *)lisa_mem_alloc(s_mjpeg_pool.slot_bytes);
+        /* 32 字节对齐：硬件 JPEG 解码的 GPDMA 直接从这块读码流，
+         * CSK_JPEG_GPDMA_ADDR_ALIGNMENT 要求 32；而 lisa_mem_alloc 走
+         * psram_malloc，只有 4 字节对齐（见 sysheap.c 的 psram_malloc）。
+         * 未对齐时 DMA 不搬运，硬件静默挂死：输出缓冲一个字节都不写、
+         * 无异常、无超时日志。软解码不受影响，故此前一直没暴露。
+         * 下面几条 fallback 路径同理，一处都不能漏。 */
+        s_mjpeg_pool.buf[i] = (uint8_t *)lisa_mem_align_alloc(32U, s_mjpeg_pool.slot_bytes);
         s_mjpeg_pool.used[i] = false;
         if (!s_mjpeg_pool.buf[i]) {
             avi_pool_disable(&s_mjpeg_pool);
@@ -385,7 +391,7 @@ static uint8_t *mjpeg_alloc(size_t size, av_render_free_fn_t *out_free_fn, void 
 
     mjpeg_pool_init_if_needed();
     if (!s_mjpeg_pool.inited || s_mjpeg_pool.disabled || !s_mjpeg_pool.lock) {
-        uint8_t *p = (uint8_t *)lisa_mem_alloc(size);
+        uint8_t *p = (uint8_t *)lisa_mem_align_alloc(32U, size);  /* 32 字节对齐：硬件 JPEG 解码的 GPDMA 直接读这块码流 */
 #if defined(CONFIG_AVI_PLAYER_POOL_STATS_LOG)
         s_pool_stats.mjpeg_fallback_no_pool++;
         if (p) {
@@ -396,7 +402,7 @@ static uint8_t *mjpeg_alloc(size_t size, av_render_free_fn_t *out_free_fn, void 
         return p;
     }
     if (size == 0 || size > s_mjpeg_pool.slot_bytes) {
-        uint8_t *p = (uint8_t *)lisa_mem_alloc(size);
+        uint8_t *p = (uint8_t *)lisa_mem_align_alloc(32U, size);  /* 32 字节对齐：硬件 JPEG 解码的 GPDMA 直接读这块码流 */
 #if defined(CONFIG_AVI_PLAYER_POOL_STATS_LOG)
         s_pool_stats.mjpeg_fallback_too_big++;
         if (p) {
@@ -430,7 +436,7 @@ static uint8_t *mjpeg_alloc(size_t size, av_render_free_fn_t *out_free_fn, void 
 #if defined(CONFIG_AVI_PLAYER_POOL_STATS_LOG)
     s_pool_stats.mjpeg_pool_miss_no_slot++;
 #endif
-    uint8_t *p = (uint8_t *)lisa_mem_alloc(size);
+    uint8_t *p = (uint8_t *)lisa_mem_align_alloc(32U, size);  /* 32 字节对齐：硬件 JPEG 解码的 GPDMA 直接读这块码流 */
 #if defined(CONFIG_AVI_PLAYER_POOL_STATS_LOG)
     if (p) {
         s_pool_stats.mjpeg_heap_alloc_ok++;
@@ -1264,7 +1270,7 @@ static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
 #if defined(CONFIG_AVI_PLAYER_MJPEG_POOL)
             uint8_t *jpeg = mjpeg_alloc(size, &free_fn, &free_user);
 #else
-            uint8_t *jpeg = (uint8_t *)lisa_mem_alloc(size);
+            uint8_t *jpeg = (uint8_t *)lisa_mem_align_alloc(32U, size);  /* 32 字节对齐：硬件 JPEG 解码的 GPDMA 直接读这块码流 */
 #endif
             if (!jpeg) {
                 ret = -ENOMEM;

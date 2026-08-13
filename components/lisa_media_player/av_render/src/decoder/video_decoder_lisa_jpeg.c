@@ -81,6 +81,30 @@ typedef struct {
     void *free_user;
 } lisa_jpeg_pkt_t;
 
+/* 硬件解码输出经 GPDMA 搬运，目的地址必须 32 字节对齐（与 lisa_jpeg_decoder.c
+ * 的 JPEG_DEC_GPDMA_ADDR_ALIGNMENT 一致）。lisa_mem_alloc 只保证 4 字节，
+ * 因此凡是要交给硬件写入的 RGB565 buffer 都必须显式按此对齐分配。 */
+#define AV_RENDER_JPEG_DEC_ALIGN 32U
+
+static inline bool rgb565_buf_aligned(const void *p)
+{
+    return ((uintptr_t)p & (AV_RENDER_JPEG_DEC_ALIGN - 1U)) == 0U;
+}
+
+/* 与 av_render.c 的 release_buf() 同一套约定：free_fn 为空表示 buffer 来自
+ * lisa_mem_alloc，由调用方直接 free。 */
+static inline void release_frame_buf(uint8_t *data, av_render_free_fn_t free_fn, void *free_user)
+{
+    if (!data) {
+        return;
+    }
+    if (free_fn) {
+        free_fn(data, free_user);
+    } else {
+        lisa_mem_free(data);
+    }
+}
+
 static int rgb565_layout(uint16_t w, uint16_t h, uint16_t slots,
                          uint32_t *slot_size, uint32_t *pool_size)
 {
@@ -91,6 +115,9 @@ static int rgb565_layout(uint16_t w, uint16_t h, uint16_t slots,
     }
 
     one_slot = (uint64_t)w * (uint64_t)h * 2U;
+    /* 槽间距也要向上对齐，否则池里只有第一个槽满足 GPDMA 对齐要求。 */
+    one_slot = (one_slot + (AV_RENDER_JPEG_DEC_ALIGN - 1U)) &
+               ~(uint64_t)(AV_RENDER_JPEG_DEC_ALIGN - 1U);
     if (one_slot > UINT32_MAX || one_slot > UINT32_MAX / slots) {
         return -EMSGSIZE;
     }
@@ -171,7 +198,7 @@ static int rgb565_pool_init_if_needed(av_render_t *r, uint16_t w, uint16_t h)
         return layout_ret;
     }
 
-    uint8_t *mem = (uint8_t *)lisa_mem_alloc(pool_size);
+    uint8_t *mem = (uint8_t *)lisa_mem_align_alloc(AV_RENDER_JPEG_DEC_ALIGN, pool_size);
     if (!mem) {
         return -ENOMEM;
     }
@@ -210,13 +237,16 @@ static void *rgb565_pool_take(av_render_t *r)
 static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
                                      const uint8_t *jpeg_data,
                                      uint32_t jpeg_size,
+                                     uint32_t pts_ms,
                                      uint8_t **out_rgb,
                                      uint16_t *out_w,
                                      uint16_t *out_h,
-                                     bool *out_from_pool,
+                                     av_render_free_fn_t *out_free_fn,
+                                     void **out_free_user,
                                      bool allow_sw_fallback)
 {
-    if (!r || !jpeg_data || jpeg_size == 0 || !out_rgb || !out_w || !out_h || !out_from_pool) {
+    if (!r || !jpeg_data || jpeg_size == 0 || !out_rgb || !out_w || !out_h || !out_free_fn ||
+        !out_free_user) {
         return -EINVAL;
     }
 
@@ -233,17 +263,42 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
     }
 
     uint8_t *rgb = NULL;
-    bool from_pool = false;
+    av_render_free_fn_t free_fn = NULL;
+    void *free_user = NULL;
 
-    if (rgb565_pool_init_if_needed(r, exp_w, exp_h) == 0) {
+    /* 优先复用 renderer 提供的帧 buffer。软解路径（video_decoder_mjpeg.c）一直
+     * 是这么做的，硬解路径此前直接建自己的池，导致同一份画面在 renderer 帧槽和
+     * 解码器私有池里各占一份，PSRAM 被双份帧缓冲吃满后解码整体失败。 */
+    uint8_t *renderer_rgb = NULL;
+    av_render_free_fn_t renderer_free_fn = NULL;
+    void *renderer_free_user = NULL;
+    int acquire_ret = av_render_acquire_rgb565(r, (uint32_t)exp_w * (uint32_t)exp_h * 2U, exp_w,
+                                               exp_h, pts_ms, &renderer_rgb, &renderer_free_fn,
+                                               &renderer_free_user);
+    if (acquire_ret == 0) {
+        /* renderer 不保证按 GPDMA 对齐分配；不满足就还回去走自有池，
+         * 否则硬件会往错位地址写。 */
+        if (rgb565_buf_aligned(renderer_rgb)) {
+            rgb = renderer_rgb;
+            free_fn = renderer_free_fn;
+            free_user = renderer_free_user;
+        } else {
+            release_frame_buf(renderer_rgb, renderer_free_fn, renderer_free_user);
+        }
+    } else if (acquire_ret != -ENOTSUP) {
+        return acquire_ret;
+    }
+
+    if (!rgb && rgb565_pool_init_if_needed(r, exp_w, exp_h) == 0) {
         rgb = (uint8_t *)rgb565_pool_take(r);
         if (rgb) {
-            from_pool = true;
+            free_fn = rgb565_pool_release;
+            free_user = (void *)r;
         }
     }
 
     if (!rgb) {
-        rgb = (uint8_t *)lisa_mem_alloc(out_size);
+        rgb = (uint8_t *)lisa_mem_align_alloc(AV_RENDER_JPEG_DEC_ALIGN, out_size);
         if (!rgb) {
             return -ENOMEM;
         }
@@ -330,25 +385,23 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
                 *out_rgb = rgb;
                 *out_w = dec_w;
                 *out_h = dec_h;
-                *out_from_pool = from_pool;
+                *out_free_fn = free_fn;
+                *out_free_user = free_user;
                 return 0;
             }
         }
 #endif
 
         LISA_LOGW(LOG_TAG, "hw jpeg decode failed(ret=%d), drop frame", ret);
-        if (from_pool) {
-            rgb565_pool_release(rgb, r);
-        } else {
-            lisa_mem_free(rgb);
-        }
+        release_frame_buf(rgb, free_fn, free_user);
         return -EIO;
     }
 
     *out_rgb = rgb;
     *out_w = dec_w;
     *out_h = dec_h;
-    *out_from_pool = from_pool;
+    *out_free_fn = free_fn;
+    *out_free_user = free_user;
     return 0;
 }
 
@@ -388,7 +441,8 @@ static void vdec_thread_entry(void *arg)
         uint8_t *rgb565 = NULL;
         uint16_t w = 0;
         uint16_t h = 0;
-        bool from_pool = false;
+        av_render_free_fn_t frame_free_fn = NULL;
+        void *frame_free_user = NULL;
 
         bool allow_sw_fallback = true;
     #if defined(CONFIG_AVI_PLAYER_LISA_JPEG_SOFT_FALLBACK)
@@ -401,7 +455,8 @@ static void vdec_thread_entry(void *arg)
         allow_sw_fallback = false;
     #endif
 
-        int ret = decode_mjpeg_to_rgb565_hw(r, pkt.jpeg, pkt.size, &rgb565, &w, &h, &from_pool, allow_sw_fallback);
+        int ret = decode_mjpeg_to_rgb565_hw(r, pkt.jpeg, pkt.size, pkt.pts_ms, &rgb565, &w, &h,
+                                            &frame_free_fn, &frame_free_user, allow_sw_fallback);
         free_lisa_jpeg_pkt(&pkt);
 
         if (ret != 0) {
@@ -416,16 +471,12 @@ static void vdec_thread_entry(void *arg)
             .width = w,
             .height = h,
             .pts_ms = pkt.pts_ms,
-            .free_fn = from_pool ? rgb565_pool_release : NULL,
-            .free_user = from_pool ? (void *)r : NULL,
+            .free_fn = frame_free_fn,
+            .free_user = frame_free_user,
         };
 
         if (lisa_queue_push(r->video_q, &frame, sizeof(frame), 30) != LISA_OK) {
-            if (from_pool) {
-                rgb565_pool_release(rgb565, r);
-            } else {
-                lisa_mem_free(rgb565);
-            }
+            release_frame_buf(rgb565, frame_free_fn, frame_free_user);
             dropped++;
             drop_vq_full++;
         } else {
