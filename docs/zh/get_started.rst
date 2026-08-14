@@ -47,12 +47,12 @@ Windows 系统依赖：
 
 ``env.ps1`` 会自动下载以下工具包，也可以手动下载后解压：
 
-- ``listenai-tools-windows-v0.0.1.zip``：包含 Windows 版本的 CMake、Ninja、Kconfig、menuconfig 等工具
+- ``listenai-tools-windows-v0.1.0.zip``：包含 Windows 版本的 CMake、Ninja、Kconfig、menuconfig 等工具
 - ``nuclei_riscv_newlibc_prebuilt_win64_2025.10.zip``：Windows 版本 RISC-V GCC 工具链
 
 Windows 版本工具下载地址：
 
-- `Windows 开发工具包下载地址 <https://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/ARCS/tools/dev-tools/windows-amd64/v0.0.1/listenai-tools-windows-v0.0.1.zip>`_
+- `Windows 开发工具包下载地址 <https://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/ARCS/tools/dev-tools/windows-amd64/v0.1.0/listenai-tools-windows-v0.1.0.zip>`_
 - `Windows 工具链下载地址 <https://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/ARCS/tools/toolchain/windows-amd64/nuclei_riscv_newlibc_prebuilt_win64_2025.10.zip>`_
 
 如遇 PowerShell 执行策略限制，可在当前终端临时放开：
@@ -108,7 +108,7 @@ Linux 手动搭建
 
 2. **下载 ListenAI 开发工具包**
 
-   - `Linux 开发工具包下载地址 <http://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/ARCS/tools/dev-tools/linux-amd64/v0.0.1/listenai-tools.tar.gz>`_
+   - `Linux 开发工具包下载地址 <http://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/ARCS/tools/dev-tools/linux-amd64/v0.0.3/listenai-tools.tar.gz>`_
 
    也可使用 SDK 内置脚本：
 
@@ -175,7 +175,7 @@ Windows 版本工具默认安装到 ``%USERPROFILE%\.listenai``，目录结构�
 
       New-Item -ItemType Directory -Force "$env:USERPROFILE\.listenai" | Out-Null
       Expand-Archive .\nuclei_riscv_newlibc_prebuilt_win64_2025.10.zip "$env:USERPROFILE\.listenai" -Force
-      Expand-Archive .\listenai-tools-windows-v0.0.1.zip "$env:USERPROFILE\.listenai" -Force
+      Expand-Archive .\listenai-tools-windows-v0.1.0.zip "$env:USERPROFILE\.listenai" -Force
       .\env.ps1
 
    上述两个压缩包内已经带有 ``gcc`` 或 ``listenai-tools`` 顶层目录；如果使用其他来源的压缩包，请以最终目录中能直接找到上面列出的 ``*.exe`` 为准。

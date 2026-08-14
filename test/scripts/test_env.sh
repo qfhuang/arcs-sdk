@@ -530,6 +530,21 @@ echo "$url" > "$ARCS_TEST_URL_LOG"
 cp "$ARCS_TEST_FAKE_TAR" "$out"
 FAKECURL
 chmod +x "$FAKE_BIN_MAC_TC/curl"
+cat > "$FAKE_BIN_MAC_TC/wget" << 'FAKEWGET'
+#!/bin/bash
+out=""
+url=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -O) out="$2"; shift 2 ;;
+        http*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+echo "$url" > "$ARCS_TEST_URL_LOG"
+cp "$ARCS_TEST_FAKE_TAR" "$out"
+FAKEWGET
+chmod +x "$FAKE_BIN_MAC_TC/wget"
 output=$(ARCS_TEST_HOST_OS=Darwin ARCS_TEST_HOST_ARCH=arm64 ARCS_TEST_FAKE_TAR="$FAKE_TAR" \
     ARCS_TEST_URL_LOG="$TEST_TMPDIR/url.log" PATH="$FAKE_BIN_MAC_TC:/usr/bin:/bin" \
     /bin/bash "$SDK_DIR/tools/scripts/prepare_toolchain.sh" "$HOME/.listenai" 2>&1)
@@ -593,7 +608,7 @@ output=$(ARCS_TEST_HOST_OS=Darwin ARCS_TEST_HOST_ARCH=arm64 ARCS_TEST_FAKE_TAR="
     ARCS_TEST_URL_LOG="$TEST_TMPDIR/listenai-tools-url.log" PATH="$FAKE_BIN_MAC_LT:/usr/bin:/bin" \
     /bin/bash "$SDK_DIR/tools/scripts/prepare_listenai_tools.sh" "$HOME/.listenai" 2>&1)
 exit_code=$?
-assert_contains "$(cat "$TEST_TMPDIR/listenai-tools-url.log")" "dev-tools/mac_arm64/v0.0.1/listenai-tools.tar.gz" "macOS arm64 listenai-tools URL 拼接正确"
+assert_contains "$(cat "$TEST_TMPDIR/listenai-tools-url.log")" "dev-tools/mac_arm64/v0.0.3/listenai-tools.tar.gz" "macOS arm64 listenai-tools URL 拼接正确"
 if [ $exit_code -eq 0 ] && [ -x "$HOME/.listenai/listenai-tools/cmake/bin/cmake" ]; then
     echo -e "  \033[32m[PASS]\033[0m macOS arm64 listenai-tools 解压到 ~/.listenai/listenai-tools"
     PASS=$((PASS + 1))

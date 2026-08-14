@@ -1,13 +1,15 @@
 #!/bin/bash
-# 用法: bash prepare_listenai_tools.sh [安装目录] [版本号]
-# 安装目录默认为 ~/.listenai，版本号默认为 v0.0.1
+# Usage: bash prepare_listenai_tools.sh [install directory] [version]
+# The install directory defaults to ~/.listenai.
 
 set -e
 
 HOST_OS="${ARCS_TEST_HOST_OS:-$(/usr/bin/uname -s 2>/dev/null || uname -s)}"
 HOST_ARCH="${ARCS_TEST_HOST_ARCH:-$(/usr/bin/uname -m 2>/dev/null || uname -m)}"
 INSTALL_DIR="${1:-${HOME}/.listenai}"
-LISTENAI_TOOLS_VERSION="${2:-v0.0.1}"
+LINUX_LISTENAI_TOOLS_VERSION="v0.0.3"
+MACOS_LISTENAI_TOOLS_VERSION="v0.0.3"
+LISTENAI_TOOLS_VERSION="${2:-}"
 
 download_file() {
     local url="$1"
@@ -44,9 +46,13 @@ if [ "$HOST_OS" = "Darwin" ]; then
         exit 1
     fi
     TOOLS_PLATFORM="mac_arm64"
+    DEFAULT_VERSION="$MACOS_LISTENAI_TOOLS_VERSION"
 else
     TOOLS_PLATFORM="linux-amd64"
+    DEFAULT_VERSION="$LINUX_LISTENAI_TOOLS_VERSION"
 fi
+
+LISTENAI_TOOLS_VERSION="${LISTENAI_TOOLS_VERSION:-$DEFAULT_VERSION}"
 
 URL_BASE=https://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/ARCS/tools/
 LISTENAI_TOOLS_URL=${URL_BASE}dev-tools/${TOOLS_PLATFORM}/${LISTENAI_TOOLS_VERSION}/listenai-tools.tar.gz
