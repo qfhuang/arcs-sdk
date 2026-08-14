@@ -2140,6 +2140,20 @@ uint32_t jpeg_decoder_parse_jpg(const uint8_t *in_buf, uint32_t in_size, uint8_t
 }
 
 
+/* 色彩转换外挂钩子。
+ *
+ * 硬件只输出 YUV，YUV->RGB565 必须由 CPU 做，实测占解码总耗时 93%。应用层可
+ * 注册钩子把这段计算卸载到别处（snap-learn 卸到 AP 核）。返回非 0 表示钩子
+ * 不接管本帧，自动回退到下面的本地实现，因此注册后依然是安全的。
+ *
+ * SDK 不感知卸载目标，避免 lisa_jpeg 反向依赖应用层。 */
+static lisa_jpeg_pixel_build_fn s_pixel_build_hook;
+
+void lisa_jpeg_set_pixel_build_hook(lisa_jpeg_pixel_build_fn fn)
+{
+    s_pixel_build_hook = fn;
+}
+
 uint32_t jpeg_decoder(const uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint16_t *width, uint16_t *height, Jpeg_DecoderCfg dec_cfg)
 {
     int32_t ret = CSK_DRIVER_OK;
@@ -2249,12 +2263,35 @@ uint32_t jpeg_decoder(const uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf,
     }
     t_dma_wait_ms = SysTick_Time() - t0;
 
-    HAL_InvalidateDCache_by_Addr((uint32_t*)pix_output_buffer, jpeg_dec_cfg.pixel_size);
-
     *width = jpeg_dec_cfg.img_width;
     *height = jpeg_dec_cfg.img_height;
     t0 = SysTick_Time();
-    jpeg_decoder_pixel_build(pix_output_buffer, out_buf, &dec_cfg, &jpeg_dec_cfg);
+    {
+        int hook_ret = -1;
+
+        if (s_pixel_build_hook != NULL) {
+            /* 这里刻意不做 invalidate：pix_output_buffer 由 GPDMA 写入，本核的
+             * CPU 全程不读它，invalidate 只对"本核接下来要读"才有意义。钩子若
+             * 在本核读这块内存，必须自己 invalidate（见 lisa_jpeg.h 的契约）；
+             * 若把数据交给另一个核处理（snap-learn 的用法），则由那一侧在读前
+             * invalidate 自己的 dcache——本核做多少次都不影响对端。
+             * 省下每帧约 pixel_size 字节的 cache 维护。 */
+            hook_ret = s_pixel_build_hook(pix_output_buffer,
+                                          jpeg_dec_cfg.pixel_size,
+                                          out_buf,
+                                          jpeg_dec_cfg.img_width,
+                                          jpeg_dec_cfg.img_height,
+                                          jpeg_dec_cfg.img_width_align,
+                                          jpeg_dec_cfg.img_height_align,
+                                          jpeg_dec_cfg.sampling_h,
+                                          jpeg_dec_cfg.sampling_v);
+        }
+        if (hook_ret != 0) {
+            /* 本地转换要读 YUV，此时才需要 invalidate。 */
+            HAL_InvalidateDCache_by_Addr((uint32_t*)pix_output_buffer, jpeg_dec_cfg.pixel_size);
+            jpeg_decoder_pixel_build(pix_output_buffer, out_buf, &dec_cfg, &jpeg_dec_cfg);
+        }
+    }
     t_build_ms = SysTick_Time() - t0;
 
 error0:
@@ -2295,6 +2332,7 @@ error1:
               t_build_ms, t_cleanup_ms,
               (unsigned)(SysTick_Time() - t_total_start));
     }
+
 
     return ret;
 }

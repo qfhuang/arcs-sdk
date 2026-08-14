@@ -157,6 +157,24 @@ void lisa_jpeg_encoder_stream_abort(lisa_jpeg_encoder_t *ctx);
 void *lisa_jpeg_encoder_get_output_buffer(lisa_jpeg_encoder_t *ctx, uint32_t *capacity);
 int32_t lisa_jpeg_encoder_deinit(lisa_jpeg_encoder_t *ctx);
 
+/* 色彩转换钩子：返回 0 表示已接管本帧，非 0 则回退 SDK 内置的软件转换。
+ * in 为硬件输出的 YUV（MCU 块布局），out 为线性 RGB565（行距 = width*2）。
+ *
+ * cache 契约（重要）：调用方进入钩子时，SDK **不会**对 in 做 invalidate ——
+ * 该缓冲由 GPDMA 写入，SDK 自身不读它，且这块内存跨帧复用，本核 dcache 里
+ * 可能残留上一帧的行。因此钩子实现必须自行保证一致性：
+ *   - 在本核读 in：读之前自己调用 HAL_InvalidateDCache_by_Addr(in, in_size)；
+ *   - 交给另一个核读：由该核在读前 invalidate 自己的 dcache。
+ * 对 out 同理，写完后由钩子负责 flush（若后续由硬件或另一个核读取）。 */
+typedef int (*lisa_jpeg_pixel_build_fn)(const uint8_t *in, uint32_t in_size,
+                                        uint8_t *out,
+                                        uint16_t width, uint16_t height,
+                                        uint16_t width_align, uint16_t height_align,
+                                        uint8_t sampling_h, uint8_t sampling_v);
+
+/* 传 NULL 取消注册。未注册时行为与历史完全一致。 */
+void lisa_jpeg_set_pixel_build_hook(lisa_jpeg_pixel_build_fn fn);
+
 int32_t lisa_jpeg_decoder_init(lisa_jpeg_decoder_t *ctx, const lisa_jpeg_decode_cfg_t *cfg);
 int32_t lisa_jpeg_decode(lisa_jpeg_decoder_t *ctx,
                          const uint8_t *jpeg_data,

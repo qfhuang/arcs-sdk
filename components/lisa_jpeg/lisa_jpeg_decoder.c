@@ -7,6 +7,10 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "FreeRTOS.h"
+#include "semphr.h"
+#include "task.h"
+
 #include "arcs_ap.h"
 #include "cache.h"
 #include "lisa_jpeg_internal.h"
@@ -53,11 +57,37 @@ typedef struct {
     uint32_t dst_bytes;
 } jpeg_dma2d_pending_t;
 
+#if defined(CONFIG_LISA_JPEG_DECODE_BLOCKING_WAIT)
+/* 等待 DMA 完成时让出 CPU 用的信号量。三条通道各一个，惰性创建；创建失败
+ * 或调度器未运行时，等待函数自动退回忙等，功能不受影响。
+ *
+ * 这里只把信号量当作"可能完成了"的唤醒提示，真正的判据始终是上面那三个
+ * volatile 计数器。因此不需要在每个启动 DMA 的位置精确清空信号量——遗留的
+ * 陈旧信号最多让等待方空转一次循环，随即重新检查计数器继续等。 */
+static SemaphoreHandle_t jpeg_dec_in_sem;
+static SemaphoreHandle_t jpeg_dec_out_sem;
+static SemaphoreHandle_t jpeg_dec_dma2d_sem;
+
+static void jpeg_dec_sem_give_from_isr(SemaphoreHandle_t sem)
+{
+    BaseType_t woken = pdFALSE;
+
+    if (sem == NULL) {
+        return;
+    }
+    xSemaphoreGiveFromISR(sem, &woken);
+    portYIELD_FROM_ISR(woken);
+}
+#endif
+
 static void jpeg_dec_gpdma_input_callback(uint32_t event, void *workspace)
 {
     (void)event;
     (void)workspace;
     jpeg_dec_gpdma_in_done++;
+#if defined(CONFIG_LISA_JPEG_DECODE_BLOCKING_WAIT)
+    jpeg_dec_sem_give_from_isr(jpeg_dec_in_sem);
+#endif
 }
 
 static void jpeg_dec_gpdma_output_callback(uint32_t event, void *workspace)
@@ -66,6 +96,9 @@ static void jpeg_dec_gpdma_output_callback(uint32_t event, void *workspace)
 
     if ((event & CSK_GPDMA_EVENT_TRANSFER_DONE) != 0U) {
         jpeg_dec_gpdma_out_done++;
+#if defined(CONFIG_LISA_JPEG_DECODE_BLOCKING_WAIT)
+        jpeg_dec_sem_give_from_isr(jpeg_dec_out_sem);
+#endif
     }
 }
 
@@ -75,6 +108,9 @@ static void jpeg_dec_dma2d_callback(uint32_t event, void *workspace)
 
     if ((event & CSK_DMA2D_EVENT_TRANSFER_DONE) != 0U) {
         jpeg_dec_dma2d_done++;
+#if defined(CONFIG_LISA_JPEG_DECODE_BLOCKING_WAIT)
+        jpeg_dec_sem_give_from_isr(jpeg_dec_dma2d_sem);
+#endif
     }
 }
 
@@ -410,42 +446,134 @@ static int32_t jpeg_decoder_dma_start_row_pause(lisa_jpeg_decoder_t *ctx, uint32
     return 0;
 }
 
-static int32_t jpeg_decoder_wait_output_done(uint32_t timeout_us)
+#if defined(CONFIG_LISA_JPEG_DECODE_BLOCKING_WAIT)
+
+#if defined(CONFIG_LISA_JPEG_DECODE_SPIN_US)
+#define JPEG_DEC_SPIN_US ((uint32_t)CONFIG_LISA_JPEG_DECODE_SPIN_US)
+#else
+#define JPEG_DEC_SPIN_US 150U
+#endif
+
+/* 阻塞等待只在任务上下文里成立，两种情况都必须退回忙等：
+ *   - 调度器没起来（SYS_INIT 早期），xSemaphoreTake 不能用；
+ *   - 身处 ISR。注意此时 xTaskGetSchedulerState() 仍返回 RUNNING，单靠它判断
+ *     不出来，会让中断里调用解码时阻塞在信号量上，触发 FreeRTOS 断言。 */
+static bool jpeg_dec_can_block(void)
 {
-    while (jpeg_dec_gpdma_out_done == 0U) {
+    if (xPortIsInsideInterrupt() != pdFALSE) {
+        return false;
+    }
+    return xTaskGetSchedulerState() == taskSCHEDULER_RUNNING;
+}
+
+static SemaphoreHandle_t jpeg_dec_sem_ensure(SemaphoreHandle_t *slot)
+{
+    if (*slot == NULL) {
+        *slot = xSemaphoreCreateBinary();
+    }
+    return *slot;
+}
+#endif /* CONFIG_LISA_JPEG_DECODE_BLOCKING_WAIT */
+
+/* 等 flag 变非零。
+ *
+ * 默认（未开 LISA_JPEG_DECODE_BLOCKING_WAIT）是全程 SysTick 忙等，与历史行为
+ * 完全一致。开启后先自旋 JPEG_DEC_SPIN_US 微秒兜住短传输，再阻塞到信号量上把
+ * CPU 让出去；任何一步不可用都会平滑退回忙等，不改变可见语义。 */
+static int32_t jpeg_dec_wait_flag(volatile uint32_t *flag,
+                                  SemaphoreHandle_t *sem_slot,
+                                  uint32_t timeout_us,
+                                  const char *what)
+{
+#if defined(CONFIG_LISA_JPEG_DECODE_BLOCKING_WAIT)
+    uint32_t spin = JPEG_DEC_SPIN_US;
+
+    while (*flag == 0U && spin > 0U) {
+        SysTick_Delay_Us(1);
+        spin--;
+        if (timeout_us-- == 0U) {
+            LOGE("%s timeout", what);
+            return -1;
+        }
+    }
+    if (*flag != 0U) {
+        return 0;
+    }
+
+    if (jpeg_dec_can_block()) {
+        SemaphoreHandle_t sem = jpeg_dec_sem_ensure(sem_slot);
+
+        if (sem != NULL) {
+            /* 超时按毫秒向上取整；剩余不足 1ms 也至少给 1 tick，避免 0 超时
+             * 退化成轮询。 */
+            uint32_t remain_ms = (timeout_us + 999U) / 1000U;
+            TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(remain_ms + 1U);
+
+            while (*flag == 0U) {
+                TickType_t now = xTaskGetTickCount();
+
+                if ((int32_t)(deadline - now) <= 0) {
+                    LOGE("%s timeout", what);
+                    return -1;
+                }
+                (void)xSemaphoreTake(sem, deadline - now);
+            }
+            return 0;
+        }
+    }
+#else
+    (void)sem_slot;
+#endif
+
+    while (*flag == 0U) {
         SysTick_Delay_Us(1);
         if (timeout_us-- == 0U) {
-            LOGE("decode output DMA timeout");
+            LOGE("%s timeout", what);
             return -1;
         }
     }
 
     return 0;
+}
+
+static int32_t jpeg_decoder_wait_output_done(uint32_t timeout_us)
+{
+#if defined(CONFIG_LISA_JPEG_DECODE_BLOCKING_WAIT)
+    return jpeg_dec_wait_flag(&jpeg_dec_gpdma_out_done, &jpeg_dec_out_sem,
+                              timeout_us, "decode output DMA");
+#else
+    return jpeg_dec_wait_flag(&jpeg_dec_gpdma_out_done, NULL,
+                              timeout_us, "decode output DMA");
+#endif
 }
 
 static int32_t jpeg_decoder_wait_input_done(uint32_t timeout_us)
 {
-    while (jpeg_dec_gpdma_in_done == 0U) {
-        SysTick_Delay_Us(1);
-        if (timeout_us-- == 0U) {
-            LOGE("decode input DMA timeout");
-            return -1;
-        }
-    }
-
-    return 0;
+#if defined(CONFIG_LISA_JPEG_DECODE_BLOCKING_WAIT)
+    return jpeg_dec_wait_flag(&jpeg_dec_gpdma_in_done, &jpeg_dec_in_sem,
+                              timeout_us, "decode input DMA");
+#else
+    return jpeg_dec_wait_flag(&jpeg_dec_gpdma_in_done, NULL,
+                              timeout_us, "decode input DMA");
+#endif
 }
 
 static int32_t jpeg_decoder_wait_dma2d_done(uint32_t timeout_us)
 {
-    while (jpeg_dec_dma2d_done == 0U) {
-        SysTick_Delay_Us(1);
-        if (timeout_us-- == 0U) {
-            LOGE("DMA2D scale timeout");
-            return -1;
-        }
+    int32_t ret;
+
+#if defined(CONFIG_LISA_JPEG_DECODE_BLOCKING_WAIT)
+    ret = jpeg_dec_wait_flag(&jpeg_dec_dma2d_done, &jpeg_dec_dma2d_sem,
+                             timeout_us, "DMA2D scale");
+#else
+    ret = jpeg_dec_wait_flag(&jpeg_dec_dma2d_done, NULL,
+                             timeout_us, "DMA2D scale");
+#endif
+    if (ret != 0) {
+        return ret;
     }
 
+    /* 保持原语义：dma2d 完成计数是累加的，取走一次就减一次。 */
     jpeg_dec_dma2d_done--;
     return 0;
 }

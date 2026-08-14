@@ -22,6 +22,36 @@ config LISA_JPEG_DECODER_WAIT_TIMEOUT_US
 	  Soft timeout for waiting JPEG decode DMA completion. The decoder allows
 	  a short grace period while DMA is still making progress.
 
+config LISA_JPEG_DECODE_BLOCKING_WAIT
+	bool "Block on semaphore while waiting for decode DMA"
+	help
+	  等待解码 DMA/DMA2D 完成时，先短自旋 LISA_JPEG_DECODE_SPIN_US 微秒，仍未
+	  完成则阻塞在信号量上，由 DMA 完成中断唤醒，等待期间把 CPU 让给其他线程。
+
+	  默认关闭以保持既有行为。关闭时全程 SysTick 忙等，等待期间 CPU 空转。
+
+	  【实测结论，勿高估收益】snap-learn 在 320x240@11fps 的 MJPEG 播放下逐段
+	  计时：等 DMA（dma_wait）只占解码总耗时约 2%（0.5~0.7ms），真正的大头是
+	  YUV->RGB565 色彩转换（build，20~35ms，约 93%）。因此打开本项并不能明显
+	  降低解码线程的 CPU 占用——实测 av_vdec_hw 从 24.3% 只到 21.8%，落在噪声
+	  区间内；把 LISA_JPEG_DECODE_SPIN_US 设为 0 强制阻塞同样无改善。
+
+	  该场景真正有效的做法是把色彩转换整体卸载出去（见 snap-learn 的
+	  SNAP_LEARN_AP_VDEC_YUV2RGB，实测 av_vdec_hw 22% -> 3%）。本项适用于那些
+	  单次 DMA 传输确实很长、等待占比高的调用者。
+
+	  仅在任务上下文生效：中断上下文、调度器未启动、或信号量创建失败时都会自动
+	  退回忙等，因此在 ISR 或 SYS_INIT 早期调用解码同样安全。
+
+config LISA_JPEG_DECODE_SPIN_US
+	int "Spin threshold before blocking (us)"
+	depends on LISA_JPEG_DECODE_BLOCKING_WAIT
+	range 0 5000
+	default 150
+	help
+	  转入阻塞前的自旋窗口。短传输在这个窗口内就能完成，不必付出两次上下文
+	  切换的代价；超过该窗口才说明这次传输值得让出 CPU。设为 0 表示直接阻塞。
+
 config LISA_JPEG_ENCODER_SOFTWARE_MCU_CONVERSION
 	bool "Use software MCU conversion for JPEG encoder"
 	default y
