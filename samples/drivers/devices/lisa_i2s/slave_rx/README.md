@@ -35,14 +35,17 @@
 
 ## 示例步骤
 
-1. 初始化发送缓冲区（用于数据比对）
-2. 获取 I2S1 设备
-3. 配置 I2S（从模式，标准 I2S，16位，16kHz，立体声，RX）
-4. 设置事件回调函数
-5. 启动 I2S 接收
-6. 创建接收任务，循环接收数据并与预期数据比对
+1. 获取 I2S1 设备
+2. 配置 I2S（从模式，标准 I2S，16位，16kHz，立体声，RX）
+3. 设置事件回调函数
+4. 启动 I2S 接收
+5. 固定接收 3 次（无外部主时钟时读超时返回 -7，仅记录日志，不中断流程），随后停止 I2S；STOP 成功后输出 `LISA I2S SLAVE RX stopped`
 
 Venusa RD EVB 的执行步骤相同，但使用 I2S0 设备；板型对应的设备和引脚由 `board_configs/venusa_rd_evb.conf` 与 `CONFIG_BOARD_VENUSA_RD_EVB` 自动选择。
+
+## 自动测试说明
+
+本示例的自动测试只验证 I2S 从模式的配置、START、固定 3 次接收尝试和 STOP 生命周期是否正常执行，不能证明接收到的数据内容正确。从模式下 BCK、LRCK 和 DIN 数据都需要由外部主设备提供；CI 环境没有外部主设备时，`lisa_i2s_read()` 会在等待 100 ms 后返回 `-7`，这是预期行为，不影响测试通过。测试通过的唯一标志是 STOP 成功后输出的 `LISA I2S SLAVE RX stopped`。
 
 ## 编译
 
@@ -86,7 +89,8 @@ I/lisa_i2s_arcs   [1034:42:44.161 1 main] I2S RX  started
 E/main            [1034:42:44.261 1 main] Failed to receive data: -7
 E/main            [1034:42:44.361 1 main] Failed to receive data: -7
 E/main            [1034:42:44.461 1 main] Failed to receive data: -7
-...
+I/lisa_i2s_arcs   [1034:42:44.461 1 main] I2S RX  stopped
+I/main            [1034:42:44.461 1 main] LISA I2S SLAVE RX stopped
 ```
 - 外部i2s master启动了发送之后
 ```
@@ -99,7 +103,8 @@ I/main            [1034:42:45.661 1 main] [0] 0 [1] 1 [2] 2 [3] 3
 I/main            [1034:42:46.661 1 main] Received 1024 bytes data
 I/main            [1034:42:46.661 1 main] [0] 0 [1] 1 [2] 2 [3] 3
 [4] 4 [5] 5 [6] 6 [7] 7
-...
+I/lisa_i2s_arcs   [1034:42:46.661 1 main] I2S RX  stopped
+I/main            [1034:42:46.661 1 main] LISA I2S SLAVE RX stopped
 ```
 
 **Venusa RD EVB 终端输出：**
@@ -112,9 +117,10 @@ I/main            RX completed
 I/main            Received 1024 bytes data
 I/main            [0] 0 [1] 1 [2] 2 [3] 3
 [4] 4 [5] 5 [6] 6 [7] 7
+I/main            LISA I2S SLAVE RX stopped
 ```
 
-如果外部 I2S 主设备尚未输出 BCK、LRCK 和数据，`lisa_i2s_read()` 会在等待 100 ms 后返回 `-7`，主设备开始发送后即可正常接收。
+如果外部 I2S 主设备尚未输出 BCK、LRCK 和数据，`lisa_i2s_read()` 会在等待 100 ms 后返回 `-7`，属于预期行为，不影响 STOP 成功标志；主设备开始发送后即可正常接收。
 
 ## 核心 API
 
@@ -144,19 +150,31 @@ ret = lisa_i2s_set_callback(i2s_dev, i2s_event_callback, NULL);
 /* 4. 启动 I2S 接收 */
 ret = lisa_i2s_trigger(i2s_dev, LISA_I2S_DIRECTION_RX, LISA_I2S_CMD_START);
 
-/* 接收任务中循环接收数据 */
-while (1) {
-    uint8_t *rx_buffer = NULL;
-    uint32_t len = 0;
+/* 5. 固定接收 3 次（读超时仅记录日志，不作为成功条件） */
+uint8_t *rx_buffer = NULL;
+uint32_t len = 0;
+for (int i = 0; i < 3; i++) {
     ret = lisa_i2s_read(i2s_dev, &rx_buffer, &len, 100);
-    if (ret == 0) {
+    if (ret < 0) {
+        LISA_LOGE(TAG, "Failed to receive data: %d", ret);
+    } else {
         LISA_LOGI(TAG, "Received %d bytes data", len);
-
-        LISA_LOGI(TAG, "[0] %x [1] %x [2] %x [3] %x\n[4] %x [5] %x [6] %x [7] %x\n",
-                rx_buffer[0], rx_buffer[1], rx_buffer[2], rx_buffer[3], 
-                rx_buffer[4], rx_buffer[5], rx_buffer[6], rx_buffer[7]);
+        if (rx_buffer != NULL && len >= 8) {
+            LISA_LOGI(TAG, "[0] %x [1] %x [2] %x [3] %x\n[4] %x [5] %x [6] %x [7] %x\n",
+                    rx_buffer[0], rx_buffer[1], rx_buffer[2], rx_buffer[3],
+                    rx_buffer[4], rx_buffer[5], rx_buffer[6], rx_buffer[7]);
+        }
     }
 }
+
+/* 6. 停止 I2S 接收 */
+ret = lisa_i2s_trigger(i2s_dev, LISA_I2S_DIRECTION_RX, LISA_I2S_CMD_STOP);
+if (ret != 0) {
+    LISA_LOGE(TAG, "Failed to stop I2S: %d", ret);
+    return -1;
+}
+
+LISA_LOGI(TAG, "LISA I2S SLAVE RX stopped");
 ```
 
 ### Venusa RD EVB 关键配置
@@ -220,7 +238,7 @@ CONFIG_LISA_I2S0=y
 
 ## 注意事项
 
-1. **从设备依赖**：从模式下必须连接到主设备，由主设备提供 BCK 和 LRCK 时钟信号
+1. **从设备依赖**：从模式下必须连接到主设备，由主设备提供 BCK、LRCK 时钟信号和 DIN 数据
 2. **接收缓冲区**：`lisa_i2s_read()` 返回的缓冲区指针指向驱动内部循环缓冲区，应及时拷贝数据
 3. **时钟输入**：从模式下，BCK 和 LRCK 为输入，由主设备产生
 4. **阻塞接收**：`lisa_i2s_read()` 会阻塞直到接收到数据或超时

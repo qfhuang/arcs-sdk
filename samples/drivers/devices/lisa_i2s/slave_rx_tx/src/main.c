@@ -6,7 +6,7 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <stdint.h> 
+#include <stdint.h>
 #include <stdbool.h>
 
 #include "FreeRTOS.h"
@@ -31,9 +31,28 @@
 
 #define BLOCK_SIZE     1024
 
+/* TX/RX 任务各固定执行 3 次，每次 write/read 超时 100 ms */
+#define TX_RX_ROUNDS       3
+#define TX_RX_TIMEOUT_MS   100
+#define TASK_STACK_SIZE    4096
+#define TASK_PRIORITY      (tskIDLE_PRIORITY + 1)
+
+/* 任务完成通知位：TX 与 RX 任务各置一个 bit，主任务聚合两个 bit */
+#define TX_TASK_DONE_BIT   (1UL << 0)
+#define RX_TASK_DONE_BIT   (1UL << 1)
+#define TASK_DONE_ALL_BITS (TX_TASK_DONE_BIT | RX_TASK_DONE_BIT)
 
 
 static uint8_t tx_buffer[BLOCK_SIZE];
+
+/* TX_DONE 回调与主任务共享：ISR 中递增，主任务等待循环中读取 */
+static volatile uint32_t tx_done_count = 0;
+
+/* 成功入队的 TX 块数：预加载阶段由主任务统计，运行阶段由 TX 任务统计 */
+static volatile uint32_t tx_queued_count = 0;
+
+/* 主任务句柄：TX/RX 任务结束后向其发送完成通知 */
+static TaskHandle_t main_task_handle = NULL;
 
 /**
  * @brief 为满足不同板型示例场景，重定向i2s设备的pinmux配置
@@ -75,6 +94,7 @@ void lisa_i2s0_pinmux()
 static void i2s_event_callback(lisa_i2s_event_t event, void *user_data)
 {
     if (event & LISA_I2S_EVENT_TX_DONE) {
+        tx_done_count++;
         LISA_LOGI(TAG, "TX completed");
     }
 
@@ -102,53 +122,65 @@ static void init_tx_buffer(void)
 }
 
 /**
- * @brief I2S发送任务
- * @param pvParameters I2S设备指针
- * @note 循环发送固定的测试数据
+ * @brief I2S 发送任务
+ * @param pvParameters I2S 设备指针
+ * @note 固定执行 3 次写后结束，write 返回 0 时统计入队块数
  */
 static void i2s_tx_task(void *pvParameters)
 {
     lisa_device_t *i2s_dev = (lisa_device_t *)pvParameters;
-    
-    while (1) {
-        int ret = lisa_i2s_write(i2s_dev, (uint32_t *)tx_buffer, BLOCK_SIZE / sizeof(uint32_t), 100);
+
+    /* 启动门闩：等待主任务在 TX/RX 都创建成功后放行，避免创建失败时误跑 */
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+    for (int i = 0; i < TX_RX_ROUNDS; i++) {
+        int ret = lisa_i2s_write(i2s_dev, (uint32_t *)tx_buffer,
+                                 BLOCK_SIZE / sizeof(uint32_t), TX_RX_TIMEOUT_MS);
         if (ret < 0) {
             LISA_LOGE(TAG, "Failed to send data: %d", ret);
+        } else {
+            /* write 返回 0 表示入队成功，与主任务预加载阶段共享计数 */
+            tx_queued_count++;
         }
     }
 
+    /* 置 TX 完成位并自删，主任务聚合完成位后继续 */
+    xTaskNotify(main_task_handle, TX_TASK_DONE_BIT, eSetBits);
     vTaskDelete(NULL);
 }
 
 /**
- * @brief I2S接收任务
- * @param pvParameters I2S设备指针
- * @note 循环接收数据
+ * @brief I2S 接收任务
+ * @param pvParameters I2S 设备指针
+ * @note 固定执行 3 次读后结束，仅在缓冲区和长度有效时打印数据
  */
 static void i2s_rx_task(void *pvParameters)
 {
     lisa_device_t *i2s_dev = (lisa_device_t *)pvParameters;
-
-    int ret = 0;
-    uint32_t len = 0;
     uint8_t *rx_buffer = NULL;
-    
-    while (1) {
-        ret = lisa_i2s_read(i2s_dev, &rx_buffer, &len, 100);
+    uint32_t len = 0;
+
+    /* 启动门闩：等待主任务在 TX/RX 都创建成功后放行，避免创建失败时误跑 */
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+    for (int i = 0; i < TX_RX_ROUNDS; i++) {
+        int ret = lisa_i2s_read(i2s_dev, &rx_buffer, &len, TX_RX_TIMEOUT_MS);
         if (ret < 0) {
             LISA_LOGE(TAG, "Failed to receive data: %d", ret);
         } else {
             LISA_LOGI(TAG, "Received %d bytes data", len);
-
-            LISA_LOGI(TAG, "[0] %x [1] %x [2] %x [3] %x\n[4] %x [5] %x [6] %x [7] %x\n",
-                    rx_buffer[0], rx_buffer[1], rx_buffer[2], rx_buffer[3], 
-                    rx_buffer[4], rx_buffer[5], rx_buffer[6], rx_buffer[7]);
+            if (rx_buffer != NULL && len >= 8) {
+                LISA_LOGI(TAG, "[0] %x [1] %x [2] %x [3] %x\n[4] %x [5] %x [6] %x [7] %x\n",
+                        rx_buffer[0], rx_buffer[1], rx_buffer[2], rx_buffer[3],
+                        rx_buffer[4], rx_buffer[5], rx_buffer[6], rx_buffer[7]);
+            }
         }
     }
 
+    /* 置 RX 完成位并自删，主任务聚合完成位后继续 */
+    xTaskNotify(main_task_handle, RX_TASK_DONE_BIT, eSetBits);
     vTaskDelete(NULL);
 }
-
 
 int main(int argc, char **argv)
 {
@@ -165,6 +197,13 @@ int main(int argc, char **argv)
         LISA_LOGI(TAG, "Failed to get I2S device");
         return -1;
     }
+
+    /* 计数复位：tx_done_count 与 ISR 回调共享，须在 START 前清零 */
+    tx_done_count = 0;
+    /* 成功入队的 TX 块数：预加载阶段由主任务统计，运行阶段由 TX 任务统计 */
+    tx_queued_count = 0;
+    /* 记录主任务句柄，供 TX/RX 任务结束后发送完成通知 */
+    main_task_handle = xTaskGetCurrentTaskHandle();
 
     /* 2. 配置 I2S: 使用默认配置并设置为从模式双向模式（同时TX和RX） */
     lisa_i2s_config_t config = LISA_I2S_DEFAULT_CONFIG_TX();
@@ -195,6 +234,8 @@ int main(int argc, char **argv)
             LISA_LOGE(TAG, "Failed to send data: %d", ret);
             return -1;
         }
+        /* write 返回 0 表示入队成功，预加载阶段不会触发 TX_DONE 回调 */
+        tx_queued_count++;
     }
 
     /* 5. 启动 I2S 收发 */
@@ -204,23 +245,67 @@ int main(int argc, char **argv)
         return -1;
     }
 
-    /* 6. 创建接收和发送任务 */
-    xTaskCreate(i2s_rx_task, "i2s rx", 4096, i2s_dev, 9, NULL);
-    xTaskCreate(i2s_tx_task, "i2s tx", 4096, i2s_dev, 8, NULL);
-
-    /* 7. 主循环 */
-    while (1) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+    /* 6. 创建 TX/RX 任务：两任务并发，各固定执行 3 次后结束 */
+    TaskHandle_t tx_task_handle = NULL;
+    if (xTaskCreate(i2s_tx_task, "i2s tx", TASK_STACK_SIZE, i2s_dev,
+                    TASK_PRIORITY, &tx_task_handle) != pdPASS) {
+        LISA_LOGE(TAG, "Failed to create TX task");
+        /* START 已成功，创建失败须回滚 STOP，且不输出成功 marker */
+        ret = lisa_i2s_trigger(i2s_dev, LISA_I2S_DIRECTION_BOTH, LISA_I2S_CMD_STOP);
+        if (ret != 0) {
+            LISA_LOGE(TAG, "Failed to stop I2S: %d", ret);
+        }
+        return -1;
     }
 
-    /* 8. 停止 I2S 收发 */
+    TaskHandle_t rx_task_handle = NULL;
+    if (xTaskCreate(i2s_rx_task, "i2s rx", TASK_STACK_SIZE, i2s_dev,
+                    TASK_PRIORITY, &rx_task_handle) != pdPASS) {
+        LISA_LOGE(TAG, "Failed to create RX task");
+        /* TX 仍阻塞在启动门闩上，删除安全；再回滚 STOP，且不输出成功 marker */
+        vTaskDelete(tx_task_handle);
+        ret = lisa_i2s_trigger(i2s_dev, LISA_I2S_DIRECTION_BOTH, LISA_I2S_CMD_STOP);
+        if (ret != 0) {
+            LISA_LOGE(TAG, "Failed to stop I2S: %d", ret);
+        }
+        return -1;
+    }
+
+    /* 两个任务都创建成功后才放行启动门闩，随后各自开始 3 次 I/O */
+    xTaskNotifyGive(tx_task_handle);
+    xTaskNotifyGive(rx_task_handle);
+
+    /* 7. 等待 TX/RX 任务完成：任务结束用 eSetBits 置位，主任务循环聚合避免覆盖 */
+    uint32_t task_done_bits = 0;
+    while ((task_done_bits & TASK_DONE_ALL_BITS) != TASK_DONE_ALL_BITS) {
+        uint32_t notified = 0;
+        xTaskNotifyWait(0x00, UINT32_MAX, &notified, portMAX_DELAY);
+        task_done_bits |= notified;
+    }
+
+    /* 8. 有界等待 TX_DONE 排空：有主时钟时等回调，无主时钟时最多 500 ms 超时 */
+    TickType_t wait_start = xTaskGetTickCount();
+    while (tx_done_count < tx_queued_count &&
+           (xTaskGetTickCount() - wait_start) < pdMS_TO_TICKS(500)) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+
+    if (tx_done_count >= tx_queued_count) {
+        LISA_LOGI(TAG, "TX drained: done=%u queued=%u",
+                  (unsigned int)tx_done_count, (unsigned int)tx_queued_count);
+    } else {
+        LISA_LOGW(TAG, "TX not drained in 500 ms: done=%u queued=%u",
+                  (unsigned int)tx_done_count, (unsigned int)tx_queued_count);
+    }
+
+    /* 9. 停止 I2S 收发 */
     ret = lisa_i2s_trigger(i2s_dev, LISA_I2S_DIRECTION_BOTH, LISA_I2S_CMD_STOP);
     if (ret != 0) {
         LISA_LOGE(TAG, "Failed to stop I2S: %d", ret);
         return -1;
     }
-    
-    LISA_LOGI(TAG, "\nI2S Slave completed");
+
+    LISA_LOGI(TAG, "LISA I2S SLAVE RX TX stopped");
 
     return 0;
 }

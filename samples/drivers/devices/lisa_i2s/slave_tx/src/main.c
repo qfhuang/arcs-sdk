@@ -6,7 +6,7 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <stdint.h> 
+#include <stdint.h>
 #include <stdbool.h>
 
 #include "FreeRTOS.h"
@@ -33,6 +33,9 @@
 
 
 static uint8_t tx_buffer[BLOCK_SIZE];
+
+/* TX_DONE 回调与主任务共享：ISR 中递增，主任务等待循环中读取 */
+static volatile uint32_t tx_done_count = 0;
 
 /**
  * @brief 为满足不同板型示例场景，重定向i2s设备的pinmux配置
@@ -89,6 +92,7 @@ void lisa_i2s0_pinmux()
 static void i2s_event_callback(lisa_i2s_event_t event, void *user_data)
 {
     if (event & LISA_I2S_EVENT_TX_DONE) {
+        tx_done_count++;
         LISA_LOGI(TAG, "TX completed");
     }
     if (event & LISA_I2S_EVENT_TX_UNDERRUN) {
@@ -123,6 +127,11 @@ int main(int argc, char **argv)
         return -1;
     }
 
+    /* 计数复位：tx_done_count 与 ISR 回调共享，须在 START 前清零 */
+    tx_done_count = 0;
+    /* 成功入队的 TX 块数，仅 write 返回 0 时递增 */
+    uint32_t tx_queued_count = 0;
+
     /* 2. 配置 I2S: （从模式，标准 I2S，16位，16kHz，立体声，tx, 单次传输16ms音频数据） */
     lisa_i2s_config_t config = LISA_I2S_DEFAULT_CONFIG_TX();
     config.mode = LISA_I2S_MODE_SLAVE;
@@ -146,6 +155,8 @@ int main(int argc, char **argv)
             LISA_LOGE(TAG, "Failed to send data: %d", ret);
             return -1;
         }
+        /* write 返回 0 表示入队成功，预加载阶段不会触发 TX_DONE 回调 */
+        tx_queued_count++;
     }
 
     /* 5. 启动 I2S 发送 */
@@ -155,22 +166,39 @@ int main(int argc, char **argv)
         return -1;
     }
 
-    /* 6. 循环发送数据 */
-    while (1) {
+    /* 6. 固定发送 3 次（CI 环境无外部主时钟，写超时仅记录日志；I/O 结果不作为本测试成功条件，成功条件仅为 STOP） */
+    for (int i = 0; i < 3; i++) {
         ret = lisa_i2s_write(i2s_dev, (uint32_t *)tx_buffer, BLOCK_SIZE / sizeof(uint32_t), 100);
         if (ret < 0) {
             LISA_LOGE(TAG, "Failed to send data: %d", ret);
+        } else {
+            tx_queued_count++;
         }
     }
 
-    /* 7. 停止 I2S 发送 */
+    /* 7. 有界等待 TX_DONE 排空：有主时钟时等回调，无主时钟时最多 500 ms 超时 */
+    TickType_t wait_start = xTaskGetTickCount();
+    while (tx_done_count < tx_queued_count &&
+           (xTaskGetTickCount() - wait_start) < pdMS_TO_TICKS(500)) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+
+    if (tx_done_count >= tx_queued_count) {
+        LISA_LOGI(TAG, "TX drained: done=%u queued=%u",
+                  (unsigned int)tx_done_count, (unsigned int)tx_queued_count);
+    } else {
+        LISA_LOGW(TAG, "TX not drained in 500 ms: done=%u queued=%u",
+                  (unsigned int)tx_done_count, (unsigned int)tx_queued_count);
+    }
+
+    /* 8. 停止 I2S 发送 */
     ret = lisa_i2s_trigger(i2s_dev, LISA_I2S_DIRECTION_TX, LISA_I2S_CMD_STOP);
     if (ret != 0) {
         LISA_LOGE(TAG, "Failed to stop I2S: %d", ret);
         return -1;
     }
-    
-    LISA_LOGI(TAG, "\nI2S SLAVE TX completed");
+
+    LISA_LOGI(TAG, "LISA I2S SLAVE TX stopped");
 
     return 0;
 }

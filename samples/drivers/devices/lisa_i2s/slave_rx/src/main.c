@@ -6,7 +6,7 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <stdint.h> 
+#include <stdint.h>
 #include <stdbool.h>
 
 #include "FreeRTOS.h"
@@ -129,19 +129,20 @@ int main(int argc, char **argv)
         return -1;
     }
 
-    /* 5. 循环接收数据 */
+    /* 5. 固定接收 3 次（CI 环境无外部主时钟，读超时仅记录日志；I/O 结果不作为本测试成功条件，成功条件仅为 STOP） */
     uint8_t *rx_buffer = NULL;
     uint32_t len = 0;
-    while (1) {
+    for (int i = 0; i < 3; i++) {
         ret = lisa_i2s_read(i2s_dev, &rx_buffer, &len, 100);
         if (ret < 0) {
             LISA_LOGE(TAG, "Failed to receive data: %d", ret);
         } else {
             LISA_LOGI(TAG, "Received %d bytes data", len);
-
-            LISA_LOGI(TAG, "[0] %x [1] %x [2] %x [3] %x\n[4] %x [5] %x [6] %x [7] %x\n",
-                    rx_buffer[0], rx_buffer[1], rx_buffer[2], rx_buffer[3], 
-                    rx_buffer[4], rx_buffer[5], rx_buffer[6], rx_buffer[7]);
+            if (rx_buffer != NULL && len >= 8) {
+                LISA_LOGI(TAG, "[0] %x [1] %x [2] %x [3] %x\n[4] %x [5] %x [6] %x [7] %x\n",
+                        rx_buffer[0], rx_buffer[1], rx_buffer[2], rx_buffer[3],
+                        rx_buffer[4], rx_buffer[5], rx_buffer[6], rx_buffer[7]);
+            }
         }
     }
 
@@ -151,8 +152,8 @@ int main(int argc, char **argv)
         LISA_LOGE(TAG, "Failed to stop I2S: %d", ret);
         return -1;
     }
-    
-    LISA_LOGI(TAG, "\nI2S SLAVE RX completed");
+
+    LISA_LOGI(TAG, "LISA I2S SLAVE RX stopped");
 
     return 0;
 }
