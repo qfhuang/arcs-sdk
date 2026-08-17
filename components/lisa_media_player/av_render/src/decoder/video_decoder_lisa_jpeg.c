@@ -23,7 +23,6 @@
 #define AV_RENDER_HW_FALLBACK_HAVE_JPEGLIB 1
 #endif
 #endif
-
 #if defined(CONFIG_AVI_PLAYER_VIDEO_DECODER_LISA_JPEG)
 #include <lisa_jpeg.h>
 #endif
@@ -85,6 +84,12 @@ typedef struct {
  * 的 JPEG_DEC_GPDMA_ADDR_ALIGNMENT 一致）。lisa_mem_alloc 只保证 4 字节，
  * 因此凡是要交给硬件写入的 RGB565 buffer 都必须显式按此对齐分配。 */
 #define AV_RENDER_JPEG_DEC_ALIGN 32U
+
+#if defined(CONFIG_AVI_PLAYER_MJPEG_POOL_SLOT_BYTES)
+#define AV_RENDER_LISA_JPEG_MAX_INPUT_BYTES ((uint32_t)CONFIG_AVI_PLAYER_MJPEG_POOL_SLOT_BYTES)
+#else
+#define AV_RENDER_LISA_JPEG_MAX_INPUT_BYTES 65536U
+#endif
 
 static inline bool rgb565_buf_aligned(const void *p)
 {
@@ -158,7 +163,7 @@ static void rgb565_pool_release(void *data, void *user)
     if (!data) {
         return;
     }
-    if (!r || !r->video_rgb_pool_q || r->should_stop) {
+    if (!r || !r->video_rgb_pool_q) {
         return;
     }
 
@@ -198,7 +203,8 @@ static int rgb565_pool_init_if_needed(av_render_t *r, uint16_t w, uint16_t h)
         return layout_ret;
     }
 
-    uint8_t *mem = (uint8_t *)lisa_mem_align_alloc(AV_RENDER_JPEG_DEC_ALIGN, pool_size);
+    uint8_t *mem = (uint8_t *)lisa_mem_align_try_alloc(
+        AV_RENDER_JPEG_DEC_ALIGN, pool_size);
     if (!mem) {
         return -ENOMEM;
     }
@@ -235,6 +241,7 @@ static void *rgb565_pool_take(av_render_t *r)
 }
 
 static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
+                                     lisa_jpeg_decoder_t *dec_ctx,
                                      const uint8_t *jpeg_data,
                                      uint32_t jpeg_size,
                                      uint32_t pts_ms,
@@ -245,8 +252,8 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
                                      void **out_free_user,
                                      bool allow_sw_fallback)
 {
-    if (!r || !jpeg_data || jpeg_size == 0 || !out_rgb || !out_w || !out_h || !out_free_fn ||
-        !out_free_user) {
+    if (!r || !dec_ctx || !jpeg_data || jpeg_size == 0 || !out_rgb || !out_w || !out_h ||
+        !out_free_fn || !out_free_user) {
         return -EINVAL;
     }
 
@@ -298,24 +305,11 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
     }
 
     if (!rgb) {
-        rgb = (uint8_t *)lisa_mem_align_alloc(AV_RENDER_JPEG_DEC_ALIGN, out_size);
-        if (!rgb) {
-            return -ENOMEM;
-        }
+        return -EAGAIN;
     }
 
     uint16_t dec_w = 0;
     uint16_t dec_h = 0;
-    lisa_jpeg_decoder_t dec_ctx;
-    lisa_jpeg_decode_cfg_t dec_cfg = {
-        .scale = LISA_JPEG_SCALE_NONE,
-        .out_format = LISA_JPEG_PIXEL_FORMAT_RGB565,
-        .gpdma_in_ch = AV_RENDER_LISA_JPEG_DECODE_GPDMA_IN_CH,
-        .gpdma_out_ch = AV_RENDER_LISA_JPEG_DECODE_GPDMA_OUT_CH,
-        .dma2d_strip_mcu_rows = 1U,
-        .dma2d_ch = AV_RENDER_LISA_JPEG_DECODE_DMA2D_CH,
-    };
-
 #if defined(CONFIG_AVI_PLAYER_LISA_JPEG_SOFT_FALLBACK) && AV_RENDER_HW_FALLBACK_HAVE_JPEGLIB
     int volatile sw_fallback_ok = 0;
     bool volatile decompressor_created = false;
@@ -327,12 +321,8 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
     int32_t ret;
     dec_w = 0;
     dec_h = 0;
-    memset(&dec_ctx, 0, sizeof(dec_ctx));
-    ret = lisa_jpeg_decoder_init(&dec_ctx, &dec_cfg);
-    if (ret == 0) {
-        ret = lisa_jpeg_decode(&dec_ctx, jpeg_data, jpeg_size, rgb, out_size, &dec_w, &dec_h);
-        lisa_jpeg_decoder_deinit(&dec_ctx);
-    }
+    ret = lisa_jpeg_decode(dec_ctx, jpeg_data, jpeg_size, rgb, out_size,
+                           &dec_w, &dec_h);
     if (ret == 0 && dec_w != 0 && dec_h != 0 && (dec_w != exp_w || dec_h != exp_h)) {
         LISA_LOGW(LOG_TAG, "unexpected jpeg decode size %ux%u, expect %ux%u",
                   (unsigned int)dec_w,
@@ -408,13 +398,40 @@ static int decode_mjpeg_to_rgb565_hw(av_render_t *r,
 static void vdec_thread_entry(void *arg)
 {
     av_render_t *r = (av_render_t *)arg;
+    lisa_jpeg_decoder_t dec_ctx;
+    lisa_jpeg_decode_cfg_t dec_cfg = {
+        .scale = LISA_JPEG_SCALE_NONE,
+        .out_format = LISA_JPEG_PIXEL_FORMAT_RGB565,
+        .gpdma_in_ch = AV_RENDER_LISA_JPEG_DECODE_GPDMA_IN_CH,
+        .gpdma_out_ch = AV_RENDER_LISA_JPEG_DECODE_GPDMA_OUT_CH,
+        .dma2d_strip_mcu_rows = 1U,
+        .dma2d_ch = AV_RENDER_LISA_JPEG_DECODE_DMA2D_CH,
+    };
+    bool decoder_initialized = false;
 
     uint64_t stat_last_ms = 0;
+    uint64_t oversize_last_log_ms = 0;
     uint32_t decoded = 0;
     uint32_t dropped = 0;
     uint32_t drop_decode_err = 0;
     uint32_t drop_vq_full = 0;
     uint32_t drop_older_pkt = 0;
+
+    memset(&dec_ctx, 0, sizeof(dec_ctx));
+    int32_t init_ret = lisa_jpeg_decoder_init(&dec_ctx, &dec_cfg);
+    if (init_ret != 0) {
+        LISA_LOGE(LOG_TAG, "jpeg decoder init failed: %d", init_ret);
+        goto thread_cleanup;
+    }
+    decoder_initialized = true;
+
+    init_ret = lisa_jpeg_decoder_reserve_input(
+        &dec_ctx, AV_RENDER_LISA_JPEG_MAX_INPUT_BYTES);
+    if (init_ret != 0) {
+        LISA_LOGE(LOG_TAG, "jpeg input reserve failed: size=%u ret=%d",
+                  (unsigned)AV_RENDER_LISA_JPEG_MAX_INPUT_BYTES, init_ret);
+        goto thread_cleanup;
+    }
 
     while (!r->should_stop) {
         lisa_jpeg_pkt_t pkt = {0};
@@ -437,6 +454,17 @@ static void vdec_thread_entry(void *arg)
             free_lisa_jpeg_pkt(&pkt);
             continue;
         }
+        if (pkt.size > AV_RENDER_LISA_JPEG_MAX_INPUT_BYTES) {
+            if (should_log_every(&oversize_last_log_ms, 1000U)) {
+                LISA_LOGW(LOG_TAG, "drop oversized jpeg: size=%u max=%u",
+                          (unsigned)pkt.size,
+                          (unsigned)AV_RENDER_LISA_JPEG_MAX_INPUT_BYTES);
+            }
+            free_lisa_jpeg_pkt(&pkt);
+            dropped++;
+            drop_decode_err++;
+            continue;
+        }
 
         uint8_t *rgb565 = NULL;
         uint16_t w = 0;
@@ -455,8 +483,11 @@ static void vdec_thread_entry(void *arg)
         allow_sw_fallback = false;
     #endif
 
-        int ret = decode_mjpeg_to_rgb565_hw(r, pkt.jpeg, pkt.size, pkt.pts_ms, &rgb565, &w, &h,
-                                            &frame_free_fn, &frame_free_user, allow_sw_fallback);
+        uint32_t frame_pts_ms = pkt.pts_ms;
+        int ret = decode_mjpeg_to_rgb565_hw(r, &dec_ctx, pkt.jpeg, pkt.size,
+                                            frame_pts_ms, &rgb565, &w, &h,
+                                            &frame_free_fn, &frame_free_user,
+                                            allow_sw_fallback);
         free_lisa_jpeg_pkt(&pkt);
 
         if (ret != 0) {
@@ -470,7 +501,7 @@ static void vdec_thread_entry(void *arg)
             .size = (uint32_t)((size_t)w * (size_t)h * 2),
             .width = w,
             .height = h,
-            .pts_ms = pkt.pts_ms,
+            .pts_ms = frame_pts_ms,
             .free_fn = frame_free_fn,
             .free_user = frame_free_user,
         };
@@ -502,12 +533,17 @@ static void vdec_thread_entry(void *arg)
         }
     }
 
+thread_cleanup:
     while (r->video_codec_q && lisa_queue_waiting(r->video_codec_q) > 0) {
         lisa_jpeg_pkt_t pkt = {0};
         if (lisa_queue_pop(r->video_codec_q, &pkt, sizeof(pkt), 0) != LISA_OK) {
             break;
         }
         free_lisa_jpeg_pkt(&pkt);
+    }
+
+    if (decoder_initialized) {
+        lisa_jpeg_decoder_deinit(&dec_ctx);
     }
 
     if (r) {
@@ -556,6 +592,7 @@ static int lisa_jpeg_open(av_render_t *r)
         return 0;
     }
 
+    r->video_codec_thread_exited = false;
     r->video_codec_q = lisa_queue_create(q_depth, (uint8_t *)"av_ljpeg", sizeof(lisa_jpeg_pkt_t));
     if (!r->video_codec_q) {
         return -ENOMEM;

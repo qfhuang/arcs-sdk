@@ -90,6 +90,13 @@ struct av_render {
     uint32_t video_rgb_pool_slot_size;
     uint16_t video_rgb_pool_slots;
 
+    /* Fixed MP3 PCM pool. Slots are returned by audio frame free_fn. */
+    lisa_queue_t *audio_pcm_pool_q;
+    uint8_t *audio_pcm_pool_mem;
+    uint32_t audio_pcm_pool_slot_size;
+    uint16_t audio_pcm_pool_slots;
+    volatile uint32_t audio_pcm_pool_outstanding;
+
     uint64_t audio_start_tick_ms;
     uint32_t audio_start_pts_ms;
     bool audio_clock_initialized;
@@ -168,3 +175,4 @@ int av_render_mp3_push(av_render_t *render,
                        void *free_user);
 
 void av_render_mp3_close(av_render_t *render);
+void av_render_mp3_pcm_pool_close(av_render_t *render);

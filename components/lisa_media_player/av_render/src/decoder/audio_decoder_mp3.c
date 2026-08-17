@@ -39,6 +39,12 @@ typedef struct {
 #if defined(CONFIG_AVI_PLAYER_AUDIO_MP3)
 #include <mp3dec.h>
 
+#define MP3_PCM_POOL_SLOT_BYTES 4608U
+
+#if (MAX_NSAMP * MAX_NGRAN * MAX_NCHAN * 2) > MP3_PCM_POOL_SLOT_BYTES
+#error "MP3 PCM pool slot is smaller than the decoder maximum output"
+#endif
+
 typedef struct {
     HMP3Decoder dec;
 
@@ -183,6 +189,137 @@ static int mp3_state_init(mp3_state_t *st)
     return 0;
 }
 
+static bool mp3_pcm_pool_ptr_valid(const av_render_t *r, const void *data)
+{
+    uintptr_t start;
+    uintptr_t end;
+    uintptr_t ptr;
+
+    if (!r || !data || !r->audio_pcm_pool_mem ||
+        r->audio_pcm_pool_slot_size == 0U || r->audio_pcm_pool_slots == 0U) {
+        return false;
+    }
+
+    start = (uintptr_t)r->audio_pcm_pool_mem;
+    end = start + (uintptr_t)r->audio_pcm_pool_slot_size *
+                  r->audio_pcm_pool_slots;
+    ptr = (uintptr_t)data;
+    return ptr >= start && ptr < end &&
+           ((ptr - start) % r->audio_pcm_pool_slot_size) == 0U;
+}
+
+static void mp3_pcm_pool_release(void *data, void *user)
+{
+    av_render_t *r = (av_render_t *)user;
+    static uint64_t last_return_err_log_ms;
+
+    if (!mp3_pcm_pool_ptr_valid(r, data) || !r->audio_pcm_pool_q) {
+        if (should_log_every(&last_return_err_log_ms, 1000U)) {
+            LISA_LOGE(LOG_TAG, "invalid pcm pool return: data=%p", data);
+        }
+        return;
+    }
+
+    void *slot = data;
+    uint32_t previous = __atomic_fetch_sub(&r->audio_pcm_pool_outstanding, 1U,
+                                           __ATOMIC_RELAXED);
+    if (previous == 0U) {
+        __atomic_store_n(&r->audio_pcm_pool_outstanding, 0U, __ATOMIC_RELAXED);
+        if (should_log_every(&last_return_err_log_ms, 1000U)) {
+            LISA_LOGE(LOG_TAG, "duplicate pcm pool return: data=%p", data);
+        }
+        return;
+    }
+    if (lisa_queue_push(r->audio_pcm_pool_q, &slot, sizeof(slot), 0) !=
+        LISA_OK) {
+        (void)__atomic_add_fetch(&r->audio_pcm_pool_outstanding, 1U,
+                                 __ATOMIC_RELAXED);
+        if (should_log_every(&last_return_err_log_ms, 1000U)) {
+            LISA_LOGE(LOG_TAG, "pcm pool return failed: data=%p", data);
+        }
+        return;
+    }
+}
+
+static int mp3_pcm_pool_init(av_render_t *r)
+{
+    uint32_t slots = 16U;
+    uint32_t pool_bytes;
+
+    if (!r) {
+        return -EINVAL;
+    }
+    if (r->audio_pcm_pool_q && r->audio_pcm_pool_mem) {
+        return 0;
+    }
+    if (r->audio_pcm_pool_q || r->audio_pcm_pool_mem) {
+        return -EIO;
+    }
+
+#if defined(CONFIG_AVI_PLAYER_MP3_PCM_POOL_SLOTS)
+    slots = (uint32_t)CONFIG_AVI_PLAYER_MP3_PCM_POOL_SLOTS;
+#endif
+    if (slots == 0U || slots > UINT16_MAX ||
+        slots > (UINT32_MAX / MP3_PCM_POOL_SLOT_BYTES)) {
+        return -EINVAL;
+    }
+    pool_bytes = slots * MP3_PCM_POOL_SLOT_BYTES;
+
+    r->audio_pcm_pool_mem = (uint8_t *)lisa_mem_align_try_alloc(4U, pool_bytes);
+    if (!r->audio_pcm_pool_mem) {
+        return -ENOMEM;
+    }
+    r->audio_pcm_pool_q = lisa_queue_create(slots, (uint8_t *)"av_apcm",
+                                             sizeof(void *));
+    if (!r->audio_pcm_pool_q) {
+        lisa_mem_free(r->audio_pcm_pool_mem);
+        r->audio_pcm_pool_mem = NULL;
+        return -ENOMEM;
+    }
+
+    r->audio_pcm_pool_slot_size = MP3_PCM_POOL_SLOT_BYTES;
+    r->audio_pcm_pool_slots = (uint16_t)slots;
+    r->audio_pcm_pool_outstanding = 0U;
+    for (uint32_t i = 0U; i < slots; i++) {
+        void *slot = r->audio_pcm_pool_mem + i * MP3_PCM_POOL_SLOT_BYTES;
+        if (lisa_queue_push(r->audio_pcm_pool_q, &slot, sizeof(slot), 0) !=
+            LISA_OK) {
+            av_render_mp3_pcm_pool_close(r);
+            return -EIO;
+        }
+    }
+
+    LISA_LOGI(LOG_TAG, "pcm pool ready: slots=%u slot_bytes=%u total=%u",
+              (unsigned)slots, (unsigned)MP3_PCM_POOL_SLOT_BYTES,
+              (unsigned)pool_bytes);
+    return 0;
+}
+
+static int16_t *mp3_pcm_pool_take(av_render_t *r, uint64_t *last_log_ms)
+{
+    if (!r || !last_log_ms) {
+        return NULL;
+    }
+
+    while (!r->should_stop) {
+        void *slot = NULL;
+        if (r->audio_pcm_pool_q &&
+            lisa_queue_pop(r->audio_pcm_pool_q, &slot, sizeof(slot), 50) ==
+                LISA_OK) {
+            (void)__atomic_add_fetch(&r->audio_pcm_pool_outstanding, 1U,
+                                     __ATOMIC_RELAXED);
+            return (int16_t *)slot;
+        }
+        if (should_log_every(last_log_ms, 1000U)) {
+            LISA_LOGW(LOG_TAG, "pcm pool exhausted: outstanding=%u slots=%u",
+                      (unsigned)__atomic_load_n(
+                          &r->audio_pcm_pool_outstanding, __ATOMIC_RELAXED),
+                      (unsigned)r->audio_pcm_pool_slots);
+        }
+    }
+    return NULL;
+}
+
 static uint32_t calc_pcm_pts_ms(const av_render_t *r, const mp3_state_t *st)
 {
     if (!r || !st || !st->pts_inited) {
@@ -198,12 +335,12 @@ static uint32_t calc_pcm_pts_ms(const av_render_t *r, const mp3_state_t *st)
     return st->base_pts_ms + (uint32_t)ms;
 }
 
-/* Consumes pcm ownership on every return path. */
+/* Consumes the PCM pool slot on every return path. */
 static int push_pcm_to_audio_q(av_render_t *r, int16_t *pcm,
                                uint32_t samples, uint32_t pts_ms)
 {
     if (!r || !r->audio_q || !pcm || samples == 0) {
-        lisa_mem_free(pcm);
+        mp3_pcm_pool_release(pcm, r);
         return -EINVAL;
     }
 
@@ -212,14 +349,14 @@ static int push_pcm_to_audio_q(av_render_t *r, int16_t *pcm,
         .data = (uint8_t *)pcm,
         .size = (uint32_t)bytes,
         .pts_ms = pts_ms,
-        .free_fn = NULL,
-        .free_user = NULL,
+        .free_fn = mp3_pcm_pool_release,
+        .free_user = r,
     };
 
     /* 行为与 PCM push 类似：允许短暂等待，降低音频 underrun 概率。 */
     lisa_err_t err = lisa_queue_push(r->audio_q, &frame, sizeof(frame), 200);
     if (err != LISA_OK) {
-        lisa_mem_free(pcm);
+        mp3_pcm_pool_release(pcm, r);
         return -EAGAIN;
     }
     return 0;
@@ -246,6 +383,7 @@ static void adec_thread_entry(void *arg)
     }
 
     uint64_t last_err_log_ms = 0;
+    uint64_t last_pool_log_ms = 0;
 
     while (!r->should_stop) {
         mp3_pkt_t pkt = {0};
@@ -348,18 +486,24 @@ static void adec_thread_entry(void *arg)
                 output_samples = (size_t)next_fi.outputSamps;
             }
 
-            int16_t *pcm = lisa_mem_alloc(output_samples * sizeof(*pcm));
-            if (pcm == NULL) {
-                if (should_log_every(&last_err_log_ms, 1000)) {
-                    LISA_LOGW(LOG_TAG, "mp3 pcm alloc failed samples=%u",
-                              (unsigned)output_samples);
+            if ((output_samples * sizeof(int16_t)) >
+                r->audio_pcm_pool_slot_size) {
+                if (should_log_every(&last_err_log_ms, 1000U)) {
+                    LISA_LOGE(LOG_TAG, "mp3 pcm output too large: bytes=%u slot=%u",
+                              (unsigned)(output_samples * sizeof(int16_t)),
+                              (unsigned)r->audio_pcm_pool_slot_size);
                 }
+                mp3_consume_bytes(&st, frame_length);
+                continue;
+            }
+            int16_t *pcm = mp3_pcm_pool_take(r, &last_pool_log_ms);
+            if (pcm == NULL) {
                 break;
             }
             int dec_ret = MP3Decode(st.dec, &inbuf, &bytes_left, pcm, 0);
 
             if (dec_ret == ERR_MP3_INDATA_UNDERFLOW) {
-                lisa_mem_free(pcm);
+                mp3_pcm_pool_release(pcm, r);
                 if (should_log_every(&last_err_log_ms, 1000)) {
                     LISA_LOGW(LOG_TAG,
                               "mp3 frame underflow len=%u left=%d",
@@ -372,7 +516,7 @@ static void adec_thread_entry(void *arg)
                 continue;
             }
             if (dec_ret == ERR_MP3_MAINDATA_UNDERFLOW) {
-                lisa_mem_free(pcm);
+                mp3_pcm_pool_release(pcm, r);
                 /* A complete frame can still lack reservoir data at stream start. */
                 mp3_consume_bytes(&st, frame_length);
                 if (should_log_every(&last_err_log_ms, 1000)) {
@@ -384,7 +528,7 @@ static void adec_thread_entry(void *arg)
             }
 
             if (dec_ret != ERR_MP3_NONE) {
-                lisa_mem_free(pcm);
+                mp3_pcm_pool_release(pcm, r);
                 if (should_log_every(&last_err_log_ms, 1000)) {
                     LISA_LOGW(LOG_TAG,
                               "mp3 decode err=%d frame_len=%u bs_len=%u",
@@ -398,8 +542,10 @@ static void adec_thread_entry(void *arg)
             MP3FrameInfo fi;
             MP3GetLastFrameInfo(st.dec, &fi);
 
-            if (fi.outputSamps <= 0) {
-                lisa_mem_free(pcm);
+            if (fi.outputSamps <= 0 ||
+                (uint32_t)fi.outputSamps >
+                    (r->audio_pcm_pool_slot_size / sizeof(int16_t))) {
+                mp3_pcm_pool_release(pcm, r);
                 /* The decoder accepted this complete frame but produced no
                  * PCM.  Consume it so the next packet cannot retry forever. */
                 mp3_consume_bytes(&st, frame_length);
@@ -461,6 +607,11 @@ static int mp3_open(av_render_t *r)
         return 0;
     }
 
+    int pool_ret = mp3_pcm_pool_init(r);
+    if (pool_ret != 0) {
+        return pool_ret;
+    }
+
     uint32_t q_depth = 8;
 #if defined(CONFIG_AVI_PLAYER_MP3_DECODE_QUEUE_DEPTH)
     q_depth = (uint32_t)CONFIG_AVI_PLAYER_MP3_DECODE_QUEUE_DEPTH;
@@ -479,6 +630,7 @@ static int mp3_open(av_render_t *r)
     r->audio_codec_thread_exited = false;
     r->audio_codec_q = lisa_queue_create(q_depth, (uint8_t *)"av_mp3", sizeof(mp3_pkt_t));
     if (!r->audio_codec_q) {
+        av_render_mp3_pcm_pool_close(r);
         return -ENOMEM;
     }
 
@@ -492,6 +644,7 @@ static int mp3_open(av_render_t *r)
     if (!r->audio_codec_thread) {
         lisa_queue_delete(r->audio_codec_q);
         r->audio_codec_q = NULL;
+        av_render_mp3_pcm_pool_close(r);
         return -ENOMEM;
     }
 
@@ -499,6 +652,38 @@ static int mp3_open(av_render_t *r)
 }
 
 #endif /* CONFIG_AVI_PLAYER_AUDIO_MP3 */
+
+void av_render_mp3_pcm_pool_close(av_render_t *render)
+{
+    if (!render) {
+        return;
+    }
+
+    if (render->audio_pcm_pool_q) {
+        uint32_t outstanding = __atomic_load_n(
+            &render->audio_pcm_pool_outstanding, __ATOMIC_RELAXED);
+        if (outstanding != 0U) {
+            LISA_LOGW(LOG_TAG, "closing pcm pool with outstanding slots: %u",
+                      (unsigned)outstanding);
+        }
+        while (lisa_queue_waiting(render->audio_pcm_pool_q) > 0U) {
+            void *slot = NULL;
+            if (lisa_queue_pop(render->audio_pcm_pool_q, &slot, sizeof(slot),
+                               0) != LISA_OK) {
+                break;
+            }
+        }
+        lisa_queue_delete(render->audio_pcm_pool_q);
+        render->audio_pcm_pool_q = NULL;
+    }
+    if (render->audio_pcm_pool_mem) {
+        lisa_mem_free(render->audio_pcm_pool_mem);
+        render->audio_pcm_pool_mem = NULL;
+    }
+    render->audio_pcm_pool_slot_size = 0U;
+    render->audio_pcm_pool_slots = 0U;
+    render->audio_pcm_pool_outstanding = 0U;
+}
 
 int av_render_mp3_push(av_render_t *render,
                        uint8_t *data,
@@ -543,7 +728,6 @@ int av_render_mp3_push(av_render_t *render,
     return 0;
 #endif
 }
-
 void av_render_mp3_close(av_render_t *render)
 {
     if (!render) {

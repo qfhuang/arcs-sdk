@@ -149,6 +149,12 @@ void *psram_malloc_align(size_t align, size_t size)
     return heap_caps_aligned_alloc(align, size, MALLOC_CAP_DEFAULT | MALLOC_CAP_SPIRAM);
 }
 
+void *psram_try_malloc_align(size_t align, size_t size)
+{
+    return heap_caps_aligned_alloc_base(
+        align, size, MALLOC_CAP_DEFAULT | MALLOC_CAP_SPIRAM);
+}
+
 void *psram_malloc(size_t size)
 {
     return psram_malloc_align(4, size);

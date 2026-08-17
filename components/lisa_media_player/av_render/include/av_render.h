@@ -126,6 +126,13 @@ typedef struct {
     /* 可选：视频线程在输出首帧前调用 */
     int (*init)(av_render_t *render, void *user);
 
+    /* 可选：流信息确定后、decoder 启动前预留 RGB565 输出资源。 */
+    int (*prepare_rgb565)(av_render_t *render,
+                          uint32_t size,
+                          uint16_t width,
+                          uint16_t height,
+                          void *user);
+
     /* 可选：由 renderer 提供可写 RGB565 缓冲，解码失败时由 release_fn 归还。 */
     int (*acquire_rgb565)(av_render_t *render,
                           uint32_t size,

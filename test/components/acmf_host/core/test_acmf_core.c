@@ -152,6 +152,50 @@ static int direct_get_hw_config(void *ctx, acmf_hw_config_t *cfg)
     return 0;
 }
 
+typedef struct {
+    int zero_writes_remaining;
+    int write_calls;
+    int written_samples;
+    int16_t written[4];
+} transient_write_ctx_t;
+
+static int transient_write(void *ctx, const int16_t *data, int samples)
+{
+    transient_write_ctx_t *write_ctx = ctx;
+
+    write_ctx->write_calls++;
+    if (write_ctx->zero_writes_remaining > 0) {
+        write_ctx->zero_writes_remaining--;
+        return 0;
+    }
+    if (samples > (int)(sizeof(write_ctx->written) /
+                        sizeof(write_ctx->written[0])) -
+                      write_ctx->written_samples) {
+        return -ENOMEM;
+    }
+    memcpy(&write_ctx->written[write_ctx->written_samples], data,
+           (size_t)samples * sizeof(data[0]));
+    write_ctx->written_samples += samples;
+    return samples;
+}
+
+static int transient_write_get_hw_config(void *ctx, acmf_hw_config_t *cfg)
+{
+    (void)ctx;
+    *cfg = (acmf_hw_config_t){
+        .sample_rate = 16000U,
+        .channels = 1U,
+        .bits_per_sample = 16U,
+    };
+    return 0;
+}
+
+static const acmf_ops_t s_transient_write_ops = {
+    .open = direct_open,
+    .write = transient_write,
+    .get_hw_config = transient_write_get_hw_config,
+};
+
 static uint32_t s_direct_reset_fade_ms;
 static int s_direct_reset_calls;
 static acmf_card_t *s_direct_reset_unregister_card;
@@ -838,6 +882,28 @@ void test_acmf_write_frame_handles_partial_card_writes(void)
     cleanup_card(card, &fake);
 }
 
+void test_acmf_write_frame_waits_for_transient_card_backpressure(void)
+{
+    static const int16_t input[] = {1, 2, 3, 4};
+    transient_write_ctx_t ctx = {
+        .zero_writes_remaining = 2,
+    };
+    acmf_card_t *card = tracked_card_register(
+        "transient-write", ACMF_CAP_OUTPUT, 0, 0,
+        &s_transient_write_ops, &ctx);
+    acmf_handle_t *handle = tracked_handle_open(
+        "transient-write", ACMF_CAP_OUTPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(card);
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_write_frame(handle, input, 4));
+    TEST_ASSERT_EQUAL_INT(3, ctx.write_calls);
+    TEST_ASSERT_EQUAL_INT(4, ctx.written_samples);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(input, ctx.written, 4);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
+}
+
 void test_acmf_output_only_rate_conversion_avoids_input_allocations(void)
 {
     static fake_card_t fake = {0};
@@ -1287,6 +1353,7 @@ void run_acmf_core_tests(void)
     RUN_TEST(test_acmf_write_returns_zero_before_downsample_has_enough_input);
     RUN_TEST(test_acmf_write_frame_downmixes_and_downsamples_48k_stereo_to_16k_mono);
     RUN_TEST(test_acmf_write_frame_handles_partial_card_writes);
+    RUN_TEST(test_acmf_write_frame_waits_for_transient_card_backpressure);
     RUN_TEST(test_acmf_output_only_rate_conversion_avoids_input_allocations);
     RUN_TEST(test_acmf_output_only_ignores_absent_capture_allocation_slot);
     RUN_TEST(test_acmf_input_capture_buffer_allocation_failure_fails_open);

@@ -935,7 +935,11 @@ static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
         .height = info.vids_height,
         .fps = (uint16_t)effective_fps,
     };
-    av_render_add_video_stream(render, &vinfo);
+    ret = av_render_add_video_stream(render, &vinfo);
+    if (ret != 0) {
+        LISA_LOGE(LOG_TAG, "video renderer prepare failed: %d", ret);
+        return ret;
+    }
 
     uint64_t vstat_last_ms = 0;
     uint32_t vstat_enq = 0;

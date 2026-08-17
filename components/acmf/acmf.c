@@ -22,6 +22,9 @@
 
 #define TAG "acmf"
 
+#define ACMF_FRAME_WRITE_RETRY_DELAY_MS   1U
+#define ACMF_FRAME_WRITE_RETRY_TIMEOUT_MS 500U
+
 /* ------------------------------------------------------------------ */
 /*  Internal card structure                                           */
 /* ------------------------------------------------------------------ */
@@ -919,14 +922,24 @@ static int acmf_handle_write_internal(acmf_handle_t *handle,
         ret = write_fn(ctx, src, src_samples);
     } else {
         int written = 0;
+        uint32_t retry_wait_ms = 0U;
         while (written < src_samples) {
             int n = write_fn(ctx, src + written, src_samples - written);
             if (n < 0) {
                 ret = n;
                 break;
             }
-            if (n == 0 || n > src_samples - written) {
-                ret = n == 0 ? -EAGAIN : -EIO;
+            if (n == 0) {
+                if (retry_wait_ms >= ACMF_FRAME_WRITE_RETRY_TIMEOUT_MS) {
+                    ret = -EAGAIN;
+                    break;
+                }
+                lisa_thread_mdelay(ACMF_FRAME_WRITE_RETRY_DELAY_MS);
+                retry_wait_ms += ACMF_FRAME_WRITE_RETRY_DELAY_MS;
+                continue;
+            }
+            if (n > src_samples - written) {
+                ret = -EIO;
                 break;
             }
             written += n;

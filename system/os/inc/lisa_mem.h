@@ -12,6 +12,16 @@
 void *lisa_mem_alloc(uint32_t size);
 
 void *lisa_mem_align_alloc(uint32_t align,uint32_t size);
+
+/**
+ * @brief 尝试分配对齐 PSRAM 内存，失败仅返回 NULL，不触发全局分配失败钩子
+ *
+ * 仅用于调用方可恢复的一次性可选预分配，例如 AVI 播放启动时的 JPEG 输入、
+ * RGB565 与 PCM 固定池。不足时调用方应返回 -ENOMEM、拒绝启动或丢帧，而不是让
+ * 全局失败钩子导致整机崩溃。普通业务分配请使用 lisa_mem_align_alloc()，保留
+ * 全局失败诊断与处理策略。
+ */
+void *lisa_mem_align_try_alloc(uint32_t align, uint32_t size);
 /**
  * @brief realloc
  * @param  ptr              

@@ -57,6 +57,16 @@ config AVI_PLAYER_MP3_DECODE_THREAD_PRIORITY
 	default 3
 	depends on AVI_PLAYER_AUDIO_MP3
 
+config AVI_PLAYER_MP3_PCM_POOL_SLOTS
+	int "MP3 PCM pool slot count"
+	range 1 32
+	default 16
+	depends on AVI_PLAYER_AUDIO_MP3
+	help
+	  Number of fixed 4608-byte PCM output slots shared by the MP3 decoder
+	  and audio renderer. The decoder applies backpressure while all slots
+	  are outstanding instead of allocating from the general heap.
+
 config AVI_PLAYER_AUDIO_RENDER_THREAD_PRIORITY
 	int "Audio render thread priority"
 	range 1 10

@@ -166,6 +166,18 @@ void *psram_malloc(size_t size);
 void *psram_malloc_align(size_t align, size_t size);
 
 /**
+ * @brief 尝试分配指定对齐的 PSRAM 内存，但不触发全局分配失败钩子
+ *
+ * @param align 内存对齐字节数，必须是 2 的幂次方
+ * @param size 要分配的内存大小（字节）
+ * @return void* 成功返回分配的内存指针，失败返回 NULL
+ *
+ * @note 仅用于调用方能够处理 NULL 的可选预分配，例如媒体播放启动时的固定缓冲池。
+ *       常规分配仍应使用 psram_malloc_align()，以保留全局失败诊断与处理策略。
+ */
+void *psram_try_malloc_align(size_t align, size_t size);
+
+/**
  * @brief 分配并清零 PSRAM 内存 (4 字节对齐)
  *
  * @param num 元素个数

@@ -176,6 +176,7 @@ typedef int (*lisa_jpeg_pixel_build_fn)(const uint8_t *in, uint32_t in_size,
 void lisa_jpeg_set_pixel_build_hook(lisa_jpeg_pixel_build_fn fn);
 
 int32_t lisa_jpeg_decoder_init(lisa_jpeg_decoder_t *ctx, const lisa_jpeg_decode_cfg_t *cfg);
+int32_t lisa_jpeg_decoder_reserve_input(lisa_jpeg_decoder_t *ctx, uint32_t max_jpeg_len);
 int32_t lisa_jpeg_decode(lisa_jpeg_decoder_t *ctx,
                          const uint8_t *jpeg_data,
                          uint32_t jpeg_len,

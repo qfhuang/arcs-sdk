@@ -17,6 +17,7 @@
 
 #include "lisa_time.h"
 #include "lisa_log.h"
+#include "lisa_mem.h"
 #include "systick.h"
 #include "sysheap.h"
 
@@ -248,7 +249,8 @@ static int32_t jpeg_decoder_reserve_psram(uint8_t **buf, uint32_t *cap, uint32_t
         return 0;
     }
 
-    new_buf = (uint8_t *)psram_malloc_align(JPEG_DEC_GPDMA_ADDR_ALIGNMENT, need);
+    new_buf = (uint8_t *)lisa_mem_align_try_alloc(
+        JPEG_DEC_GPDMA_ADDR_ALIGNMENT, need);
     if (new_buf == NULL) {
         LOGE("alloc psram buffer failed: need=%u", (unsigned int)need);
         return -1;
@@ -2055,6 +2057,17 @@ int32_t lisa_jpeg_decoder_init(lisa_jpeg_decoder_t *ctx, const lisa_jpeg_decode_
 
     ctx->initialized = 1U;
     return 0;
+}
+
+int32_t lisa_jpeg_decoder_reserve_input(lisa_jpeg_decoder_t *ctx, uint32_t max_jpeg_len)
+{
+    if (ctx == NULL || !ctx->initialized || max_jpeg_len == 0U ||
+        max_jpeg_len > (UINT32_MAX - 8U)) {
+        return -1;
+    }
+
+    return jpeg_decoder_reserve_psram(&ctx->ecs_buf, &ctx->ecs_cap,
+                                      max_jpeg_len + 8U);
 }
 
 static int32_t lisa_jpeg_decode_rgb565(lisa_jpeg_decoder_t *ctx,

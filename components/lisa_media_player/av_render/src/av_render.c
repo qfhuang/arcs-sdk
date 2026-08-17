@@ -40,6 +40,30 @@ static void free_audio_frame(av_render_audio_frame_t *f)
     }
 }
 
+static void drain_video_queue(av_render_t *render)
+{
+    while (render && render->video_q &&
+           lisa_queue_waiting(render->video_q) > 0) {
+        av_render_video_frame_t frame = {0};
+        if (lisa_queue_pop(render->video_q, &frame, sizeof(frame), 0) != LISA_OK) {
+            break;
+        }
+        free_video_frame(&frame);
+    }
+}
+
+static void drain_audio_queue(av_render_t *render)
+{
+    while (render && render->audio_q &&
+           lisa_queue_waiting(render->audio_q) > 0) {
+        av_render_audio_frame_t frame = {0};
+        if (lisa_queue_pop(render->audio_q, &frame, sizeof(frame), 0) != LISA_OK) {
+            break;
+        }
+        free_audio_frame(&frame);
+    }
+}
+
 static void default_free(void *data, void *user)
 {
     (void)user;
@@ -746,7 +770,6 @@ int av_render_open(const av_render_cfg_t *cfg, av_render_t **out)
     *out = r;
     return 0;
 }
-
 int av_render_close(av_render_t *render)
 {
     if (!render) {
@@ -853,20 +876,12 @@ int av_render_close(av_render_t *render)
      * drained and exited. Release any frames queued in that interval before
      * deleting the queues.
      */
-    while (render->video_q && lisa_queue_waiting(render->video_q) > 0) {
-        av_render_video_frame_t frame = {0};
-        if (lisa_queue_pop(render->video_q, &frame, sizeof(frame), 0) != LISA_OK) {
-            break;
-        }
-        free_video_frame(&frame);
-    }
-    while (render->audio_q && lisa_queue_waiting(render->audio_q) > 0) {
-        av_render_audio_frame_t frame = {0};
-        if (lisa_queue_pop(render->audio_q, &frame, sizeof(frame), 0) != LISA_OK) {
-            break;
-        }
-        free_audio_frame(&frame);
-    }
+    drain_video_queue(render);
+    drain_audio_queue(render);
+
+    /* All PCM frames have run their release callbacks; no worker can return
+     * another slot after this point. */
+    av_render_mp3_pcm_pool_close(render);
 
     if (render->video_q) {
         lisa_queue_delete(render->video_q);
@@ -976,8 +991,8 @@ int av_render_reset(av_render_t *render)
         return -EINVAL;
     }
 
-    lisa_queue_clear(render->video_q);
-    lisa_queue_clear(render->audio_q);
+    drain_video_queue(render);
+    drain_audio_queue(render);
     if (render->state_lock) {
         lisa_mutex_lock(render->state_lock, LISA_WAIT_FOREVER);
     }
@@ -995,6 +1010,28 @@ int av_render_add_video_stream(av_render_t *render, const av_render_video_stream
     if (!render || !info) {
         return -EINVAL;
     }
+
+    uint64_t size = (uint64_t)info->width * (uint64_t)info->height * 2U;
+    if (info->width == 0U || info->height == 0U || size > UINT32_MAX) {
+        return -EINVAL;
+    }
+
+    const av_render_video_renderer_ops_t *ops = NULL;
+    void *user = NULL;
+    if (render->state_lock) {
+        lisa_mutex_lock(render->state_lock, LISA_WAIT_FOREVER);
+        ops = render->video_renderer_ops;
+        user = render->video_renderer_user;
+        lisa_mutex_unlock(render->state_lock);
+    }
+    if (ops && ops->prepare_rgb565) {
+        int ret = ops->prepare_rgb565(render, (uint32_t)size,
+                                      info->width, info->height, user);
+        if (ret != 0) {
+            return ret;
+        }
+    }
+
     render->video_info = *info;
     render->video_stream_set = true;
     return 0;
