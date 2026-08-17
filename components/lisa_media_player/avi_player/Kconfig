@@ -7,6 +7,19 @@ menu "avi_player"
 
 comment "--- Buffer Pools ---"
 
+config AVI_PLAYER_POOL_MAX_SLOTS
+	int "Buffer pool slot array bound"
+	range 1 32
+	default 16
+	help
+	  Compile-time upper bound for the MJPEG and audio packet pool slot
+	  arrays inside avi_player. It sizes the fixed arrays, so raising it
+	  costs one pointer plus one flag per slot even when the pools are
+	  configured to use fewer.
+
+	  AVI_PLAYER_MJPEG_POOL_SLOTS and AVI_PLAYER_AUDIO_POOL_SLOTS are
+	  bounded by this value, and the player also clamps them at pool init.
+
 config AVI_PLAYER_MJPEG_POOL
 	bool "Enable MJPEG packet buffer pool"
 	help
@@ -14,7 +27,7 @@ config AVI_PLAYER_MJPEG_POOL
 
 config AVI_PLAYER_MJPEG_POOL_SLOTS
 	int "MJPEG pool slot count"
-	range 1 16
+	range 1 AVI_PLAYER_POOL_MAX_SLOTS
 	default 2
 	depends on AVI_PLAYER_MJPEG_POOL
 
@@ -34,7 +47,7 @@ config AVI_PLAYER_AUDIO_POOL
 
 config AVI_PLAYER_AUDIO_POOL_SLOTS
 	int "Audio packet pool slot count"
-	range 1 16
+	range 1 AVI_PLAYER_POOL_MAX_SLOTS
 	default 10
 	depends on AVI_PLAYER_AUDIO_POOL
 

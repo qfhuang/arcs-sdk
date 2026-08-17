@@ -12,4 +12,48 @@ menuconfig LISA_WDT
 
 if LISA_WDT
 
+config LISA_WDT_ARCS_AON
+	bool "Enable ARCS AON watchdog device (wdt_aon)"
+	depends on SOC_ARCS
+	help
+			Register an additional lisa_device named "wdt_aon" backed by the
+			always-on watchdog (IP_AON_WDT). It coexists with the per-core
+			AP/CP watchdog exposed as "wdt0", which is always built on ARCS.
+
+			The AON watchdog is single stage: the total window is
+			int_timeout_ms + rst_timeout_ms, and rst_timeout_ms != 0 selects
+			hardware reset mode, in which the timeout resets the chip directly
+			without taking an interrupt. That makes it the only watchdog that
+			still fires when the CPU is stuck with interrupts disabled, e.g.
+			inside the fatal exception handler.
+
+			Note the AON domain keeps counting across sleep, so a running
+			wdt_aon blocks AUTO_LIGHT_SLEEP through its PM check_idle hook.
+
+if LISA_WDT_ARCS_AON
+
+choice
+	prompt "AON watchdog reset domain"
+	default LISA_WDT_ARCS_AON_RST_CORE
+	help
+			Which reset domain the AON watchdog drives when it expires in
+			reset mode.
+
+config LISA_WDT_ARCS_AON_RST_CORE
+	bool "Core (DBB) domain"
+	help
+			Reset the digital baseband domain. This is the value exercised by
+			the arcs-sdk board test test/framework/sys_reset_reason.
+
+config LISA_WDT_ARCS_AON_RST_PMU
+	bool "PMU domain"
+	help
+			Reset the PMU domain as well. Deeper than the core domain; pick
+			this only if board testing shows the core domain does not cover
+			every core that must restart.
+
+endchoice
+
+endif # LISA_WDT_ARCS_AON
+
 endif # LISA_WDT

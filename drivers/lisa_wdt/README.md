@@ -4,10 +4,13 @@
 
 ## 功能特性
 
-- **设备支持**: `wdt0` 看门狗定时器控制器
-  - ARCS: 使用 `WDT()` HAL 资源
-  - Venusa: 使用 `WDT()` HAL 资源，实际 core WDT 由 `BOOT_HARTID` 决定
-- **两阶段超时机制**: 支持中断阶段和复位阶段两阶段超时保护
+- **设备支持**:
+  - `wdt0` 核内看门狗定时器控制器
+    - ARCS: 使用 `WDT()` HAL 资源，实际 AP/CP WDT 由 `BOOT_HARTID` 决定
+    - Venusa: 使用 `WDT()` HAL 资源，实际 core WDT 由 `BOOT_HARTID` 决定
+  - `wdt_aon` AON 域看门狗（仅 ARCS，需 `CONFIG_LISA_WDT_ARCS_AON=y`）
+    - 使用 `AON_WDT()` HAL 资源，单阶段，支持不经过中断的硬件复位
+- **两阶段超时机制**: `wdt0` 支持中断阶段和复位阶段两阶段超时保护
 - **灵活配置**: 支持毫秒级超时时间配置，自动转换为硬件可配置值
 - **状态查询**: 支持查询看门狗运行状态和剩余时间
 - **回调支持**: 支持超时中断回调函数，可在超时前执行恢复操作
@@ -19,7 +22,17 @@
 
 ```kconfig
 CONFIG_LISA_WDT=y
+
+# 可选：额外注册 ARCS 的 AON 看门狗设备 wdt_aon
+CONFIG_LISA_WDT_ARCS_AON=y
+# wdt_aon 的复位域，二选一（默认 CORE）
+CONFIG_LISA_WDT_ARCS_AON_RST_CORE=y
+# CONFIG_LISA_WDT_ARCS_AON_RST_PMU=y
 ```
+
+`CONFIG_LISA_WDT_ARCS_AON` 只增加一个设备，不影响 `wdt0`——ARCS 上 `wdt0` 始终随
+`CONFIG_SOC_ARCS` 编入，两者并存。并存的静态开销约 100 字节（`wdt_aon` 的 priv 与
+设备实例），SRAM 吃紧的工程需要留意。
 
 ## API 接口
 
@@ -259,6 +272,83 @@ if (ret == LISA_DEVICE_OK) {
 }
 ```
 
+## AON 看门狗设备 `wdt_aon`（仅 ARCS）
+
+`wdt_aon` 与 `wdt0` 共用同一套 `lisa_wdt_*` API，但底层是 AON 域的独立看门狗
+（`IP_AON_WDT`），硬件形态不同，语义也有几处关键差异。
+
+### 什么时候该用它
+
+`wdt0` 的兜底能力依赖两件事之一：中断阶段的回调能执行，或者本核复位域足够大。
+两者在致命异常里都不成立——`system_default_exception_handler` 先 `__disable_irq()`
+再死循环（`CONFIG_EXCEPTION_REBOOT_IMMEDIATELY` 未开时），回调进不来；剩下的硬件
+复位阶段只复位本核所在的域，双核系统里另一个核继续跑，共享内存（IPC vring 等）
+保持旧状态，复位后的核会读到脏数据再次崩溃。
+
+`wdt_aon` 在复位模式下由硬件直接发起复位，不需要任何软件参与，复位域也不局限于
+本核，因此适合作为「CPU 已经不可用时」的最后兜底。
+
+### 配置语义
+
+AON 看门狗只有一个 24 bit 计数器（固定 32K 时钟），没有两级结构，所以
+`lisa_wdt_config_t` 的映射与 `wdt0` 不同：
+
+| 字段组合 | 行为 |
+|---------|------|
+| `rst_timeout_ms > 0` | **复位模式**：`int_timeout_ms + rst_timeout_ms` 后硬件直接复位，不产生中断，回调不会被调用 |
+| `rst_timeout_ms == 0` | **中断模式**：`int_timeout_ms` 后触发中断并调用回调，不复位 |
+
+总窗口范围：1 ms ~ 524287 ms（2^24 / 32000）。计数器是线性的，不像 `wdt0` 那样
+只能取 2^N 档位，毫秒值可以精确落地，只有 1/32000 s 的量化误差。
+
+从 `wdt0` 迁移时保持同一份配置即可让**复位时刻**保持一致：`{16384, 512}` 在
+`wdt0` 上是 16.384 s 中断、再过 0.512 s 复位（合计 16.896 s），在 `wdt_aon` 上
+是 16.896 s 直接复位，只是中间少了那次中断回调。
+
+### 使用示例
+
+```c
+lisa_device_t *wdt = lisa_device_get("wdt_aon");
+if (!lisa_device_ready(wdt)) {
+    return -1;
+}
+
+/* rst_timeout_ms 非 0 → 复位模式，16.896s 未喂狗则硬件复位 */
+lisa_wdt_config_t config = {
+    .int_timeout_ms = 16384,
+    .rst_timeout_ms = 512,
+};
+if (lisa_wdt_setup(wdt, &config) != LISA_DEVICE_OK) {
+    return -1;
+}
+if (lisa_wdt_start(wdt) != LISA_DEVICE_OK) {
+    return -1;
+}
+
+while (1) {
+    do_main_task();
+    lisa_wdt_feed(wdt);
+    lisa_os_sleep_ms(1000);
+}
+```
+
+### 注意事项
+
+1. **复位模式没有回调**：`lisa_wdt_set_callback()` 在复位模式下注册的回调永远不会
+   执行，驱动会打一条 warning。不要依赖它做保存现场之类的动作。
+2. **AON 域睡眠期间继续计数**：与 `wdt0` 不同，`wdt_aon` 在低功耗状态下计数器不停。
+   驱动的 PM `check_idle` 在设备 RUNNING 时会阻塞 `AUTO_LIGHT_SLEEP`；需要真正进
+   睡眠的路径应在睡前 `lisa_device_destroy("wdt_aon")`、唤醒后 `lisa_device_reinit()`
+   并重新 `setup()` + `start()`。
+3. **复位域需要实板确认**：默认 `CONFIG_LISA_WDT_ARCS_AON_RST_CORE`（DBB 域），
+   这是 `test/framework/sys_reset_reason` 实板用例验证过的取值。若实测发现某个核
+   没有跟着复位，切到 `CONFIG_LISA_WDT_ARCS_AON_RST_PMU`。
+4. **全局唯一实例**：HAL 的 `AON_WDT()` 只有一个资源，若 PM 或 boot 也要使用 AON
+   看门狗会与本驱动冲突。
+5. **复位原因可识别**：AON 看门狗触发的复位会被 `sys_reset_reason_get()` 报成
+   `SYS_RESET_REASON_WATCHDOG | SYS_RESET_REASON_AON_WDT`（0x00040004），便于与
+   其他复位来源区分。
+
 ## 硬件配置
 
 ### 引脚复用配置
@@ -319,8 +409,10 @@ WDT 为芯片内部外设，无需外部引脚配置，也无需配置引脚复�
 ## 文件说明
 
 - `lisa_wdt.h` - 驱动头文件，包含所有 API 和类型定义
-- `lisa_wdt_arcs.c` - ARCS 平台适配实现
+- `lisa_wdt_arcs.c` - ARCS 核内看门狗适配实现（设备 `wdt0`）
+- `lisa_wdt_arcs_aon.c` - ARCS AON 看门狗适配实现（设备 `wdt_aon`，`CONFIG_LISA_WDT_ARCS_AON`）
 - `lisa_wdt_venusa.c` - Venusa 平台适配实现
-- `CMakeLists.txt` - 构建配置，根据 `CONFIG_SOC_ARCS` / `CONFIG_SOC_VENUSA` 选择平台实现
+- `CMakeLists.txt` - 构建配置，根据 `CONFIG_SOC_ARCS` / `CONFIG_SOC_VENUSA` 选择平台实现，
+  并按 `CONFIG_LISA_WDT_ARCS_AON` 追加 AON 适配
 - `Kconfig` - 配置选项
 - `README.md` - 驱动使用说明

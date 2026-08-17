@@ -244,7 +244,16 @@ static void heap_free_cb(void *data, void *user)
  * - 目标：减少 malloc/free 抖动，并支持 demux->render 的零拷贝传递。
  * - 所有权：由 av_render 通过 free_fn 释放。
  */
+/* 槽位数组的编译期上限，由应用层通过 CONFIG_AVI_PLAYER_POOL_MAX_SLOTS 配置。
+ * 它只决定 buf[]/used[] 两个数组的长度；实际启用几个槽仍由
+ * CONFIG_AVI_PLAYER_MJPEG_POOL_SLOTS / CONFIG_AVI_PLAYER_AUDIO_POOL_SLOTS
+ * 决定，下面的 init 还会再夹一次，越界配置不会写坏数组。
+ * 未定义时（不走 Kconfig 的构建）退回改动前的 16，保持行为不变。 */
+#if defined(CONFIG_AVI_PLAYER_POOL_MAX_SLOTS)
+#define AVI_POOL_MAX_SLOTS CONFIG_AVI_PLAYER_POOL_MAX_SLOTS
+#else
 #define AVI_POOL_MAX_SLOTS 16
+#endif
 
 typedef enum {
     AVI_POOL_INIT_UNINITIALIZED = 0,
