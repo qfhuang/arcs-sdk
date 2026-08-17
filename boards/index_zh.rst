@@ -21,6 +21,7 @@ SDK 当前内置以下板型：
 
 * **arcs_mini** - ARCS Mini 开发板，紧凑型设计，适用于快速原型开发
 * **arcs_evb** - ARCS EVB 评估板，功能丰富，适用于产品原型开发和功能评估
+* **venusa_rd_evb** - VenusA 参考设计评估板，基于 CSK7004J8U，RGB 屏 + DVP 摄像头 + 双麦音频
 
 详细的板型技术资料请参考各板型目录下的 README.md 文档。
 
@@ -34,4 +35,5 @@ SDK 当前内置以下板型：
    BOARD_TEMPLATE.md
    arcs_mini/README.md
    arcs_evb/README.md
+   venusa_rd_evb/README.md
 

@@ -18,6 +18,9 @@ ARCS SDK 当前支持以下开发板：
    * - ``arcs_mini``
      - :ref:`LS2684L0U <soc_ls26xx>`
      - Mini 开发板，紧凑设计，适用于快速原型开发
+   * - ``venusa_rd_evb``
+     - :ref:`CSK7004J8U <soc_csk70xx>`
+     - VenusA 参考设计评估板，RGB 屏 + DVP 摄像头 + 双麦音频
 
 板型硬件规格
 ------------
@@ -27,6 +30,7 @@ ARCS SDK 当前支持以下开发板：
 
    arcs_evb
    arcs_mini
+   venusa_rd_evb
 
 板型使用指南
 ------------
@@ -55,6 +59,9 @@ ARCS SDK 当前支持以下开发板：
 
    # 使用 arcs_evb 板型
    ./build.sh -S samples/helloworld -DBOARD=arcs_evb
+
+   # 使用 venusa_rd_evb 板型
+   ./build.sh -S samples/helloworld -DBOARD=venusa_rd_evb
 
 使用外部自定义板型
 ^^^^^^^^^^^^^^^^^^

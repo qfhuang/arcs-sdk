@@ -9,4 +9,5 @@
    :maxdepth: 1
 
    soc/ls26xx
+   soc/csk70xx
    boards/index
