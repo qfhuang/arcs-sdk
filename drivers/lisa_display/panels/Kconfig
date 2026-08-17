@@ -18,6 +18,16 @@ config LISA_DISPLAY_PANEL_ST7701S
 	help
 		Enable Driver for ST7701S display panel.
 
+config LISA_DISPLAY_PANEL_NV3003A
+	bool "NV3003A Panel Driver"
+	help
+		Enable driver for NV3003A display panel (360x360, QSPI).
+
+config LISA_DISPLAY_PANEL_NV3006A
+	bool "NV3006A Panel Driver"
+	help
+		Enable driver for NV3006A display panel (240x284, QSPI).
+
 config LISA_DISPLAY_PANEL_NV3030B
 	bool "NV3030B Panel Driver"
 	help
@@ -32,6 +42,8 @@ config LISA_DISPLAY_PANEL_GC9307
 rsource "Kconfig.axs15231b"
 rsource "Kconfig.st7789p3"
 rsource "Kconfig.st7701s"
+rsource "Kconfig.nv3003a"
+rsource "Kconfig.nv3006a"
 rsource "Kconfig.nv3030b"
 rsource "Kconfig.gc9307"
 

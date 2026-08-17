@@ -69,6 +69,9 @@ typedef struct lisa_display_panel_driver {
 
     int (*set_orientation)(lisa_display_panel_t *panel, lisa_display_orientation_t orientation);
 
+    int (*enter_sleep)(lisa_display_panel_t *panel);
+    int (*exit_sleep)(lisa_display_panel_t *panel);
+
 } lisa_display_panel_driver_t;
 
 /**

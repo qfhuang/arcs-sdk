@@ -320,6 +320,8 @@ typedef struct {
     int (*set_brightness)(lisa_device_t *dev, uint8_t brightness);
     int (*set_orientation)(lisa_device_t *dev, lisa_display_orientation_t orientation);
     int (*attach_bus)(const lisa_device_t *dev, const lisa_display_config_t *config);
+    int (*enter_sleep)(lisa_device_t *dev);
+    int (*exit_sleep)(lisa_device_t *dev);
 } lisa_display_api_t;
 
 /* ========================================================================
@@ -468,6 +470,47 @@ static inline int lisa_display_attach_bus(lisa_device_t *dev, const lisa_display
     }
     lisa_display_api_t *api = (lisa_display_api_t *)dev->api;
     return api->attach_bus ? api->attach_bus(dev, config) : LISA_DEVICE_ERR_NOT_SUPPORT;
+}
+
+/**
+ * @brief 让显示面板进入休眠
+ *
+ * 该接口负责面板级低功耗状态切换。具体的 Sleep In、Deep Standby、
+ * 复位和唤醒初始化序列由 Panel 驱动实现；它不等价于 blanking_on。
+ *
+ * @param dev Display设备指针
+ *
+ * @return 0 成功
+ * @return LISA_DEVICE_ERR_INVALID 参数无效
+ * @return LISA_DEVICE_ERR_NOT_SUPPORT 面板不支持休眠
+ * @return <0 其他错误
+ */
+static inline int lisa_display_enter_sleep(lisa_device_t *dev)
+{
+    if (!dev || !dev->api) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    lisa_display_api_t *api = (lisa_display_api_t *)dev->api;
+    return api->enter_sleep ? api->enter_sleep(dev) : LISA_DEVICE_ERR_NOT_SUPPORT;
+}
+
+/**
+ * @brief 唤醒显示面板
+ *
+ * @param dev Display设备指针
+ *
+ * @return 0 成功
+ * @return LISA_DEVICE_ERR_INVALID 参数无效
+ * @return LISA_DEVICE_ERR_NOT_SUPPORT 面板不支持休眠
+ * @return <0 其他错误
+ */
+static inline int lisa_display_exit_sleep(lisa_device_t *dev)
+{
+    if (!dev || !dev->api) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    lisa_display_api_t *api = (lisa_display_api_t *)dev->api;
+    return api->exit_sleep ? api->exit_sleep(dev) : LISA_DEVICE_ERR_NOT_SUPPORT;
 }
 
 /* ========================================================================

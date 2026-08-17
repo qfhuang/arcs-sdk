@@ -27,6 +27,7 @@ struct lisa_display_priv {
     lisa_device_t *te_gpio;
     uint32_t te_pin;
     lisa_semaphore_t *te_sync_sem;
+    bool sleeping;
     uint8_t display_inst;
 };
 
@@ -82,6 +83,10 @@ static const char *display_get_default_panel_name(void)
     return "axs15231b";
 #elif defined(CONFIG_LISA_DISPLAY_PANEL_ST7701S)
     return "st7701s";
+#elif defined(CONFIG_LISA_DISPLAY_PANEL_NV3003A)
+    return "nv3003a";
+#elif defined(CONFIG_LISA_DISPLAY_PANEL_NV3006A)
+    return "nv3006a";
 #elif defined(CONFIG_LISA_DISPLAY_PANEL_NV3030B)
     return "nv3030b";
 #elif defined(CONFIG_LISA_DISPLAY_PANEL_GC9307)
@@ -326,13 +331,18 @@ static int display_write(lisa_device_t *dev, uint16_t x, uint16_t y, const lisa_
         return LISA_DEVICE_ERR_NOT_READY;
     }
 
+    DEVICE_LOCK(priv);
+    if (priv->sleeping) {
+        DEVICE_UNLOCK(priv);
+        return LISA_DEVICE_ERR_NOT_READY;
+    }
+
     if (priv->te_sync_sem) {
         if (lisa_semaphore_take(priv->te_sync_sem, 100) != LISA_OK) {
             LISA_LOGW(LOG_TAG, "TE signal not received in time");
         }
     }
 
-    DEVICE_LOCK(priv);
     int ret = driver->write(priv->panel, x, y, desc, buf);
     DEVICE_UNLOCK(priv);
     return ret;
@@ -379,6 +389,10 @@ static int display_blanking_on(lisa_device_t *dev)
         return LISA_DEVICE_ERR_NOT_READY;
     }
     DEVICE_LOCK(priv);
+    if (priv->sleeping) {
+        DEVICE_UNLOCK(priv);
+        return LISA_DEVICE_ERR_NOT_READY;
+    }
     int ret = driver->blanking_on(priv->panel);
     DEVICE_UNLOCK(priv);
     return ret;
@@ -392,9 +406,63 @@ static int display_blanking_off(lisa_device_t *dev)
         return LISA_DEVICE_ERR_NOT_READY;
     }
     DEVICE_LOCK(priv);
+    if (priv->sleeping) {
+        DEVICE_UNLOCK(priv);
+        return LISA_DEVICE_ERR_NOT_READY;
+    }
     int ret = driver->blanking_off(priv->panel);
     DEVICE_UNLOCK(priv);
     return ret;
+}
+
+static int display_enter_sleep(lisa_device_t *dev)
+{
+    lisa_display_priv_t *priv = (lisa_display_priv_t *)dev->priv_data;
+    lisa_display_panel_driver_t *driver = priv->panel->panel_dev->api;
+    if (!driver || !driver->enter_sleep) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+
+    DEVICE_LOCK(priv);
+    if (priv->sleeping) {
+        DEVICE_UNLOCK(priv);
+        return LISA_DEVICE_OK;
+    }
+
+    int ret = driver->enter_sleep(priv->panel);
+    if (ret != LISA_DEVICE_OK) {
+        DEVICE_UNLOCK(priv);
+        return ret;
+    }
+
+    priv->sleeping = true;
+    DEVICE_UNLOCK(priv);
+    return LISA_DEVICE_OK;
+}
+
+static int display_exit_sleep(lisa_device_t *dev)
+{
+    lisa_display_priv_t *priv = (lisa_display_priv_t *)dev->priv_data;
+    lisa_display_panel_driver_t *driver = priv->panel->panel_dev->api;
+    if (!driver || !driver->exit_sleep) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+
+    DEVICE_LOCK(priv);
+    if (!priv->sleeping) {
+        DEVICE_UNLOCK(priv);
+        return LISA_DEVICE_OK;
+    }
+
+    int ret = driver->exit_sleep(priv->panel);
+    if (ret != LISA_DEVICE_OK) {
+        DEVICE_UNLOCK(priv);
+        return ret;
+    }
+
+    priv->sleeping = false;
+    DEVICE_UNLOCK(priv);
+    return LISA_DEVICE_OK;
 }
 
 static int display_set_brightness(lisa_device_t *dev, uint8_t brightness)
@@ -583,6 +651,8 @@ static const lisa_display_api_t display_api = {
     .attach_bus       = display_attach_bus,
     .blanking_on      = display_blanking_on,
     .blanking_off     = display_blanking_off,
+    .enter_sleep      = display_enter_sleep,
+    .exit_sleep       = display_exit_sleep,
     .set_brightness   = display_set_brightness,
     .get_capabilities = display_get_capabilities,
     .set_orientation  = display_set_orientation,

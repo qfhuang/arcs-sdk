@@ -59,6 +59,21 @@ int lisa_display_blanking_on(lisa_device_t *dev);
 int lisa_display_blanking_off(lisa_device_t *dev);
 int lisa_display_set_brightness(lisa_device_t *dev, uint8_t brightness);
 int lisa_display_set_orientation(lisa_device_t *dev, lisa_display_orientation_t orientation);
+int lisa_display_enter_sleep(lisa_device_t *dev);
+int lisa_display_exit_sleep(lisa_device_t *dev);
+```
+
+`lisa_display_enter_sleep()` 和 `lisa_display_exit_sleep()` 用于切换 Panel
+的低功耗休眠状态。具体的 Sleep In、Sleep Out、Deep Standby、复位和唤醒
+初始化序列由 Panel 驱动实现。它们与 `lisa_display_blanking_on/off()` 不同：
+blanking 只控制显示输出，不负责切换 Panel 的休眠状态。
+
+```c
+// 进入 Panel 休眠
+int ret = lisa_display_enter_sleep(display);
+
+// 退出 Panel 休眠
+ret = lisa_display_exit_sleep(display);
 ```
 
 ### 数据写入接口

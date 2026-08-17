@@ -1,0 +1,45 @@
+# Copyright (c) 2026, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+menu "NV3006A Display Panel"
+
+if LISA_DISPLAY_PANEL_NV3006A
+
+config PANEL_NV3006A_WIDTH
+	int "screen width"
+	default 240
+	help
+	The pixel length in the x-axis direction of the display screen.
+
+config PANEL_NV3006A_HEIGHT
+	int "screen height"
+	default 284
+	help
+	The pixel length in the y-axis direction of the display screen.
+
+config PANEL_NV3006A_X_OFFSET
+	int "display screen x offset"
+	default 0
+	help
+	The pixel offset in the x-axis direction of the display screen.
+
+config PANEL_NV3006A_Y_OFFSET
+	int "screen y offset"
+	default 0
+	help
+	The pixel offset in the y-axis direction of the display screen.
+
+config PANEL_NV3006A_DEEP_STANDBY
+	bool "enable deep standby during panel sleep"
+	help
+	  Send the vendor deep-standby command after sleep-in. Wake-up will
+	  hard-reset the panel and replay the vendor initialization sequence.
+	  Requires a configured reset GPIO.
+
+config ROTATE_BUF_MAX_HEIGHT
+	int "rotate buffer max height"
+	default PANEL_NV3006A_WIDTH
+
+endif
+
+endmenu

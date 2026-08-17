@@ -285,6 +285,8 @@ comptime {
     assertFieldOffset(c_display.DisplayApi, c.lisa_display_api_t, "write");
     assertFieldOffset(c_display.DisplayApi, c.lisa_display_api_t, "set_brightness");
     assertFieldOffset(c_display.DisplayApi, c.lisa_display_api_t, "attach_bus");
+    assertFieldOffset(c_display.DisplayApi, c.lisa_display_api_t, "enter_sleep");
+    assertFieldOffset(c_display.DisplayApi, c.lisa_display_api_t, "exit_sleep");
 
     if (c_camera.PIXFMT_RGB565 != c.LISA_CAMERA_PIXFMT_RGB565) @compileError("camera PIXFMT_RGB565 binding mismatch");
     if (c_camera.PIXFMT_JPEG != c.LISA_CAMERA_PIXFMT_JPEG) @compileError("camera PIXFMT_JPEG binding mismatch");

@@ -221,6 +221,8 @@ pub const DisplayApi = extern struct {
     set_brightness: ?*const fn (*device.Device, u8) callconv(.C) i32,
     set_orientation: ?*const fn (*device.Device, Orientation) callconv(.C) i32,
     attach_bus: ?*const fn (*const device.Device, *const Config) callconv(.C) i32,
+    enter_sleep: ?*const fn (*device.Device) callconv(.C) i32,
+    exit_sleep: ?*const fn (*device.Device) callconv(.C) i32,
 };
 
 // ════════════════════════════════════════════════════════════════════
@@ -267,6 +269,18 @@ pub fn attachBus(dev: *device.Device, config: *const Config) i32 {
     const api = getApi(dev) orelse return -1;
     const func = api.attach_bus orelse return -6;
     return func(dev, config);
+}
+
+pub fn enterSleep(dev: *device.Device) i32 {
+    const api = getApi(dev) orelse return -1;
+    const func = api.enter_sleep orelse return -6;
+    return func(dev);
+}
+
+pub fn exitSleep(dev: *device.Device) i32 {
+    const api = getApi(dev) orelse return -1;
+    const func = api.exit_sleep orelse return -6;
+    return func(dev);
 }
 
 // ── 颜色常量 (RGB565) ───────────────────────────────────────────

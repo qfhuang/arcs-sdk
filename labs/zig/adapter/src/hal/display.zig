@@ -78,6 +78,18 @@ pub const Display = struct {
         if (ret != 0) return error.BlankingFailed;
     }
 
+    /// 让显示面板进入休眠
+    pub fn enterSleep(self: Self) !void {
+        const ret = c_display.enterSleep(self.dev);
+        if (ret != 0) return error.EnterSleepFailed;
+    }
+
+    /// 唤醒显示面板
+    pub fn exitSleep(self: Self) !void {
+        const ret = c_display.exitSleep(self.dev);
+        if (ret != 0) return error.ExitSleepFailed;
+    }
+
     /// 用单色填充矩形区域 (RGB565)
     pub fn fillRect(self: Self, x: u16, y: u16, w: u16, h: u16, color: u16) !void {
         // 分批填充, 避免超大栈分配
