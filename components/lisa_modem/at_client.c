@@ -38,7 +38,7 @@
 #define AT_PERF_TASK_NAME_LEN   16
 #define AT_PERF_CMD_PREVIEW_LEN 48
 #define AT_CLIENT_RX_TASK_TIMEOUT_MS  100U
-#define AT_CLIENT_RX_CHUNK_SIZE       1024U
+#define AT_CLIENT_RX_CHUNK_SIZE       2048U
 #define AT_CLIENT_STREAM_PROBE_SIZE   128U
 
 /* Event bits */
@@ -1545,7 +1545,6 @@ static void at_client_rx_task(void *pvParameters)
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
-        vTaskDelay(3);
         ret = at_transport_read(client->transport, rx_buf, sizeof(rx_buf), AT_CLIENT_RX_TASK_TIMEOUT_MS);
         if (!client->rx_task_running) {
             break;
@@ -1559,6 +1558,7 @@ static void at_client_rx_task(void *pvParameters)
         if (ret < 0) {
             LISA_LOGW(TAG, "Transport read failed: %d", ret);
         }
+        vTaskDelay(pdMS_TO_TICKS(3));
     }
 
     if (client) {
@@ -2031,6 +2031,7 @@ bool at_client_exec_binary_cmd(at_client_t *client, const char *command,
                                uint32_t timeout_ms)
 {
     bool result = false;
+    EventBits_t bits = 0U;
     int ret;
 
     if (!client || !client->initialized || !command || !data_urc ||
@@ -2064,10 +2065,10 @@ bool at_client_exec_binary_cmd(at_client_t *client, const char *command,
     xSemaphoreGive(client->tx_mutex);
 
     if (ret >= 0 && timeout_ms > 0U) {
-        EventBits_t bits = xEventGroupWaitBits(client->event_group,
-                                               AT_EVENT_COMMAND_DONE | AT_EVENT_COMMAND_ERROR,
-                                               pdTRUE, pdFALSE,
-                                               pdMS_TO_TICKS(timeout_ms));
+        bits = xEventGroupWaitBits(client->event_group,
+                                   AT_EVENT_COMMAND_DONE | AT_EVENT_COMMAND_ERROR,
+                                   pdTRUE, pdFALSE,
+                                   pdMS_TO_TICKS(timeout_ms));
         result = (bits & AT_EVENT_COMMAND_DONE) != 0 &&
                  (bits & AT_EVENT_COMMAND_ERROR) == 0 &&
                  client->binary_response_ready &&
@@ -2079,6 +2080,19 @@ bool at_client_exec_binary_cmd(at_client_t *client, const char *command,
     client->wait_for_response = false;
     if (result) {
         *out_len = client->binary_response_len;
+    } else {
+        LISA_LOGD(TAG,
+                  "Binary AT failed: timeout=%u tx_ret=%d bits=0x%lx expected=%u received=%u stored=%u active=%d ready=%d overflow=%d cme=%d",
+                  (unsigned int)timeout_ms,
+                  ret,
+                  (unsigned long)bits,
+                  (unsigned int)client->binary_response_expected,
+                  (unsigned int)client->binary_response_received,
+                  (unsigned int)client->binary_response_len,
+                  client->binary_response_active ? 1 : 0,
+                  client->binary_response_ready ? 1 : 0,
+                  client->binary_response_overflow ? 1 : 0,
+                  client->cme_error_code);
     }
 
     client->binary_response_urc = NULL;

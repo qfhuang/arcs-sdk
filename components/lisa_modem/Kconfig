@@ -30,4 +30,34 @@ config LISA_MODEM_DRIVER_LIERDA_NT26
 	  This driver can coexist with other modem drivers and relies on runtime
 	  probe selection.
 
+config LISA_MODEM_URC_DELAY_MS
+	int "Modem URC delay (ms)"
+	depends on LISA_MODEM_DRIVER_EC801E || LISA_MODEM_DRIVER_LIERDA_NT26
+	range 0 65535
+	default 120
+	help
+	  Value sent by AT+QCFG="urc/delay" before enabling modem sleep.  A
+	  project may override this in its configuration; when omitted, 120 ms is
+	  used.
+
+config LISA_MODEM_URC_RI_OTHER_PULSE_MS
+	int "Modem RI pulse width for other URCs (ms)"
+	depends on LISA_MODEM_DRIVER_EC801E || LISA_MODEM_DRIVER_LIERDA_NT26
+	range 1 65535
+	default 300
+	help
+	  Pulse width sent by AT+QCFG="urc/ri/other" before enabling modem sleep.
+	  A project may override this in its configuration; when omitted, 300 ms is
+	  used.
+
+config LISA_MODEM_QISDE_MODE
+	int "Modem QISDE mode"
+	depends on LISA_MODEM_DRIVER_EC801E || LISA_MODEM_DRIVER_LIERDA_NT26
+	range 0 1
+	default 0
+	help
+	  Value sent by AT+QISDE while preparing the AT socket data plane.  A
+	  project may override this in its configuration; when omitted, mode 0 is
+	  used.
+
 endif

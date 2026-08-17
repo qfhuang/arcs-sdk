@@ -7,8 +7,10 @@
 #include "lierda_nt26_at_cmd.h"
 #include "lierda_nt26_netreg.h"
 #include "core/modem_probe_utils.h"
+#include "drivers/common/modem_socket_config.h"
 #include "at_mem.h"
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 #define TAG "lierda_nt26_endpoint"
@@ -19,70 +21,49 @@
 #define LIERDA_NT26_RX_HIGH_WATERMARK(bytes) (((bytes) * 5U) / 6U)
 #define LIERDA_NT26_RX_LOW_WATERMARK(bytes)  (((bytes) * 4U) / 5U)
 
-static bool lierda_nt26_endpoint_query_matches(at_client_t *client, const char *query_cmd,
-                                          const char *expected_fragment,
-                                          char *response, size_t response_size)
+static bool lierda_nt26_endpoint_ensure_socket_data_plane(lierda_nt26_endpoint_ctx_t *ctx)
 {
-    if (!client || !query_cmd || !expected_fragment || !response || response_size == 0U) {
+    char qisde_command[16];
+    char qisde_expected[16];
+    int qisde_command_length;
+    int qisde_expected_length;
+    const modem_socket_config_item_t socket_config[] = {
+        {"AT+QICFG=\"dataformat\"", LIERDA_NT26_QICFG_DATAFORMAT_CMD,
+         LIERDA_NT26_QICFG_DATAFORMAT_EXPECT},
+        {"AT+QICFG=\"viewmode\"", "AT+QICFG=\"viewmode\",0", "\"viewmode\",0"},
+        {"AT+QISDE?", qisde_command, qisde_expected},
+    };
+
+    if (!ctx || !ctx->client) {
+        return false;
+    }
+    qisde_command_length = snprintf(qisde_command, sizeof(qisde_command),
+                                    "AT+QISDE=%d", CONFIG_LISA_MODEM_QISDE_MODE);
+    qisde_expected_length = snprintf(qisde_expected, sizeof(qisde_expected),
+                                     "+QISDE: %d", CONFIG_LISA_MODEM_QISDE_MODE);
+    if (qisde_command_length < 0 || qisde_command_length >= (int)sizeof(qisde_command) ||
+        qisde_expected_length < 0 || qisde_expected_length >= (int)sizeof(qisde_expected)) {
         return false;
     }
 
-    if (!at_client_exec_text_cmd(client, query_cmd, response, response_size, 1000U)) {
-        response[0] = '\0';
+    if (!modem_socket_ensure_config(ctx->client, "LIERDA_NT26", socket_config,
+                                    sizeof(socket_config) / sizeof(socket_config[0]))) {
+        ctx->status.last_error = LISA_MODEM_ERR_SOCKET_CONFIG_FAILED;
+        lisa_modem_status_note_cme(&ctx->status, at_client_get_cme_error(ctx->client));
         return false;
     }
 
-    return strstr(response, expected_fragment) != NULL;
-}
-
-static bool lierda_nt26_endpoint_ensure_socket_format(at_client_t *client,
-                                                 const char *query_cmd,
-                                                 const char *set_cmd,
-                                                 const char *expected_fragment)
-{
-    char response[128];
-
-    if (lierda_nt26_endpoint_query_matches(client, query_cmd, expected_fragment,
-                                      response, sizeof(response))) {
-        return true;
-    }
-
-    if (response[0] != '\0') {
-        LISA_LOGW(TAG, "Unexpected LIERDA_NT26 socket format before set: %s => %s",
-                  query_cmd, response);
-    }
-
-    if (!at_client_exec_cmd(client, &(at_cmd_desc_t){
-            .cmd = set_cmd,
-            .timeout_ms = 1000,
-        }, NULL)) {
-        if (lierda_nt26_endpoint_query_matches(client, query_cmd, expected_fragment,
-                                          response, sizeof(response))) {
-            return true;
-        }
-
-        if (response[0] != '\0') {
-            LISA_LOGE(TAG, "Failed to configure LIERDA_NT26 socket formatting: %s (current: %s)",
-                      set_cmd, response);
-        } else {
-            LISA_LOGE(TAG, "Failed to configure LIERDA_NT26 socket formatting: %s",
-                      set_cmd);
+    if (NETWORK_STATUS_READY != lierda_nt26_netreg_network_check(ctx)) {
+        LISA_LOGE(TAG, "4G socket data plane is not ready");
+        if (ctx->status.last_error == LISA_MODEM_ERR_NOT_INITIALIZED) {
+            ctx->status.last_error = LISA_MODEM_ERR_NETWORK_REGISTER_FAILED;
         }
         return false;
     }
 
-    if (!lierda_nt26_endpoint_query_matches(client, query_cmd, expected_fragment,
-                                       response, sizeof(response))) {
-        if (response[0] != '\0') {
-            LISA_LOGE(TAG, "LIERDA_NT26 socket formatting mismatch after set: %s => %s",
-                      query_cmd, response);
-        } else {
-            LISA_LOGE(TAG, "LIERDA_NT26 socket formatting verification failed: %s",
-                      query_cmd);
-        }
-        return false;
-    }
-
+    ctx->status.last_error = LISA_MODEM_ERR_READY;
+    LISA_LOGI(TAG, "LIERDA_NT26 socket data plane ready, cid=%u",
+              (unsigned int)ctx->active_pdp_cid);
     return true;
 }
 
@@ -239,28 +220,7 @@ bool lierda_nt26_endpoint_init(lierda_nt26_endpoint_ctx_t *ctx)
         }
     }
 
-    if (!lierda_nt26_endpoint_ensure_socket_format(ctx->client,
-                                              "AT+QICFG=\"dataformat\"",
-                                              LIERDA_NT26_QICFG_DATAFORMAT_CMD,
-                                              LIERDA_NT26_QICFG_DATAFORMAT_EXPECT) ||
-        !lierda_nt26_endpoint_ensure_socket_format(ctx->client,
-                                              "AT+QICFG=\"viewmode\"",
-                                              "AT+QICFG=\"viewmode\",0",
-                                              "\"viewmode\",0") ||
-        !lierda_nt26_endpoint_ensure_socket_format(ctx->client,
-                                              "AT+QISDE?",
-                                              "AT+QISDE=0",
-                                              "+QISDE: 0")) {
-        ctx->status.last_error = LISA_MODEM_ERR_SOCKET_CONFIG_FAILED;
-        lisa_modem_status_note_cme(&ctx->status, at_client_get_cme_error(ctx->client));
-        return false;
-    }
-
-    if (NETWORK_STATUS_READY != lierda_nt26_netreg_network_check(ctx)) {
-        LISA_LOGE(TAG, "4G network is not ready");
-        if (ctx->status.last_error == LISA_MODEM_ERR_NOT_INITIALIZED) {
-            ctx->status.last_error = LISA_MODEM_ERR_NETWORK_REGISTER_FAILED;
-        }
+    if (!lierda_nt26_endpoint_ensure_socket_data_plane(ctx)) {
         return false;
     }
 
@@ -429,6 +389,7 @@ bool lierda_nt26_endpoint_connect(lierda_nt26_endpoint_ctx_t *ctx, int endpoint_
     bool connected;
 
     if (!endpoint || !endpoint->in_use || !host) {
+        errno = EINVAL;
         return false;
     }
 
@@ -437,6 +398,9 @@ bool lierda_nt26_endpoint_connect(lierda_nt26_endpoint_ctx_t *ctx, int endpoint_
         ctx->status.last_error = lisa_modem_cme_may_indicate_traffic_exceeded(endpoint->last_error)
                                ? LISA_MODEM_ERR_TRAFFIC_EXCEEDED
                                : LISA_MODEM_ERR_AT_COMMAND_FAILED;
+        if (errno == 0) {
+            errno = endpoint->socket_errno > 0 ? endpoint->socket_errno : EIO;
+        }
     }
     return connected;
 }
@@ -512,8 +476,9 @@ int lierda_nt26_endpoint_recv(lierda_nt26_endpoint_ctx_t *ctx, int endpoint_id,
         errno = EAGAIN;
         return -1;
     }
-    if (endpoint->protocol == IPPROTO_TCP && !endpoint->connected) {
-        errno = EAGAIN;
+    if (endpoint->protocol == IPPROTO_TCP && !endpoint->connected &&
+        ring_buf_size_get(&endpoint->ring_buf) == 0U) {
+        errno = endpoint->socket_errno > 0 ? endpoint->socket_errno : ENOTCONN;
         return -1;
     }
 
@@ -530,7 +495,9 @@ int lierda_nt26_endpoint_recv(lierda_nt26_endpoint_ctx_t *ctx, int endpoint_id,
         }
     }
     if (ret < 0) {
-        errno = EAGAIN;
+        errno = endpoint->protocol == IPPROTO_TCP && !endpoint->connected && endpoint->socket_errno > 0
+              ? endpoint->socket_errno
+              : EAGAIN;
     } else if (ret > 0 && endpoint->protocol == IPPROTO_UDP) {
         if (from && endpoint->udp_last_source.valid) {
             *from = endpoint->udp_last_source.addr;
@@ -601,6 +568,192 @@ static bool lierda_nt26_endpoint_driver_init(void *driver_ctx)
 {
     return driver_ctx ? lierda_nt26_endpoint_init((lierda_nt26_endpoint_ctx_t *)driver_ctx) : false;
 }
+
+static bool lierda_nt26_endpoint_driver_init_control(void *driver_ctx)
+{
+    lierda_nt26_endpoint_ctx_t *ctx = (lierda_nt26_endpoint_ctx_t *)driver_ctx;
+
+    if (!ctx || !ctx->client || ctx->initialized) {
+        return false;
+    }
+    if (!at_client_send_cmd(ctx->client, "AT", 3000U, true) ||
+        !at_client_send_cmd(ctx->client, "ATE0", 3000U, true)) {
+        ctx->status.last_error = LISA_MODEM_ERR_DRIVER_INIT_FAILED;
+        return false;
+    }
+    ctx->initialized = true;
+    ctx->status.last_error = LISA_MODEM_ERR_READY;
+    return true;
+}
+
+static bool lierda_nt26_control_sim(void *driver_ctx, modem_control_sim_result_t *result)
+{
+    lierda_nt26_endpoint_ctx_t *ctx = (lierda_nt26_endpoint_ctx_t *)driver_ctx;
+    char response[128] = {0};
+    int cme;
+
+    if (!ctx || !ctx->client || !result) return false;
+    result->state = MODEM_CONTROL_SIM_UNKNOWN;
+    result->cme_code = 0;
+    if (at_client_exec_text_cmd(ctx->client, "AT+CPIN?", response, sizeof(response), 3000U)) {
+        if (strstr(response, "READY")) result->state = MODEM_CONTROL_SIM_READY;
+        else if (strstr(response, "NOT INSERTED") || strstr(response, "NOT_INSERTED")) result->state = MODEM_CONTROL_SIM_NOT_INSERTED;
+        else if (strstr(response, "PIN") || strstr(response, "PUK")) result->state = MODEM_CONTROL_SIM_PIN_REQUIRED;
+        else result->state = MODEM_CONTROL_SIM_ERROR;
+        return true;
+    }
+    cme = at_client_get_cme_error(ctx->client);
+    result->cme_code = cme;
+    result->state = cme == 10 ? MODEM_CONTROL_SIM_NOT_INSERTED :
+                    cme == 14 ? MODEM_CONTROL_SIM_BUSY : MODEM_CONTROL_SIM_UNKNOWN;
+    return false;
+}
+
+static bool lierda_nt26_control_registration(void *driver_ctx,
+                                             modem_control_registration_result_t *result)
+{
+    lierda_nt26_endpoint_ctx_t *ctx = (lierda_nt26_endpoint_ctx_t *)driver_ctx;
+    char response[128] = {0};
+    const char *line;
+    int first, second;
+
+    if (!ctx || !ctx->client || !result) return false;
+    result->state = MODEM_CONTROL_REG_UNKNOWN;
+    result->raw_stat = -1;
+    if (!at_client_exec_text_cmd(ctx->client, "AT+CEREG?", response, sizeof(response), 3000U) &&
+        !at_client_exec_text_cmd(ctx->client, "AT+CREG?", response, sizeof(response), 3000U)) return false;
+    line = strchr(response, ':');
+    if (!line) return false;
+    {
+        int parsed = sscanf(line + 1, " %d,%d", &first, &second);
+
+        if (parsed < 1 || (strchr(line + 1, ',') != NULL && parsed < 2)) return false;
+    }
+    result->raw_stat = (strchr(line + 1, ',') != NULL) ? second : first;
+    switch (result->raw_stat) {
+    case 0: result->state = MODEM_CONTROL_REG_NOT_REGISTERED; break;
+    case 1: result->state = MODEM_CONTROL_REG_REGISTERED_HOME; break;
+    case 2: result->state = MODEM_CONTROL_REG_SEARCHING; break;
+    case 3: result->state = MODEM_CONTROL_REG_DENIED; break;
+    case 5: result->state = MODEM_CONTROL_REG_REGISTERED_ROAMING; break;
+    default: result->state = MODEM_CONTROL_REG_UNKNOWN; break;
+    }
+    return true;
+}
+
+static bool lierda_nt26_control_sleep(void *driver_ctx)
+{
+    lierda_nt26_endpoint_ctx_t *ctx = (lierda_nt26_endpoint_ctx_t *)driver_ctx;
+    char urc_delay_command[48];
+    char urc_ri_other_command[64];
+    int urc_delay_length;
+    int urc_ri_other_length;
+    const char *const commands[] = {
+        "AT+QCFG=\"risignaltype\",\"physical\"",
+        urc_delay_command,
+        urc_ri_other_command,
+        "AT+QSCLK=1",
+    };
+
+    if (!ctx || !ctx->client) {
+        return false;
+    }
+    urc_delay_length = snprintf(urc_delay_command, sizeof(urc_delay_command),
+                                "AT+QCFG=\"urc/delay\",%d",
+                                CONFIG_LISA_MODEM_URC_DELAY_MS);
+    urc_ri_other_length = snprintf(urc_ri_other_command, sizeof(urc_ri_other_command),
+                                   "AT+QCFG=\"urc/ri/other\",\"pulse\",%d,1",
+                                   CONFIG_LISA_MODEM_URC_RI_OTHER_PULSE_MS);
+    if (urc_delay_length < 0 || urc_delay_length >= (int)sizeof(urc_delay_command) ||
+        urc_ri_other_length < 0 ||
+        urc_ri_other_length >= (int)sizeof(urc_ri_other_command)) {
+        return false;
+    }
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
+        if (!at_client_send_cmd(ctx->client, commands[i], 3000U, true)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool lierda_nt26_control_wakeup(void *driver_ctx)
+{
+    lierda_nt26_endpoint_ctx_t *ctx = (lierda_nt26_endpoint_ctx_t *)driver_ctx;
+    return ctx && ctx->client && at_client_send_cmd(ctx->client, "AT+QSCLK=0", 3000U, true);
+}
+
+static bool lierda_nt26_control_copy_version(const char *response, char *version, size_t size)
+{
+    const char *line = response;
+
+    if (!response || !version || size == 0U) {
+        return false;
+    }
+
+    while (*line != '\0') {
+        const char *end = strpbrk(line, "\r\n");
+        const char *value = line;
+        size_t length = end ? (size_t)(end - line) : strlen(line);
+
+        while (length > 0U && (*value == ' ' || *value == '\t')) {
+            ++value;
+            --length;
+        }
+        while (length > 0U && (value[length - 1U] == ' ' || value[length - 1U] == '\t')) {
+            --length;
+        }
+        if (length >= 6U && strncmp(value, "+CGMR:", 6U) == 0) {
+            value += 6U;
+            length -= 6U;
+            while (length > 0U && (*value == ' ' || *value == '\t')) {
+                ++value;
+                --length;
+            }
+            while (length > 0U && (value[length - 1U] == ' ' || value[length - 1U] == '\t')) {
+                --length;
+            }
+        }
+        if (length > 0U && !(length == 2U && strncmp(value, "OK", 2U) == 0) &&
+            !(length == 5U && strncmp(value, "ERROR", 5U) == 0) &&
+            !(length == 6U && strncmp(value, "AT+CGMR", 6U) == 0)) {
+            if (length >= size) {
+                return false;
+            }
+            memcpy(version, value, length);
+            version[length] = '\0';
+            return true;
+        }
+        line = end ? end + 1 : line + strlen(line);
+    }
+
+    return false;
+}
+
+static bool lierda_nt26_control_version(void *driver_ctx, char *version, size_t size)
+{
+    lierda_nt26_endpoint_ctx_t *ctx = (lierda_nt26_endpoint_ctx_t *)driver_ctx;
+    char response[128] = {0};
+
+    return ctx && ctx->client && version && size > 0U &&
+           at_client_exec_text_cmd(ctx->client, "AT+CGMR", response, sizeof(response), 3000U) &&
+           lierda_nt26_control_copy_version(response, version, size);
+}
+
+static bool lierda_nt26_control_ensure_socket_data_plane(void *driver_ctx)
+{
+    return lierda_nt26_endpoint_ensure_socket_data_plane(
+        (lierda_nt26_endpoint_ctx_t *)driver_ctx);
+}
+
+static const modem_control_ops_t s_lierda_nt26_control_ops = {
+    .ensure_socket_data_plane = lierda_nt26_control_ensure_socket_data_plane,
+    .configure_sleep = lierda_nt26_control_sleep,
+    .configure_wakeup = lierda_nt26_control_wakeup,
+    .query_sim = lierda_nt26_control_sim,
+    .query_registration = lierda_nt26_control_registration,
+    .get_firmware_version = lierda_nt26_control_version,
+};
 
 static void lierda_nt26_endpoint_driver_deinit(void *driver_ctx)
 {
@@ -812,6 +965,7 @@ static const modem_driver_ops_t s_lierda_nt26_driver_ops = {
     .create = lierda_nt26_endpoint_driver_create,
     .destroy = lierda_nt26_endpoint_driver_destroy,
     .init = lierda_nt26_endpoint_driver_init,
+    .init_control = lierda_nt26_endpoint_driver_init_control,
     .deinit = lierda_nt26_endpoint_driver_deinit,
     .attach_dispatcher = lierda_nt26_endpoint_driver_attach_dispatcher,
     .bind_socket = lierda_nt26_endpoint_driver_bind_socket,
@@ -820,6 +974,7 @@ static const modem_driver_ops_t s_lierda_nt26_driver_ops = {
     .get_imei = lierda_nt26_endpoint_driver_get_imei,
     .get_iccid = lierda_nt26_endpoint_driver_get_iccid,
     .get_signal_quality = lierda_nt26_endpoint_driver_get_signal_quality,
+    .control = &s_lierda_nt26_control_ops,
     .open_fn = lierda_nt26_endpoint_driver_open,
     .connect_fn = lierda_nt26_endpoint_driver_connect,
     .close_fn = lierda_nt26_endpoint_driver_close,

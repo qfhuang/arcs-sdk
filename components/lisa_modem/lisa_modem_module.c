@@ -134,7 +134,7 @@ typedef struct {
 typedef struct {
     SemaphoreHandle_t done_sem;
     int result;
-} lisa_modem_control_sync_t;
+} lisa_modem_socket_control_sync_t;
 
 typedef struct {
     SemaphoreHandle_t done_sem;
@@ -157,6 +157,21 @@ typedef struct {
     int *rssi;
     int *ber;
 } lisa_modem_signal_sync_t;
+
+typedef struct {
+    SemaphoreHandle_t done_sem;
+    int result;
+    void *value;
+    size_t size;
+    enum {
+        LISA_MODEM_CONTROL_ENSURE_SOCKET_DATA_PLANE,
+        LISA_MODEM_CONTROL_SLEEP,
+        LISA_MODEM_CONTROL_WAKE,
+        LISA_MODEM_CONTROL_SIM,
+        LISA_MODEM_CONTROL_REGISTRATION,
+        LISA_MODEM_CONTROL_VERSION,
+    } operation;
+} lisa_modem_control_sync_t;
 
 struct lisa_modem {
     void *driver_ctx;
@@ -804,7 +819,7 @@ static bool lisa_modem_socket_connect_impl(lisa_modem_t *modem, int sockfd,
 static int lisa_modem_socket_close_impl(lisa_modem_t *modem, int sockfd)
 {
     lisa_modem_socket_record_t snapshot;
-    lisa_modem_control_sync_t sync = {0};
+    lisa_modem_socket_control_sync_t sync = {0};
     modem_dispatcher_control_request_t request = {0};
     int ret = -1;
 
@@ -1167,6 +1182,46 @@ static bool lisa_modem_dispatcher_generation_matches(void *user_data, int endpoi
     return lisa_modem_socket_generation_matches((lisa_modem_t *)user_data, endpoint_id, generation);
 }
 
+static bool lisa_modem_execute_control(lisa_modem_t *modem,
+                                       lisa_modem_control_sync_t *sync)
+{
+    const modem_control_ops_t *control;
+
+    if (modem == NULL || modem->ops == NULL || sync == NULL) {
+        return false;
+    }
+    control = modem->ops->control;
+    if (control == NULL) {
+        return false;
+    }
+
+    switch (sync->operation) {
+    case LISA_MODEM_CONTROL_ENSURE_SOCKET_DATA_PLANE:
+        return control->ensure_socket_data_plane != NULL &&
+               control->ensure_socket_data_plane(modem->driver_ctx);
+    case LISA_MODEM_CONTROL_SLEEP:
+        return control->configure_sleep != NULL &&
+               control->configure_sleep(modem->driver_ctx);
+    case LISA_MODEM_CONTROL_WAKE:
+        return control->configure_wakeup != NULL &&
+               control->configure_wakeup(modem->driver_ctx);
+    case LISA_MODEM_CONTROL_SIM:
+        return control->query_sim != NULL &&
+               control->query_sim(modem->driver_ctx,
+                                  (modem_control_sim_result_t *)sync->value);
+    case LISA_MODEM_CONTROL_REGISTRATION:
+        return control->query_registration != NULL &&
+               control->query_registration(modem->driver_ctx,
+                                             (modem_control_registration_result_t *)sync->value);
+    case LISA_MODEM_CONTROL_VERSION:
+        return control->get_firmware_version != NULL &&
+               control->get_firmware_version(modem->driver_ctx, (char *)sync->value,
+                                             sync->size);
+    default:
+        return false;
+    }
+}
+
 static modem_dispatcher_work_result_t
 lisa_modem_dispatcher_handle_control(void *user_data, const modem_dispatcher_control_request_t *request)
 {
@@ -1250,6 +1305,14 @@ lisa_modem_dispatcher_handle_control(void *user_data, const modem_dispatcher_con
         ret = ok ? 1 : 0;
         if (sync && sync->done_sem) {
             sync->result = ret;
+            (void)xSemaphoreGive(sync->done_sem);
+        }
+    } else if (request->kind == MODEM_DISPATCHER_CONTROL_MODEM_CONTROL) {
+        lisa_modem_control_sync_t *sync = (lisa_modem_control_sync_t *)request->context;
+        bool ok = lisa_modem_execute_control(modem, sync);
+
+        if (sync && sync->done_sem) {
+            sync->result = ok ? 1 : 0;
             (void)xSemaphoreGive(sync->done_sem);
         }
     }
@@ -1524,12 +1587,13 @@ static const char *lisa_modem_resolve_name(const char *requested_name,
 static lisa_modem_t *lisa_modem_create_resolved(at_client_t *client, const char *name,
                                                 const modem_driver_ops_t *ops,
                                                 const modem_probe_result_t *probe_result,
-                                                const lisa_modem_status_t *initial_status)
+                                                const lisa_modem_status_t *initial_status,
+                                                bool control_only)
 {
     lisa_modem_t *modem;
     lisa_modem_status_t status;
 
-    if (!client || !name || !ops || !ops->create || !ops->init) {
+    if (!client || !name || !ops || !ops->create || (!ops->init && !ops->init_control)) {
         lisa_modem_status_clear(&status);
         status.last_error = LISA_MODEM_ERR_INVALID_ARG;
         lisa_modem_publish_status(NULL, &status);
@@ -1605,7 +1669,9 @@ static lisa_modem_t *lisa_modem_create_resolved(at_client_t *client, const char 
         ops->attach_dispatcher(modem->driver_ctx, modem->dispatcher);
     }
 
-    if (!ops->init(modem->driver_ctx)) {
+    if (!(control_only ? (ops->init_control ? ops->init_control(modem->driver_ctx)
+                                           : (ops->init ? ops->init(modem->driver_ctx) : false))
+                      : (ops->init ? ops->init(modem->driver_ctx) : false))) {
         LISA_LOGE(TAG, "Failed to initialize modem '%s' with driver '%s'", modem->name, ops->name);
         lisa_modem_refresh_driver_status(modem);
         if (modem->status.last_error == LISA_MODEM_ERR_NOT_INITIALIZED) {
@@ -1652,7 +1718,7 @@ lisa_modem_t *lisa_modem_create(at_client_t *client, const char *name)
     }
 
     resolved_name = lisa_modem_resolve_name(name, ops, &probe_result);
-    return lisa_modem_create_resolved(client, resolved_name, ops, &probe_result, &status);
+    return lisa_modem_create_resolved(client, resolved_name, ops, &probe_result, &status, false);
 }
 
 lisa_modem_t *lisa_modem_create_with_driver(at_client_t *client, const char *name,
@@ -1661,7 +1727,7 @@ lisa_modem_t *lisa_modem_create_with_driver(at_client_t *client, const char *nam
     lisa_modem_status_t status;
 
     lisa_modem_status_clear(&status);
-    return lisa_modem_create_resolved(client, name, ops, NULL, &status);
+    return lisa_modem_create_resolved(client, name, ops, NULL, &status, false);
 }
 
 lisa_modem_t *lisa_modem_create_uart(const char *uart_dev, uint32_t baudrate)
@@ -1818,7 +1884,7 @@ lisa_modem_t *lisa_modem_create_with_transport_and_driver(at_transport_t *transp
         return NULL;
     }
 
-    modem = ops ? lisa_modem_create_with_driver(client, ops->name, ops)
+    modem = ops ? lisa_modem_create_resolved(client, ops->name, ops, NULL, &status, false)
                 : lisa_modem_create(client, "modem");
     if (!modem) {
         at_client_destroy(client);
@@ -1828,6 +1894,59 @@ lisa_modem_t *lisa_modem_create_with_transport_and_driver(at_transport_t *transp
         return NULL;
     }
 
+    modem->client = client;
+    modem->transport = transport;
+    modem->owns_transport = owns_transport;
+    return modem;
+}
+
+lisa_modem_t *lisa_modem_create_with_transport_and_control(at_transport_t *transport, bool owns_transport,
+                                                           const modem_driver_ops_t *ops)
+{
+    at_client_t *client;
+    lisa_modem_t *modem;
+    lisa_modem_status_t status;
+
+    lisa_modem_status_clear(&status);
+    if (!transport || !ops) {
+        status.last_error = LISA_MODEM_ERR_INVALID_ARG;
+        lisa_modem_publish_status(NULL, &status);
+        return NULL;
+    }
+
+    client = at_client_create(&(at_client_config_t){
+        .rx_buf_initial_size = 512U,
+        .resp_buf_size = 4096U,
+        .task_priority = 9U,
+        .task_stack_size = 2048U,
+    });
+    if (!client) {
+        status.last_error = LISA_MODEM_ERR_CLIENT_CREATE_FAILED;
+        lisa_modem_publish_status(NULL, &status);
+        if (owns_transport) {
+            at_transport_destroy(transport);
+        }
+        return NULL;
+    }
+    at_client_set_debug(client, LISA_MODEM_AT_CLIENT_DEBUG_ENABLE);
+    if (at_client_bind(client, transport) != 0) {
+        status.last_error = LISA_MODEM_ERR_CLIENT_BIND_FAILED;
+        lisa_modem_publish_status(NULL, &status);
+        at_client_destroy(client);
+        if (owns_transport) {
+            at_transport_destroy(transport);
+        }
+        return NULL;
+    }
+
+    modem = lisa_modem_create_resolved(client, ops->name, ops, NULL, &status, true);
+    if (!modem) {
+        at_client_destroy(client);
+        if (owns_transport) {
+            at_transport_destroy(transport);
+        }
+        return NULL;
+    }
     modem->client = client;
     modem->transport = transport;
     modem->owns_transport = owns_transport;
@@ -2050,6 +2169,123 @@ bool lisa_modem_get_signal_quality_on(lisa_modem_t *modem, int *rssi, int *ber)
 
     vSemaphoreDelete(sync.done_sem);
     return result;
+}
+
+static bool lisa_modem_control_request_on(lisa_modem_t *modem,
+                                          lisa_modem_control_sync_t *sync)
+{
+    modem_dispatcher_control_request_t request = {0};
+    bool result = false;
+
+    if (!modem || !modem->ops || !modem->ops->control || !sync) {
+        return false;
+    }
+
+    sync->result = INT_MIN;
+    sync->done_sem = xSemaphoreCreateBinary();
+    if (!sync->done_sem) {
+        return false;
+    }
+
+    if (!modem->dispatcher) {
+        bool ok = lisa_modem_execute_control(modem, sync);
+
+        vSemaphoreDelete(sync->done_sem);
+        sync->done_sem = NULL;
+        return ok;
+    }
+
+    request.kind = MODEM_DISPATCHER_CONTROL_MODEM_CONTROL;
+    request.endpoint_id = -1;
+    request.context = sync;
+    if (!modem_dispatcher_enqueue_control(modem->dispatcher, &request)) {
+        vSemaphoreDelete(sync->done_sem);
+        sync->done_sem = NULL;
+        return false;
+    }
+
+#ifdef LISA_MODEM_TEST
+    while (sync->result == INT_MIN) {
+        if (modem_dispatcher_service_once(modem->dispatcher) == MODEM_DISPATCHER_SERVICE_IDLE) {
+            break;
+        }
+    }
+    result = (sync->result == 1);
+#else
+    if (xSemaphoreTake(sync->done_sem, portMAX_DELAY) == pdTRUE) {
+        result = (sync->result == 1);
+    }
+#endif
+    vSemaphoreDelete(sync->done_sem);
+    sync->done_sem = NULL;
+    return result;
+}
+
+bool lisa_modem_ensure_socket_data_plane_on(lisa_modem_t *modem)
+{
+    lisa_modem_control_sync_t sync = {
+        .operation = LISA_MODEM_CONTROL_ENSURE_SOCKET_DATA_PLANE,
+    };
+
+    return lisa_modem_control_request_on(modem, &sync);
+}
+
+bool lisa_modem_query_sim_on(lisa_modem_t *modem, modem_control_sim_result_t *result)
+{
+    lisa_modem_control_sync_t sync = {
+        .value = result,
+        .operation = LISA_MODEM_CONTROL_SIM,
+    };
+
+    if (!result) {
+        return false;
+    }
+    result->state = MODEM_CONTROL_SIM_UNKNOWN;
+    result->cme_code = 0;
+    return lisa_modem_control_request_on(modem, &sync);
+}
+
+bool lisa_modem_query_registration_on(lisa_modem_t *modem,
+                                      modem_control_registration_result_t *result)
+{
+    lisa_modem_control_sync_t sync = {
+        .value = result,
+        .operation = LISA_MODEM_CONTROL_REGISTRATION,
+    };
+
+    if (!result) {
+        return false;
+    }
+    result->state = MODEM_CONTROL_REG_UNKNOWN;
+    result->raw_stat = -1;
+    return lisa_modem_control_request_on(modem, &sync);
+}
+
+bool lisa_modem_configure_sleep_on(lisa_modem_t *modem)
+{
+    lisa_modem_control_sync_t sync = {.operation = LISA_MODEM_CONTROL_SLEEP};
+    return lisa_modem_control_request_on(modem, &sync);
+}
+
+bool lisa_modem_configure_wakeup_on(lisa_modem_t *modem)
+{
+    lisa_modem_control_sync_t sync = {.operation = LISA_MODEM_CONTROL_WAKE};
+    return lisa_modem_control_request_on(modem, &sync);
+}
+
+bool lisa_modem_get_firmware_version_on(lisa_modem_t *modem, char *version, size_t size)
+{
+    lisa_modem_control_sync_t sync = {
+        .value = version,
+        .size = size,
+        .operation = LISA_MODEM_CONTROL_VERSION,
+    };
+
+    if (!version || size == 0U) {
+        return false;
+    }
+    version[0] = '\0';
+    return lisa_modem_control_request_on(modem, &sync);
 }
 
 int lisa_modem_socket_open_on(lisa_modem_t *modem, int domain, int type, int protocol)

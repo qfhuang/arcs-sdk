@@ -19,6 +19,44 @@ extern "C" {
 
 typedef struct modem_dispatcher modem_dispatcher_t;
 
+typedef enum {
+    MODEM_CONTROL_SIM_UNKNOWN = 0,
+    MODEM_CONTROL_SIM_NOT_INSERTED,
+    MODEM_CONTROL_SIM_PIN_REQUIRED,
+    MODEM_CONTROL_SIM_READY,
+    MODEM_CONTROL_SIM_BUSY,
+    MODEM_CONTROL_SIM_ERROR,
+} modem_control_sim_state_t;
+
+typedef enum {
+    MODEM_CONTROL_REG_UNKNOWN = 0,
+    MODEM_CONTROL_REG_NOT_REGISTERED,
+    MODEM_CONTROL_REG_SEARCHING,
+    MODEM_CONTROL_REG_REGISTERED_HOME,
+    MODEM_CONTROL_REG_DENIED,
+    MODEM_CONTROL_REG_REGISTERED_ROAMING,
+    MODEM_CONTROL_REG_ERROR,
+} modem_control_registration_state_t;
+
+typedef struct {
+    modem_control_sim_state_t state;
+    int cme_code;
+} modem_control_sim_result_t;
+
+typedef struct {
+    modem_control_registration_state_t state;
+    int raw_stat;
+} modem_control_registration_result_t;
+
+typedef struct modem_control_ops {
+    bool (*ensure_socket_data_plane)(void *driver_ctx);
+    bool (*configure_sleep)(void *driver_ctx);
+    bool (*configure_wakeup)(void *driver_ctx);
+    bool (*query_sim)(void *driver_ctx, modem_control_sim_result_t *result);
+    bool (*query_registration)(void *driver_ctx, modem_control_registration_result_t *result);
+    bool (*get_firmware_version)(void *driver_ctx, char *version, size_t size);
+} modem_control_ops_t;
+
 typedef struct {
     sa_family_t family;
     char host[64];
@@ -79,6 +117,7 @@ typedef struct modem_driver_ops {
     void *(*create)(at_client_t *client);
     void (*destroy)(void *driver_ctx);
     bool (*init)(void *driver_ctx);
+    bool (*init_control)(void *driver_ctx);
     void (*deinit)(void *driver_ctx);
     void (*attach_dispatcher)(void *driver_ctx, modem_dispatcher_t *dispatcher);
     void (*bind_socket)(void *driver_ctx, int driver_endpoint_id, int sockfd, uint32_t generation);
@@ -88,6 +127,7 @@ typedef struct modem_driver_ops {
     bool (*get_imei)(void *driver_ctx, char *imei, size_t size);
     bool (*get_iccid)(void *driver_ctx, char *iccid, size_t size);
     bool (*get_signal_quality)(void *driver_ctx, int *rssi, int *ber);
+    const modem_control_ops_t *control;
 
     int (*open_fn)(void *driver_ctx, int domain, int protocol);
     int (*connect_fn)(void *driver_ctx, int driver_endpoint_id, const modem_addr_t *addr);

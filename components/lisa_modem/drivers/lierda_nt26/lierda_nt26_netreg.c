@@ -7,14 +7,15 @@
 #include "drivers/lierda_nt26/lierda_nt26_dnsgip.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include <errno.h>
 #include <string.h>
 
 #define TAG "lierda_nt26_netreg"
 #include "lisa_log.h"
 
 #define LIERDA_NT26_DEFAULT_PDP_CID     1
-#define LIERDA_NT26_NETREG_RETRY_COUNT  5
-#define LIERDA_NT26_NETREG_WAIT_MS      100
+#define LIERDA_NT26_SIM_BUSY_RETRY_COUNT  20
+#define LIERDA_NT26_SIM_BUSY_WAIT_MS      500
 #define LIERDA_NT26_DIAL_TIMEOUT_MS     150000
 #define LIERDA_NT26_DNS_WAIT_MS         60000
 
@@ -205,8 +206,16 @@ void lierda_nt26_netreg_handle_modem_urc(lierda_nt26_endpoint_ctx_t *ctx, const 
         return;
     }
 
-    if (strcmp(command, "CEREG") == 0 && arg_count >= 2 && arguments[1].type == AT_ARG_TYPE_INT) {
-        switch (arguments[1].data.int_val) {
+    if (strcmp(command, "CEREG") == 0 && arg_count >= 1 && arguments[0].type == AT_ARG_TYPE_INT) {
+        int stat;
+
+        if (arg_count >= 2 && arguments[1].type == AT_ARG_TYPE_INT) {
+            stat = arguments[1].data.int_val;
+        } else {
+            stat = arguments[0].data.int_val;
+        }
+
+        switch (stat) {
             case 0:
                 ctx->network_status = NETWORK_STATUS_DISCONNECTED;
                 ctx->network_ready = false;
@@ -257,6 +266,23 @@ void lierda_nt26_netreg_handle_modem_urc(lierda_nt26_endpoint_ctx_t *ctx, const 
         ctx->active_pdp_cid = 0;
         ctx->network_status = NETWORK_STATUS_DISCONNECTED;
         ctx->ip_address[0] = '\0';
+        for (int i = 0; i < LIERDA_NT26_MAX_ENDPOINTS; ++i) {
+            lierda_nt26_endpoint_t *endpoint = &ctx->endpoints[i];
+
+            if (!endpoint->in_use) {
+                continue;
+            }
+            endpoint->connected = false;
+            endpoint->instance_active = false;
+            endpoint->data_pending = false;
+            endpoint->qird_retry_count = 0U;
+            endpoint->socket_errno = ENETDOWN;
+            endpoint->pending_qird.valid = false;
+            modem_endpoint_runtime_mark_pending(&endpoint->runtime, false);
+            if (endpoint->data_sem) {
+                xSemaphoreGive(endpoint->data_sem);
+            }
+        }
     }
 }
 
@@ -278,20 +304,26 @@ network_status_t lierda_nt26_netreg_network_check(lierda_nt26_endpoint_ctx_t *ct
     ctx->active_pdp_cid = 0;
     ctx->ip_address[0] = '\0';
 
-    for (int i = 0; i < LIERDA_NT26_NETREG_RETRY_COUNT; ++i) {
+    for (int i = 0; i < LIERDA_NT26_SIM_BUSY_RETRY_COUNT; ++i) {
+        cpin_status[0] = '\0';
         bool cpin_ok = lierda_nt26_netreg_query_cpin(ctx, cpin_status, sizeof(cpin_status));
+        int cme_error = at_client_get_cme_error(ctx->client);
 
         if (cpin_ok && strcmp(cpin_status, "READY") == 0) {
             break;
         }
-        if (i == LIERDA_NT26_NETREG_RETRY_COUNT - 1) {
+        if (cpin_ok || cme_error != 14 || i == LIERDA_NT26_SIM_BUSY_RETRY_COUNT - 1) {
             LISA_LOGE(TAG, "SIM not ready, CPIN='%s'", cpin_status);
             lierda_nt26_status_set_error(ctx, cpin_ok
                                          ? lierda_nt26_status_error_from_cpin(cpin_status)
                                          : LISA_MODEM_ERR_SIM_QUERY_FAILED);
             return NETWORK_STATUS_ERROR;
         }
-        vTaskDelay(pdMS_TO_TICKS(LIERDA_NT26_NETREG_WAIT_MS));
+        if (i == 0) {
+            LISA_LOGW(TAG, "SIM busy, waiting up to %u ms",
+                      LIERDA_NT26_SIM_BUSY_RETRY_COUNT * LIERDA_NT26_SIM_BUSY_WAIT_MS);
+        }
+        vTaskDelay(pdMS_TO_TICKS(LIERDA_NT26_SIM_BUSY_WAIT_MS));
     }
 
     if (!at_client_exec_cmd(ctx->client, &(at_cmd_desc_t){

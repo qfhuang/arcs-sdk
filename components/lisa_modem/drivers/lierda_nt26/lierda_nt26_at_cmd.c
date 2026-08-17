@@ -46,6 +46,60 @@ typedef struct {
     int err;
 } qioopen_out_t;
 
+static int lierda_nt26_at_cmd_socket_errno(int error)
+{
+    switch (error) {
+        case 100:
+        case 101:
+        case 423:
+        case 565:
+        case 570:
+            return ENETUNREACH;
+        case 102:
+        case 104:
+        case 567:
+            return ECONNRESET;
+        case 103:
+            return ECONNABORTED;
+        case 105:
+        case 416:
+        case 417:
+        case 800:
+            return ENOBUFS;
+        case 106:
+        case 411:
+            return EISCONN;
+        case 107:
+        case 410:
+            return ENOTCONN;
+        case 110:
+        case 413:
+        case 569:
+            return ETIMEDOUT;
+        case 407:
+        case 566:
+            return ECONNREFUSED;
+        case 418:
+        case 551:
+        case 568:
+            return EBUSY;
+        case 563:
+        case 574:
+            return EADDRINUSE;
+        default:
+            return EIO;
+    }
+}
+
+static bool lierda_nt26_at_cmd_close_instance(lierda_nt26_endpoint_t *endpoint)
+{
+    return endpoint && endpoint->client &&
+           at_client_exec_cmdf(endpoint->client, &(at_cmd_desc_t){
+               .cmd = "AT+QICLOSE=%d",
+               .timeout_ms = 10000U,
+           }, NULL, endpoint->id);
+}
+
 static lierda_nt26_endpoint_t *lierda_nt26_find_endpoint(lierda_nt26_endpoint_ctx_t *ctx, int endpoint_id)
 {
     if (!ctx) {
@@ -167,14 +221,20 @@ static void lierda_nt26_at_cmd_handle_qiurc(lierda_nt26_endpoint_ctx_t *ctx, at_
         }
 
         if (strcmp(urc_type, "recv") == 0) {
+            endpoint->qird_retry_count = 0U;
             endpoint->data_pending = true;
             lierda_nt26_at_cmd_refresh_pending(endpoint);
         } else {
             endpoint->connected = false;
-            endpoint->instance_active = false;
+            endpoint->instance_active = true;
             endpoint->data_pending = false;
+            endpoint->qird_retry_count = 0U;
+            endpoint->socket_errno = ECONNRESET;
             endpoint->pending_qird.valid = false;
             lierda_nt26_at_cmd_refresh_pending(endpoint);
+            if (endpoint->data_sem) {
+                xSemaphoreGive(endpoint->data_sem);
+            }
         }
     }
 }
@@ -266,6 +326,9 @@ void lierda_nt26_at_cmd_handle_urc(lierda_nt26_endpoint_ctx_t *ctx, const char *
 bool lierda_nt26_at_cmd_connect(lierda_nt26_endpoint_t *endpoint, const char *host, uint16_t port)
 {
     qioopen_out_t out = { -1, -1 };
+    uint32_t elapsed_ms;
+    int pdp_cid;
+    TickType_t start_tick;
 
     if (!endpoint || !endpoint->client || !endpoint->ctx || !host) {
         return false;
@@ -288,7 +351,11 @@ bool lierda_nt26_at_cmd_connect(lierda_nt26_endpoint_t *endpoint, const char *ho
     out.connect_id = -1;
     out.err = -1;
     endpoint->last_error = 0;
+    endpoint->socket_errno = 0;
+    endpoint->qird_retry_count = 0U;
     endpoint->data_pending = false;
+    pdp_cid = endpoint->ctx->active_pdp_cid > 0 ? endpoint->ctx->active_pdp_cid : 1;
+    start_tick = xTaskGetTickCount();
 
     if (!at_client_exec_cmdf(endpoint->client, &(at_cmd_desc_t){
             .cmd = "AT+QIOPEN=%d,%d,\"TCP\",\"%s\",%u,0,0",
@@ -296,9 +363,16 @@ bool lierda_nt26_at_cmd_connect(lierda_nt26_endpoint_t *endpoint, const char *ho
             .parse = parse_qiopen,
             .timeout_ms = LIERDA_NT26_CONNECT_TIMEOUT_MS,
         }, &out,
-        endpoint->ctx->active_pdp_cid > 0 ? endpoint->ctx->active_pdp_cid : 1,
+        pdp_cid,
         endpoint->id, host, (unsigned int)port)) {
+        elapsed_ms = (uint32_t)((xTaskGetTickCount() - start_tick) * portTICK_PERIOD_MS);
         endpoint->last_error = at_client_get_cme_error(endpoint->client);
+        endpoint->socket_errno = endpoint->last_error > 0 ? EIO : ETIMEDOUT;
+        LISA_LOGE(TAG, "QIOPEN failed: connect_id=%d elapsed=%u cme=%d errno=%d",
+                  endpoint->id, elapsed_ms, endpoint->last_error, endpoint->socket_errno);
+        (void)lierda_nt26_at_cmd_close_instance(endpoint);
+        endpoint->instance_active = false;
+        errno = endpoint->socket_errno;
         return false;
     }
 
@@ -306,6 +380,13 @@ bool lierda_nt26_at_cmd_connect(lierda_nt26_endpoint_t *endpoint, const char *ho
     endpoint->instance_active = (out.connect_id == endpoint->id && out.err == 0);
     endpoint->connected = endpoint->instance_active;
     endpoint->data_pending = false;
+    if (!endpoint->connected) {
+        elapsed_ms = (uint32_t)((xTaskGetTickCount() - start_tick) * portTICK_PERIOD_MS);
+        endpoint->socket_errno = lierda_nt26_at_cmd_socket_errno(out.err);
+        LISA_LOGE(TAG, "QIOPEN rejected: connect_id=%d response_id=%d elapsed=%u err=%d errno=%d",
+                  endpoint->id, out.connect_id, elapsed_ms, out.err, endpoint->socket_errno);
+        errno = endpoint->socket_errno;
+    }
     lierda_nt26_at_cmd_refresh_pending(endpoint);
     return endpoint->connected;
 }
@@ -322,6 +403,10 @@ bool lierda_nt26_at_cmd_open_udp_service(lierda_nt26_endpoint_t *endpoint)
         return true;
     }
 
+    endpoint->last_error = 0;
+    endpoint->socket_errno = 0;
+    endpoint->qird_retry_count = 0U;
+
     if (endpoint->local_port == 0) {
         endpoint->local_port = (uint16_t)(LIERDA_NT26_DEFAULT_UDP_LOCAL_PORT + endpoint->id);
     }
@@ -335,6 +420,12 @@ bool lierda_nt26_at_cmd_open_udp_service(lierda_nt26_endpoint_t *endpoint)
         endpoint->ctx->active_pdp_cid > 0 ? endpoint->ctx->active_pdp_cid : 1,
         endpoint->id, (unsigned int)endpoint->local_port)) {
         endpoint->last_error = at_client_get_cme_error(endpoint->client);
+        endpoint->socket_errno = endpoint->last_error > 0 ? EIO : ETIMEDOUT;
+        LISA_LOGE(TAG, "UDP QIOPEN failed: connect_id=%d cme=%d errno=%d",
+                  endpoint->id, endpoint->last_error, endpoint->socket_errno);
+        (void)lierda_nt26_at_cmd_close_instance(endpoint);
+        endpoint->instance_active = false;
+        errno = endpoint->socket_errno;
         return false;
     }
 
@@ -342,6 +433,12 @@ bool lierda_nt26_at_cmd_open_udp_service(lierda_nt26_endpoint_t *endpoint)
     endpoint->instance_active = (out.connect_id == endpoint->id && out.err == 0);
     endpoint->connected = endpoint->instance_active;
     endpoint->data_pending = false;
+    if (!endpoint->instance_active) {
+        endpoint->socket_errno = lierda_nt26_at_cmd_socket_errno(out.err);
+        LISA_LOGE(TAG, "UDP QIOPEN rejected: connect_id=%d response_id=%d err=%d errno=%d",
+                  endpoint->id, out.connect_id, out.err, endpoint->socket_errno);
+        errno = endpoint->socket_errno;
+    }
     lierda_nt26_at_cmd_refresh_pending(endpoint);
     return endpoint->instance_active;
 }
@@ -355,15 +452,16 @@ int lierda_nt26_at_cmd_disconnect(lierda_nt26_endpoint_t *endpoint)
     }
 
     if (endpoint->instance_active) {
-        (void)at_client_exec_cmdf(endpoint->client, &(at_cmd_desc_t){
-            .cmd = "AT+QICLOSE=%d",
-            .timeout_ms = 10000,
-        }, NULL, endpoint->id);
+        (void)lierda_nt26_at_cmd_close_instance(endpoint);
     }
 
     endpoint->connected = false;
     endpoint->instance_active = false;
+    endpoint->data_pending = false;
+    endpoint->qird_retry_count = 0U;
+    endpoint->socket_errno = 0;
     endpoint->last_qisend_status = -1;
+    endpoint->pending_qird.valid = false;
     lierda_nt26_at_cmd_refresh_pending(endpoint);
     return 0;
 }
@@ -496,7 +594,11 @@ int lierda_nt26_at_cmd_prefetch(lierda_nt26_endpoint_t *endpoint)
 #endif
     uint32_t max_space;
     uint32_t prefetch_timeout_ms;
-    size_t requested_len;
+    uint32_t elapsed_ms;
+    TickType_t start_tick;
+    size_t requested_len = 0U;
+    size_t actual_len = 0U;
+    int pushed_len = 0;
 
     if (!endpoint || !endpoint->initialized) {
         return 0;
@@ -508,8 +610,9 @@ int lierda_nt26_at_cmd_prefetch(lierda_nt26_endpoint_t *endpoint)
     }
 
     prefetch_timeout_ms = modem_endpoint_runtime_effective_pull_timeout(endpoint->pull_timeout_ms,
-                                                                        100U,
-                                                                        50U);
+                                                                        LIERDA_NT26_DEFAULT_PULL_TIMEOUT_MS,
+                                                                        LIERDA_NT26_DEFAULT_PULL_TIMEOUT_MS);
+    start_tick = xTaskGetTickCount();
 
     endpoint->pending_qird.valid = true;
     endpoint->pending_qird.data_len = 0;
@@ -539,29 +642,31 @@ int lierda_nt26_at_cmd_prefetch(lierda_nt26_endpoint_t *endpoint)
 
 #if LIERDA_NT26_RECV_DATA_FORMAT == LIERDA_NT26_DATA_FORMAT_HEX
     if (!at_client_exec_text_cmd(endpoint->client, command, rx_line, sizeof(rx_line), prefetch_timeout_ms)) {
-        if (endpoint->pending_qird.data_len == 0) {
-            endpoint->data_pending = false;
-            endpoint->pending_qird.valid = false;
+        endpoint->pending_qird.valid = false;
+        endpoint->qird_retry_count++;
+        if (endpoint->qird_retry_count <= LIERDA_NT26_QIRD_RETRY_LIMIT) {
+            endpoint->data_pending = true;
             lierda_nt26_at_cmd_refresh_pending(endpoint);
             return 0;
         }
-        endpoint->pending_qird.valid = false;
-        return -1;
+        goto qird_failed;
     }
 #else
     if (!at_client_exec_binary_cmd(endpoint->client, command, "QIRD",
                                    rx_data, sizeof(rx_data), &rx_len,
                                    prefetch_timeout_ms)) {
-        if (endpoint->pending_qird.data_len == 0) {
-            endpoint->data_pending = false;
-            endpoint->pending_qird.valid = false;
+        endpoint->pending_qird.valid = false;
+        endpoint->qird_retry_count++;
+        if (endpoint->qird_retry_count <= LIERDA_NT26_QIRD_RETRY_LIMIT) {
+            endpoint->data_pending = true;
             lierda_nt26_at_cmd_refresh_pending(endpoint);
             return 0;
         }
-        endpoint->pending_qird.valid = false;
-        return -1;
+        goto qird_failed;
     }
 #endif
+
+    endpoint->qird_retry_count = 0U;
 
     if (endpoint->pending_qird.data_len == 0) {
         endpoint->data_pending = false;
@@ -572,19 +677,49 @@ int lierda_nt26_at_cmd_prefetch(lierda_nt26_endpoint_t *endpoint)
 
     endpoint->data_pending = true;
 #if LIERDA_NT26_RECV_DATA_FORMAT == LIERDA_NT26_DATA_FORMAT_HEX
-    if (lierda_nt26_qird_decode_and_push(endpoint, rx_line) < 0) {
-        endpoint->pending_qird.valid = false;
-        return -1;
+    pushed_len = lierda_nt26_qird_decode_and_push(endpoint, rx_line);
+    if (pushed_len < 0) {
+        goto qird_invalid;
     }
+    actual_len = (size_t)pushed_len;
 #else
-    if (rx_len != endpoint->pending_qird.data_len ||
-        lierda_nt26_qird_push_text(endpoint, rx_data, rx_len) < 0) {
-        endpoint->pending_qird.valid = false;
-        return -1;
+    actual_len = rx_len;
+    if (actual_len != endpoint->pending_qird.data_len ||
+        (pushed_len = lierda_nt26_qird_push_text(endpoint, rx_data, actual_len)) < 0) {
+        goto qird_invalid;
     }
 #endif
 
     endpoint->pending_qird.valid = false;
     modem_endpoint_runtime_mark_pending(&endpoint->runtime, endpoint->data_pending);
     return 0;
+
+qird_failed:
+    endpoint->socket_errno = ETIMEDOUT;
+    goto qird_abort;
+
+qird_invalid:
+    endpoint->socket_errno = EIO;
+
+qird_abort:
+    endpoint->pending_qird.valid = false;
+    endpoint->data_pending = false;
+    endpoint->connected = false;
+    lierda_nt26_at_cmd_refresh_pending(endpoint);
+    if (endpoint->data_sem) {
+        xSemaphoreGive(endpoint->data_sem);
+    }
+    elapsed_ms = (uint32_t)((xTaskGetTickCount() - start_tick) * portTICK_PERIOD_MS);
+    LISA_LOGE(TAG,
+              "QIRD aborted: connect_id=%d want=%u declared=%u actual=%u elapsed=%u failures=%u errno=%d buffered=%u space=%u",
+              endpoint->id,
+              (unsigned int)requested_len,
+              (unsigned int)endpoint->pending_qird.data_len,
+              (unsigned int)actual_len,
+              elapsed_ms,
+              endpoint->qird_retry_count,
+              endpoint->socket_errno,
+              (unsigned int)ring_buf_size_get(&endpoint->ring_buf),
+              (unsigned int)ring_buf_space_get(&endpoint->ring_buf));
+    return -1;
 }

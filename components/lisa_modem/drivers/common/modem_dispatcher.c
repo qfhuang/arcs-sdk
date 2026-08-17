@@ -15,7 +15,7 @@
 #define MODEM_DISPATCHER_DEFAULT_STACK_SIZE 4096U
 #define MODEM_DISPATCHER_DEFAULT_PRIORITY 8U
 #define MODEM_DISPATCHER_TX_BURST_MAX_TURNS 4U
-#define MODEM_DISPATCHER_RX_BURST_MAX_TURNS 1U
+#define MODEM_DISPATCHER_RX_BURST_MAX_TURNS 4U
 /*
  * ML307 cached-mode TCP pulls can take ~150ms for a 4KB MIPRD under load.
  * Keep the burst window long enough for one backlog-heavy socket to sustain a
@@ -46,9 +46,11 @@ typedef struct {
 struct modem_dispatcher {
     modem_dispatcher_config_t config;
     SemaphoreHandle_t mutex;
+    SemaphoreHandle_t stop_mutex;
     SemaphoreHandle_t wake_sem;
+    SemaphoreHandle_t stopped_sem;
     TaskHandle_t task_handle;
-    bool running;
+    volatile bool running;
     bool prefer_tx;
     uint8_t tx_burst_budget;
     bool rx_burst_active;
@@ -289,9 +291,12 @@ static void modem_dispatcher_task_fn(void *user_data)
         } else {
             taskYIELD();
         }
-        vTaskDelay(3);
     }
 
+    /* The owner waits for this notification before freeing dispatcher. */
+    if (dispatcher && dispatcher->stopped_sem) {
+        (void)xSemaphoreGive(dispatcher->stopped_sem);
+    }
     vTaskDelete(NULL);
 }
 
@@ -322,10 +327,12 @@ modem_dispatcher_t *modem_dispatcher_create(const modem_dispatcher_config_t *con
     dispatcher->rx_queue.items = (modem_dispatcher_endpoint_request_t *)
         at_mem_calloc(data_capacity, sizeof(*dispatcher->rx_queue.items));
     dispatcher->mutex = xSemaphoreCreateMutex();
+    dispatcher->stop_mutex = xSemaphoreCreateMutex();
     dispatcher->wake_sem = xSemaphoreCreateBinary();
+    dispatcher->stopped_sem = xSemaphoreCreateBinary();
 
     if (!dispatcher->control_queue.items || !dispatcher->tx_queue.items || !dispatcher->rx_queue.items ||
-        !dispatcher->mutex || !dispatcher->wake_sem) {
+        !dispatcher->mutex || !dispatcher->stop_mutex || !dispatcher->wake_sem || !dispatcher->stopped_sem) {
         modem_dispatcher_destroy(dispatcher);
         return NULL;
     }
@@ -358,8 +365,14 @@ void modem_dispatcher_destroy(modem_dispatcher_t *dispatcher)
     if (dispatcher->wake_sem) {
         vSemaphoreDelete(dispatcher->wake_sem);
     }
+    if (dispatcher->stopped_sem) {
+        vSemaphoreDelete(dispatcher->stopped_sem);
+    }
     if (dispatcher->mutex) {
         vSemaphoreDelete(dispatcher->mutex);
+    }
+    if (dispatcher->stop_mutex) {
+        vSemaphoreDelete(dispatcher->stop_mutex);
     }
     at_mem_free(dispatcher->rx_queue.items);
     at_mem_free(dispatcher->tx_queue.items);
@@ -374,8 +387,22 @@ bool modem_dispatcher_start(modem_dispatcher_t *dispatcher)
     if (!dispatcher) {
         return false;
     }
+    if (dispatcher->stop_mutex) {
+        (void)xSemaphoreTake(dispatcher->stop_mutex, portMAX_DELAY);
+    }
+
     if (dispatcher->running) {
+        if (dispatcher->stop_mutex) {
+            (void)xSemaphoreGive(dispatcher->stop_mutex);
+        }
         return true;
+    }
+
+    /* A task that stopped itself may still be finishing vTaskDelete(). */
+    if (dispatcher->task_handle && dispatcher->stopped_sem &&
+        xTaskGetCurrentTaskHandle() != dispatcher->task_handle) {
+        (void)xSemaphoreTake(dispatcher->stopped_sem, portMAX_DELAY);
+        dispatcher->task_handle = NULL;
     }
 
     dispatcher->running = true;
@@ -385,23 +412,42 @@ bool modem_dispatcher_start(modem_dispatcher_t *dispatcher)
     if (ret != pdPASS) {
         dispatcher->running = false;
         dispatcher->task_handle = NULL;
+        if (dispatcher->stop_mutex) {
+            (void)xSemaphoreGive(dispatcher->stop_mutex);
+        }
         return false;
     }
 
+    if (dispatcher->stop_mutex) {
+        (void)xSemaphoreGive(dispatcher->stop_mutex);
+    }
     return true;
 }
 
 void modem_dispatcher_stop(modem_dispatcher_t *dispatcher)
 {
-    if (!dispatcher || !dispatcher->running) {
+    if (!dispatcher) {
         return;
     }
 
-    dispatcher->running = false;
-    modem_dispatcher_wake(dispatcher);
-    if (dispatcher->task_handle) {
-        vTaskDelete(dispatcher->task_handle);
+    if (dispatcher->stop_mutex) {
+        (void)xSemaphoreTake(dispatcher->stop_mutex, portMAX_DELAY);
+    }
+
+    if (dispatcher->running) {
+        dispatcher->running = false;
+        modem_dispatcher_wake(dispatcher);
+    }
+    if (dispatcher->task_handle && dispatcher->stopped_sem &&
+        xTaskGetCurrentTaskHandle() != dispatcher->task_handle) {
+        /* The dispatcher owns its self-delete. Waiting here prevents both a
+         * second delete and freeing dispatcher while the task still runs. */
+        (void)xSemaphoreTake(dispatcher->stopped_sem, portMAX_DELAY);
         dispatcher->task_handle = NULL;
+    }
+
+    if (dispatcher->stop_mutex) {
+        (void)xSemaphoreGive(dispatcher->stop_mutex);
     }
 }
 

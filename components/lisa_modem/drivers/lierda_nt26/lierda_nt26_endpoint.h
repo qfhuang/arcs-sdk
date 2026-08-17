@@ -23,11 +23,12 @@ extern "C" {
 #endif
 
 #define LIERDA_NT26_MAX_ENDPOINTS              6
-#define LIERDA_NT26_CONNECT_TIMEOUT_MS         150000U
+#define LIERDA_NT26_CONNECT_TIMEOUT_MS         15000U
 #define LIERDA_NT26_SEND_TIMEOUT_MS            5000U
 #define LIERDA_NT26_DEFAULT_RECV_TIMEOUT_MS    1500U
 #define LIERDA_NT26_QIRD_TCP_CHUNK_SIZE        1500U
 #define LIERDA_NT26_QIRD_HEX_BUFFER_SIZE       ((LIERDA_NT26_QIRD_TCP_CHUNK_SIZE * 2U) + 16U)
+#define LIERDA_NT26_QIRD_RETRY_LIMIT           3U
 #define LIERDA_NT26_ENDPOINT_RECV_BUFFER_SIZE  (1024U * 16U)
 #define LIERDA_NT26_DEFAULT_UDP_LOCAL_PORT     40000U
 #define LIERDA_NT26_DATA_FORMAT_TEXT           0
@@ -52,11 +53,7 @@ extern "C" {
 #endif
 
 #ifndef LIERDA_NT26_DEFAULT_PULL_TIMEOUT_MS
-#if LIERDA_NT26_RECV_DATA_FORMAT == LIERDA_NT26_DATA_FORMAT_HEX
-#define LIERDA_NT26_DEFAULT_PULL_TIMEOUT_MS    120U
-#else
-#define LIERDA_NT26_DEFAULT_PULL_TIMEOUT_MS    50U
-#endif
+#define LIERDA_NT26_DEFAULT_PULL_TIMEOUT_MS    1000U
 #endif
 
 #define LIERDA_NT26_STRINGIFY_VALUE(x)          #x
@@ -91,7 +88,9 @@ typedef struct lierda_nt26_endpoint {
     bool blocking;
     bool is_tls;
     bool data_pending;
+    uint8_t qird_retry_count;
     int last_error;
+    int socket_errno;
     int last_qisend_status;
     uint32_t send_timeout_ms;
     uint32_t recv_timeout_ms;

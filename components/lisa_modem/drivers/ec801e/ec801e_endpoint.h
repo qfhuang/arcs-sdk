@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 #define EC801E_MAX_ENDPOINTS              6
-#define EC801E_CONNECT_TIMEOUT_MS         150000U
+#define EC801E_CONNECT_TIMEOUT_MS         15000U
 #define EC801E_SEND_TIMEOUT_MS            5000U
 #define EC801E_DEFAULT_RECV_TIMEOUT_MS    1500U
 #define EC801E_QIRD_TCP_CHUNK_SIZE        1460U

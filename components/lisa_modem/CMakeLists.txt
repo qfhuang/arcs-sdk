@@ -31,6 +31,7 @@ listenai_library_sources(
     drivers/common/modem_dispatcher.c
     drivers/common/modem_endpoint_runtime.c
     drivers/common/modem_runtime_common.c
+    drivers/common/modem_socket_config.c
     ${MODEM_DRIVER_SOURCES}
 )
 

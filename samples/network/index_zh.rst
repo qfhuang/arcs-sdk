@@ -17,5 +17,6 @@
     webrtc/bidirectional_av/README.md
     modem/README.md
     modem_usb_speed/README.md
+    modem_usb_ecm_speed/README.md
     net/README.md
     wifi_httpdns/README.md

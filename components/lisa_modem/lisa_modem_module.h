@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "at_client.h"
+#include "core/modem_driver_ops.h"
 #include "lisa_modem_status.h"
 
 #ifdef __cplusplus
@@ -29,6 +30,8 @@ lisa_modem_t *lisa_modem_create_with_driver(at_client_t *client, const char *nam
 lisa_modem_t *lisa_modem_create_with_transport(at_transport_t *transport, bool owns_transport);
 lisa_modem_t *lisa_modem_create_with_transport_and_driver(at_transport_t *transport, bool owns_transport,
                                                           const struct modem_driver_ops *ops);
+lisa_modem_t *lisa_modem_create_with_transport_and_control(at_transport_t *transport, bool owns_transport,
+                                                           const struct modem_driver_ops *ops);
 lisa_modem_t *lisa_modem_create_uart(const char *uart_dev, uint32_t baudrate);
 lisa_modem_t *lisa_modem_create_uart_with_driver(const char *uart_dev, uint32_t baudrate,
                                                  const struct modem_driver_ops *ops);
@@ -44,10 +47,20 @@ bool lisa_modem_get_status(lisa_modem_status_t *status);
 
 /* ===== Instance APIs ===== */
 
+/* Ensure an AT socket data plane after an externally managed PDP/ECM path is
+ * active.  Drivers synchronize their CID/network state and socket formatting;
+ * repeated calls are allowed after a modem or PDP restart. */
+bool lisa_modem_ensure_socket_data_plane_on(lisa_modem_t *modem);
 bool lisa_modem_dns_resolve_on(lisa_modem_t *modem, const char *domain, char *ip_addr, size_t size);
 bool lisa_modem_get_imei_on(lisa_modem_t *modem, char *imei, size_t size);
 bool lisa_modem_get_iccid_on(lisa_modem_t *modem, char *iccid, size_t size);
 bool lisa_modem_get_signal_quality_on(lisa_modem_t *modem, int *rssi, int *ber);
+bool lisa_modem_query_sim_on(lisa_modem_t *modem, modem_control_sim_result_t *result);
+bool lisa_modem_query_registration_on(lisa_modem_t *modem,
+                                      modem_control_registration_result_t *result);
+bool lisa_modem_configure_sleep_on(lisa_modem_t *modem);
+bool lisa_modem_configure_wakeup_on(lisa_modem_t *modem);
+bool lisa_modem_get_firmware_version_on(lisa_modem_t *modem, char *version, size_t size);
 
 int  lisa_modem_socket_open_on(lisa_modem_t *modem, int domain, int type, int protocol);
 bool lisa_modem_socket_connect_on(lisa_modem_t *modem, int sockfd, const struct sockaddr *addr, int addrlen);
