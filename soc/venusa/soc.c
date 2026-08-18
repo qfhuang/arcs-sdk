@@ -417,8 +417,8 @@ void soc_init(void)
     /* --- PSRAM --- */
 #if CONFIG_PSRAM_INIT
     {
-        uint32_t write_delay = 0x40;
-        uint32_t read_delay = 0x30;
+        uint32_t write_delay = 70;
+        uint32_t read_delay = 38;
         __psram_unified_init_t init_para = {
             .die_type = __psram_unified_die_any,
             .search = 0,
