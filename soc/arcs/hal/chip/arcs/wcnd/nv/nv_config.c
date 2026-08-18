@@ -170,7 +170,7 @@ static void nv_fixzone_debug_log_header(const char *stage, uint32_t base_addr, c
     if (!hdr)
         return;
 
-    CLOGI(NV_FIXZONE_DBG_PREFIX "%s base=0x%08lx magic=0x%08lx len=%u version=%u crc32=0x%08lx\n",
+    CLOGD(NV_FIXZONE_DBG_PREFIX "%s base=0x%08lx magic=0x%08lx len=%u version=%u crc32=0x%08lx\n",
         stage, base_addr, hdr->magic, hdr->length, hdr->version, hdr->crc32);
 }
 
@@ -179,7 +179,7 @@ static void nv_fixzone_debug_log_state(const char *stage, const nv_fixzone_rf_lo
     if (!state)
         return;
 
-    CLOGI(NV_FIXZONE_DBG_PREFIX "%s state xo=%u ppa_cap=%u ppa_gain=%u power_offset=%u rssi=%u target_power=%u\n",
+    CLOGD(NV_FIXZONE_DBG_PREFIX "%s state xo=%u ppa_cap=%u ppa_gain=%u power_offset=%u rssi=%u target_power=%u\n",
         stage,
         state->xo_cap,
         state->wf_ppa_cap,
@@ -194,7 +194,7 @@ static void nv_fixzone_debug_log_cache_body(const char *stage, const ls_nv_fixzo
     if (!body)
         return;
 
-    CLOGI(NV_FIXZONE_DBG_PREFIX "%s has xo=%u ppa_cap=%u ppa_gain=%u power_offset=%u rssi=%u target_power=%u\n",
+    CLOGD(NV_FIXZONE_DBG_PREFIX "%s has xo=%u ppa_cap=%u ppa_gain=%u power_offset=%u rssi=%u target_power=%u\n",
         stage,
         body->has_xo_cap,
         body->has_wf_ppa_cap,
@@ -203,27 +203,27 @@ static void nv_fixzone_debug_log_cache_body(const char *stage, const ls_nv_fixzo
         body->has_wf_rssi_offset,
         body->has_wf_target_power);
     if (body->has_xo_cap) {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "%s xo_cap=%d\n", stage, body->xo_cap);
+        CLOGD(NV_FIXZONE_DBG_PREFIX "%s xo_cap=%d\n", stage, body->xo_cap);
     }
     if (body->has_wf_ppa_cap) {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "%s wf_ppa_cap=%u/%u/%u\n",
+        CLOGD(NV_FIXZONE_DBG_PREFIX "%s wf_ppa_cap=%u/%u/%u\n",
             stage, body->wf_ppa_cap[0], body->wf_ppa_cap[1], body->wf_ppa_cap[2]);
     }
     if (body->has_wf_power_offset) {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "%s wf_power_offset=%d/%d/%d\n",
+        CLOGD(NV_FIXZONE_DBG_PREFIX "%s wf_power_offset=%d/%d/%d\n",
             stage, body->wf_power_offset[0], body->wf_power_offset[1], body->wf_power_offset[2]);
     }
     if (body->has_wf_rssi_offset) {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "%s wf_rssi_offset dsss=%d ofdm=%d\n",
+        CLOGD(NV_FIXZONE_DBG_PREFIX "%s wf_rssi_offset dsss=%d ofdm=%d\n",
             stage, body->wf_rssi_offset.dsss, body->wf_rssi_offset.ofdm);
     }
     if (body->has_wf_ppa_gain) {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "%s wf_ppa_gain[0..9]=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+        CLOGD(NV_FIXZONE_DBG_PREFIX "%s wf_ppa_gain[0..9]=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
             stage,
             body->wf_ppa_gain[0], body->wf_ppa_gain[1], body->wf_ppa_gain[2], body->wf_ppa_gain[3],
             body->wf_ppa_gain[4], body->wf_ppa_gain[5], body->wf_ppa_gain[6], body->wf_ppa_gain[7],
             body->wf_ppa_gain[8], body->wf_ppa_gain[9]);
-        CLOGI(NV_FIXZONE_DBG_PREFIX "%s wf_ppa_gain[10..18]=%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+        CLOGD(NV_FIXZONE_DBG_PREFIX "%s wf_ppa_gain[10..18]=%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
             stage,
             body->wf_ppa_gain[10], body->wf_ppa_gain[11], body->wf_ppa_gain[12], body->wf_ppa_gain[13],
             body->wf_ppa_gain[14], body->wf_ppa_gain[15], body->wf_ppa_gain[16], body->wf_ppa_gain[17],
@@ -238,14 +238,14 @@ static void nv_fixzone_debug_log_reg_overrides(const char *stage)
     if (!s_nv_fixzone_reg_override_cache.count)
         return;
 
-    CLOGI(NV_FIXZONE_DBG_PREFIX "%s reg_override count=%u bytes=%u\n",
+    CLOGD(NV_FIXZONE_DBG_PREFIX "%s reg_override count=%u bytes=%u\n",
         stage,
         s_nv_fixzone_reg_override_cache.count,
         (uint16_t)(s_nv_fixzone_reg_override_cache.count * sizeof(ls_nv_fixzone_reg_override_item_t)));
     for (i = 0; i < s_nv_fixzone_reg_override_cache.count; i++) {
         const ls_nv_fixzone_reg_override_item_t *item = &s_nv_fixzone_reg_override_cache.items[i];
 
-        CLOGI(NV_FIXZONE_DBG_PREFIX "%s reg_override[%u] addr=0x%08lx value=0x%08lx\n",
+        CLOGD(NV_FIXZONE_DBG_PREFIX "%s reg_override[%u] addr=0x%08lx value=0x%08lx\n",
             stage,
             i,
             item->addr,
@@ -255,7 +255,7 @@ static void nv_fixzone_debug_log_reg_overrides(const char *stage)
 
 static void nv_fixzone_debug_log_runtime(const char *stage)
 {
-    CLOGI(NV_FIXZONE_DBG_PREFIX "%s runtime xo_reg=%d xo_force=%u wf_ppa_cap=%u/%u/%u wf_power_offset_en=%u wf_power_offset_fake=%d/%d/%d tpc_raw=%u rssi=%d/%d\n",
+    CLOGD(NV_FIXZONE_DBG_PREFIX "%s runtime xo_reg=%d xo_force=%u wf_ppa_cap=%u/%u/%u wf_power_offset_en=%u wf_power_offset_fake=%d/%d/%d tpc_raw=%u rssi=%d/%d\n",
         stage,
         IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.XO24M_CAP_FRC_REG,
         IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.XO24M_CAP_FRC,
@@ -269,12 +269,12 @@ static void nv_fixzone_debug_log_runtime(const char *stage)
         IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET,
         IP_WIFI_CTRL->REG_WIFI_RSSI_OFFSET.bit.CFG_RSSI_DSSS_OFFSET,
         IP_WIFI_CTRL->REG_WIFI_RSSI_OFFSET.bit.CFG_RSSI_OFDM_OFFSET);
-    CLOGI(NV_FIXZONE_DBG_PREFIX "%s runtime wf_ppa_gain[0..9]=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+    CLOGD(NV_FIXZONE_DBG_PREFIX "%s runtime wf_ppa_gain[0..9]=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
         stage,
         ls_rf_get_wf_ppa_gain(0), ls_rf_get_wf_ppa_gain(1), ls_rf_get_wf_ppa_gain(2), ls_rf_get_wf_ppa_gain(3),
         ls_rf_get_wf_ppa_gain(4), ls_rf_get_wf_ppa_gain(5), ls_rf_get_wf_ppa_gain(6), ls_rf_get_wf_ppa_gain(7),
         ls_rf_get_wf_ppa_gain(8), ls_rf_get_wf_ppa_gain(9));
-    CLOGI(NV_FIXZONE_DBG_PREFIX "%s runtime wf_ppa_gain[10..18]=%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+    CLOGD(NV_FIXZONE_DBG_PREFIX "%s runtime wf_ppa_gain[10..18]=%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
         stage,
         ls_rf_get_wf_ppa_gain(10), ls_rf_get_wf_ppa_gain(11), ls_rf_get_wf_ppa_gain(12), ls_rf_get_wf_ppa_gain(13),
         ls_rf_get_wf_ppa_gain(14), ls_rf_get_wf_ppa_gain(15), ls_rf_get_wf_ppa_gain(16), ls_rf_get_wf_ppa_gain(17),
@@ -434,7 +434,7 @@ static int8_t nv_fixzone_parse_tlv_stream(const uint8_t *data, uint16_t data_len
             return -1;
         }
 
-        CLOGI(NV_FIXZONE_DBG_PREFIX "parse tlv tag=%u len=%u payload_offset=%u\n",
+        CLOGD(NV_FIXZONE_DBG_PREFIX "parse tlv tag=%u len=%u payload_offset=%u\n",
             tlv_hdr.tag, tlv_hdr.len, offset);
         if (tlv_hdr.tag == NV_FIXZONE_TAG_REG_OVERRIDE) {
             nv_fixzone_collect_reg_override_tlv(data + offset, tlv_hdr.len);
@@ -535,7 +535,7 @@ static void nv_fixzone_apply_reg_overrides(void)
                 index, item->addr);
             continue;
         }
-        CLOGI(NV_FIXZONE_DBG_PREFIX "apply reg_override[%u] addr=0x%08lx value=0x%08lx\n",
+        CLOGD(NV_FIXZONE_DBG_PREFIX "apply reg_override[%u] addr=0x%08lx value=0x%08lx\n",
             index, item->addr, item->value);
         *reg = item->value;
     }
@@ -831,7 +831,7 @@ int8_t nv_fixzone_head_check(uint32_t base_addr, uint32_t magic_code)
         return -3;
     }
 
-    CLOGI(NV_FIXZONE_DBG_PREFIX "head check success base=0x%08lx calc_crc=0x%08lx len=%u\n",
+    CLOGD(NV_FIXZONE_DBG_PREFIX "head check success base=0x%08lx calc_crc=0x%08lx len=%u\n",
         base_addr, calc_crc, hdr->length);
 
     return 0;
@@ -845,7 +845,7 @@ int8_t nv_fixzone_init()
     nv_fixzone_commit_parse_state(NV_FIXZONE_PARSE_NOT_TRIED);
 
     if (!wf_conf_base_addr) {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "flash base addr not configured, skip flash path\n");
+        CLOGD(NV_FIXZONE_DBG_PREFIX "flash base addr not configured, skip flash path\n");
         nv_fixzone_commit_parse_state(NV_FIXZONE_PARSE_NO_BASE_ADDR);
         return 0;
     }
@@ -865,7 +865,7 @@ int8_t nv_fixzone_init()
             CLOGW("NV fix zone TLV parse failed, skip it!\n");
         }
     } else {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "head check skipped flash path, ret=%d\n", ret);
+        CLOGD(NV_FIXZONE_DBG_PREFIX "head check skipped flash path, ret=%d\n", ret);
     }
 
     if (ret != NV_FIXZONE_PARSE_OK)
@@ -1012,22 +1012,22 @@ static void nv_fixzone_efuse_load_rf_config(nv_fixzone_rf_load_state_t *state)
 
     if (!state->wf_ppa_cap && !nv_efuse_read_wf_ppa_cap(wf_ppa_cap) &&
         nv_fixzone_try_set_wf_ppa_cap(state, wf_ppa_cap)) {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "efuse wf_ppa_cap=%u/%u/%u\n",
+        CLOGD(NV_FIXZONE_DBG_PREFIX "efuse wf_ppa_cap=%u/%u/%u\n",
             wf_ppa_cap[0], wf_ppa_cap[1], wf_ppa_cap[2]);
     }
     if (!state->wf_power_offset && !nv_efuse_read_wf_power_offset(wf_power_offset) &&
         nv_fixzone_try_set_wf_power_offset(state, wf_power_offset)) {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "efuse wf_power_offset=%d/%d/%d\n",
+        CLOGD(NV_FIXZONE_DBG_PREFIX "efuse wf_power_offset=%d/%d/%d\n",
             wf_power_offset[0], wf_power_offset[1], wf_power_offset[2]);
     }
     if (!state->wf_rssi_offset && !nv_efuse_read_wf_rssi_offset(wf_rssi_offset) &&
         nv_fixzone_try_set_wf_rssi_offset(state, (int16_t)wf_rssi_offset[0], (int16_t)wf_rssi_offset[1])) {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "efuse wf_rssi_offset=%d/%d\n",
+        CLOGD(NV_FIXZONE_DBG_PREFIX "efuse wf_rssi_offset=%d/%d\n",
             wf_rssi_offset[0], wf_rssi_offset[1]);
     }
     if (!state->xo_cap && !nv_efuse_read_xo24m_cap(&xo_cap) &&
         nv_fixzone_try_set_xo_cap(state, xo_cap)) {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "efuse xo_cap=%d\n", xo_cap);
+        CLOGD(NV_FIXZONE_DBG_PREFIX "efuse xo_cap=%d\n", xo_cap);
     }
     nv_fixzone_debug_log_state("efuse_after", state);
     nv_fixzone_debug_log_runtime("efuse_after");
@@ -1043,18 +1043,18 @@ int8_t nv_fixzone_load_rf_config(void)
 {
     nv_fixzone_rf_load_state_t state = {0};
 
-    CLOGI(NV_FIXZONE_DBG_PREFIX "load_rf_config begin\n");
+    CLOGD(NV_FIXZONE_DBG_PREFIX "load_rf_config begin\n");
     #ifndef WIFI_RAM_ATE
     nv_fixzone_init();
 
     if (ls_nv_fixzone_valid_flag) {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "load source=flash cache valid\n");
+        CLOGD(NV_FIXZONE_DBG_PREFIX "load source=flash cache valid\n");
         nv_fixzone_debug_log_cache_body("cache_before_apply", &s_nv_fixzone_cache);
         nv_fixzone_load_rf_from_cache(&s_nv_fixzone_cache, &state);
         nv_fixzone_debug_log_state("after_flash", &state);
         nv_fixzone_debug_log_runtime("after_flash");
     } else {
-        CLOGI(NV_FIXZONE_DBG_PREFIX "load source=flash cache invalid\n");
+        CLOGD(NV_FIXZONE_DBG_PREFIX "load source=flash cache invalid\n");
     }
     #endif
     if (!state.xo_cap || !state.wf_power_offset || !state.wf_rssi_offset) {

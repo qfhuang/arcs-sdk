@@ -484,6 +484,265 @@ PA00/PA01 的 Function 0（复位默认功能）本就是 cJTAG TCK/TMS，**芯�
    **CP 进入深睡后调试器掉线**\ ：CP 深睡时 Debug Module 时钟被关。置位
    ``0x43100088`` 处 ``N300_CORE1_CTRL`` 的 ``core1_override_dm_sleep`` 位，
    可让 DM 在深睡时保持可访问。
+.. _rtt_log:
+
+RTT 日志
+========
+
+SEGGER RTT（Real-Time Transfer）通过调试器读写目标 RAM 传输日志：目标端只是往
+RAM 写字节，J-Link 在后台把数据搬到主机。它\ **不占用 UART 引脚**\ ，吞吐远高于
+串口，对实时性的干扰也小得多，适合串口被业务占用、引脚不够，或波特率不足以承载
+日志量的场景。
+
+RTT 是 lisa_log 的一个\ **后端**\ ，开启后与 console（UART）后端并存，两路同时
+输出，不需要修改任何业务代码。ARCS 与 VenusA 均已支持。
+
+开启方式
+--------
+
+在工程 ``prj.conf`` 中加两行：
+
+.. code-block:: kconfig
+
+   CONFIG_LOG=y
+   CONFIG_LOG_BACKEND_SEGGER_RTT=y
+
+``CONFIG_LOG_BACKEND_SEGGER_RTT`` 会自动 ``select SUPPORT_SEGGER_RTT``\ 。可调项
+位于 menuconfig 的 ``Third-party Modules`` → ``SEGGER RTT Support``\ ：
+
+.. list-table::
+   :header-rows: 1
+   :widths: 38 10 52
+
+   * - 配置项
+     - 默认
+     - 说明
+   * - ``CONFIG_SEGGER_RTT_BUFFER_SIZE_UP``
+     - 1024
+     - 目标→主机缓冲区字节数，占用 SRAM
+   * - ``CONFIG_SEGGER_RTT_BUFFER_SIZE_DOWN``
+     - 16
+     - 主机→目标缓冲区字节数
+   * - ``CONFIG_SEGGER_RTT_MODE_DEFAULT``
+     - 2
+     - 缓冲区满时：0=丢弃，1=截断，2=阻塞
+
+.. warning::
+   默认的模式 2 保证日志不丢，但\ **主机没有读取时缓冲区写满会阻塞在**
+   ``SEGGER_RTT_Write()`` **上**\ 。量产固件若要常开 RTT 后端，应改为 0 或 1。
+
+开启后 SRAM 多占用约 ``BUFFER_SIZE_UP + BUFFER_SIZE_DOWN + 168`` 字节。
+
+.. _rtt_read:
+
+读取日志
+--------
+
+连接参数
+^^^^^^^^
+
+RTT 日志跟着固件走：\ **固件跑在哪个核，就连那个核**\ 。先确认当前工程的核：
+
+.. code-block:: shell
+
+   grep -E "^CONFIG_(HARTID|.*_(AP|CP)_CORE)=" build/.config
+   # CONFIG_ARCS_CP_CORE=y
+   # CONFIG_HARTID=1          → CP 核
+
+两颗芯片的默认核相反：\ **ARCS 默认 CP，VenusA 默认 AP**\ 。下表为使用\ **默认内存分区**\ 时的连接参数：
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 18 30 20
+
+   * - 芯片 / 核
+     - ``-device``
+     - JLinkScript
+     - 端口
+   * - VenusA / AP（默认）
+     - ``Venusa``
+     - ``jtagscan0``
+     - 2331
+   * - VenusA / CP
+     - ``Venusa``
+     - ``jtagscan1``
+     - 3331
+   * - ARCS / CP（默认）
+     - ``Arcs``
+     - ``jtagscan1``
+     - 3331
+   * - ARCS / AP
+     - ``Arcs``
+     - ``jtagscan0``
+     - 2331
+
+.. tip::
+   可用日志中的 hartid 自检读到的是哪个核：\ ``0`` 为 AP、\ ``1`` 为 CP。
+   与预期不符说明搜索范围或 JLinkScript 指向了另一个核。
+
+操作步骤
+^^^^^^^^
+
+下面以 **ARCS / CP 核**\ （默认配置）为例，其它组合按上表替换 ``-device``\ 、
+JLinkScript 与端口。\ **端口在终端 1 与终端 3 各出现一次，必须同时改。**
+
+**终端 1** —— 启动 GDB Server，保持运行：
+
+.. code-block:: shell
+
+   JLinkGDBServerCLExe -device Arcs -if cJTAG -speed 4000 -port 3331 \
+     -jlinkscriptfile ~/.config/SEGGER/JLinkDevices/scripts/jtagscan1.JLinkScript
+
+**终端 2** —— 挂上 RTT 客户端，等待数据：
+
+.. code-block:: shell
+
+   JLinkRTTClient
+
+**终端 3** —— GDB Server 连接时会 halt 内核，需放行才有日志产生。这一步还要\
+**告知 J-Link 控制块所在的 SRAM 区域**\ ，取值为该核镜像的 SRAM 分区，从构建产物
+读出：
+
+.. code-block:: shell
+
+   grep -E "^CONFIG_MEM_SRAM_(BASE|SIZE)=" build/.config
+   # CONFIG_MEM_SRAM_BASE=0x20010000
+   # CONFIG_MEM_SRAM_SIZE=0x00024800
+
+两个值依次填入 ``SetRTTSearchRanges``\ ：
+
+.. code-block:: shell
+
+   ${NUCLEI_TOOLCHAIN_PATH}/bin/riscv64-unknown-elf-gdb -q -batch \
+     -ex 'target remote localhost:3331' \
+     -ex 'monitor exec SetRTTSearchRanges 0x20010000 0x24800' \
+     -ex 'monitor reset' \
+     -ex 'continue' \
+     build/helloworld
+
+终端 2 随即输出：
+
+.. code-block:: text
+
+   I/elog            [00:00:00.048 1 elog_async] EasyLogger V2.2.99 is initialize success.
+   I/logger_sample   [00:00:00.049 1 main] Hello, world!
+
+.. tip::
+   时间戳后面那一位是\ **产生该日志的核**\ （``mhartid``\ ）：\ ``0`` 为 AP、
+   ``1`` 为 CP。上面输出中为 ``1``\ ，说明读到的是 CP 核的日志。连错核时终端 2
+   不会有任何输出，而不会显示另一个核的内容——每个核的 RTT 缓冲区是独立的。
+
+   也可在终端 3 的 GDB 中用 ``p/x $mhartid`` 直接确认当前连接的核。
+
+.. important::
+   **必须先启动终端 2，再执行终端 3。**\ RTT 缓冲区读一次即清空，启动日志只在
+   复位那一刻产生；顺序反了会错过，需要再复位一次。
+
+.. note::
+   - 终端 3 的 GDB 在 ``continue`` 后会一直阻塞，这是正常的——它在等目标停下来。
+     确认日志已输出后 ``Ctrl-C`` 退出即可，目标与 RTT 都会继续运行。
+   - 末尾的 ELF 可省略，但带上后能直接看出内核停在哪，排查时有用。
+   - GDB Server \ **不要加** ``-singlerun``\ ，否则 GDB 断开时它会退出并带走
+     19021 上的 RTT 服务。
+
+双核工程
+--------
+
+RTT 需在每个镜像的 ``prj.conf`` 中单独开启，\ **只在需要观察的核上开即可**\ ，
+另一个核走 UART 或下面的 IPC 转发。两个核都开启时，必须按上一节指定搜索范围，
+否则可能读到另一个核的日志。
+
+SRAM 占用
+^^^^^^^^^
+
+每个开启 RTT 的核占用 ``BUFFER_SIZE_UP + BUFFER_SIZE_DOWN + 168`` 字节。SRAM 分区
+较小的核需调小缓冲区，否则链接失败：
+
+.. code-block:: text
+
+   region `SRAM' overflowed by 736 bytes
+
+调小 ``CONFIG_SEGGER_RTT_BUFFER_SIZE_UP`` 即可。VenusA CP 核仅 40 KB，默认 1 KB
+的上行缓冲区放不下。
+
+在一个终端看两个核的日志
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+一次只能连接一个核。需要同时观察两个核时，用 lisa_log 的 IPC 后端在固件侧汇聚：
+
+.. code-block:: kconfig
+
+   # CP 核镜像
+   CONFIG_LOG_BACKEND_IPC_WRITER=y
+
+   # AP 核镜像
+   CONFIG_LOG_BACKEND_IPC_READER=y
+   CONFIG_LOG_BACKEND_SEGGER_RTT=y
+
+对端日志带 ``[REMOTE]`` 前缀。两个后端可对调，哪个核便于接调试器就让哪个作
+READER。需要工程已启用 AMP IPC。
+
+.. note::
+   IPC 汇聚方式未在实板验证，仅依据 ``system/log/Kconfig`` 与
+   ``system/log/lisa_log_backend_ipc.c`` 的实现说明。
+
+
+常见问题
+--------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - 现象
+     - 处理
+   * - 终端 2 停在 ``Connecting to J-Link RTT Server ...`` 无输出
+     - ARCS 漏了 ``SetRTTSearchRanges`` 参数；或终端 3 尚未执行
+   * - ``Connection refused - There already is an active connection``
+     - 19021 同时只允许一个客户端，``pkill JLinkRTTClient`` 后重试
+   * - ``could not connect: 连接超时``
+     - 终端 3 的端口与终端 1 不一致
+   * - ``Failed to get index for device name 'xxx'``
+     - ``-device`` 要填芯片名（``Arcs`` / ``Venusa``\ ），不是板型名
+   * - ``CPU-TAP not found in JTAG chain``
+     - JLinkScript 选错，按上表核对
+   * - 日志重复出现两遍
+     - 复位了两次，属正常
+   * - 目标核跑飞、软复位无法恢复
+     - 断电重上电。\ **切勿用** ``jtagscan1`` **执行烧录**\ ，会使 CP 核停不下来
+
+确认固件是否真的在输出
+^^^^^^^^^^^^^^^^^^^^^^
+
+工具链有问题时，可绕开 RTT 工具直接读控制块，判断是固件问题还是工具问题：
+
+.. code-block:: shell
+
+   # 取控制块地址
+   ${NUCLEI_TOOLCHAIN_PATH}/bin/riscv64-unknown-elf-nm build/helloworld | grep _SEGGER_RTT
+   # 20011f00 B _SEGGER_RTT
+
+   JLinkExe -NoGui 1 -Device Arcs -IF cJTAG -Speed 4000 -AutoConnect 1 -JTAGConf -1,-1 \
+       -JLinkScriptFile ~/.config/SEGGER/JLinkDevices/scripts/jtagscan1.JLinkScript <<'EOF'
+   mem8 20011F00 0x10
+   exit
+   EOF
+
+看到 ``"SEGGER RTT"`` 魔数即说明固件已正常初始化 RTT，问题在主机侧：
+
+.. code-block:: text
+
+   20011F00 = 53 45 47 47 45 52 20 52 54 54 00 00 00 00 00 00
+              S  E  G  G  E  R     R  T  T
+
+.. warning::
+   ``JLinkRTTLogger`` **不能用于 ARCS/VenusA**\ ——该工具不支持 cJTAG，
+   ``-If cJTAG`` 会报 ``Could not parse target interface``\ 。请使用上面的
+   GDB Server + ``JLinkRTTClient`` 方式。
+
+.. note::
+   读取 RISC-V cJTAG 需 J-Link 软件 V9.46 及以上，旧版会误识别为 ARM7。
+
 
 .. _gdb_commands:
 

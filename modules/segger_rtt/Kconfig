@@ -1,0 +1,47 @@
+# Copyright (c) 2025, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+menu "SEGGER RTT Support"
+
+config SUPPORT_SEGGER_RTT
+	bool "Enable SEGGER RTT support"
+	default n
+	help
+		Enable SEGGER RTT support.
+
+		RTT 通过调试器（J-Link）后台读写目标 RAM 中的控制块和环形
+		缓冲区传输数据，不占用 UART 引脚。开启后由
+		CONFIG_LOG_BACKEND_SEGGER_RTT 把 lisa_log 接到 RTT 通道 0。
+
+		本模块只包含 SEGGER 上游代码，与 SoC 无关。段放置、cache
+		属性等芯片相关内容由各 SoC 的 port 目录提供。
+
+if SUPPORT_SEGGER_RTT
+
+config SEGGER_RTT_MODE_DEFAULT
+	int "SEGGER RTT Default Mode"
+	default 2
+	range 0 2
+	help
+		Default mode for SEGGER RTT buffer 0.
+		0: SEGGER_RTT_MODE_NO_BLOCK_SKIP - Skip all data if buffer full
+		1: SEGGER_RTT_MODE_NO_BLOCK_TRIM - Trim data to fit buffer
+		2: SEGGER_RTT_MODE_BLOCK_IF_FIFO_FULL - Block until buffer has space (Recommended)
+
+		注意：模式 2 在没有连接主机时会阻塞在 SEGGER_RTT_Write() 上，
+		只在确定会挂 J-Link 的调试场景使用。
+
+config SEGGER_RTT_BUFFER_SIZE_UP
+	int "SEGGER RTT Up Buffer Size"
+	default 1024
+	help
+		Size of the SEGGER RTT Up buffer (target to host), in bytes.
+		该缓冲区位于 SRAM，SRAM 分区较小的 SoC 需按需调整。
+
+config SEGGER_RTT_BUFFER_SIZE_DOWN
+	int "SEGGER RTT Down Buffer Size"
+	default 16
+	help
+		Size of the SEGGER RTT Down buffer (host to target), in bytes.
+endif
+endmenu

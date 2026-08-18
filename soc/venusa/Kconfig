@@ -65,6 +65,9 @@ config VENUSA_LDO_CORE_VOLTAGE
 
 rsource "../common/Kconfig.mem.venusa"
 
+# SEGGER RTT 上游代码与通用配置，与 SoC 无关。
+rsource "../../modules/segger_rtt/Kconfig"
+
 endif # SOC_VENUSA
 
 rsource "csk70xx/Kconfig"

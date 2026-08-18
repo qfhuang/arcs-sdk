@@ -374,8 +374,8 @@ __STATIC int8_t rf_cali_rxdcoc(uint16_t freq, uint8_t lna_gain, uint8_t sc_auto)
     if (mode == RFCALI_MODE_WF)
         nv_update_selfcali_wf_rx_params(NULL, &word_i, &word_q, NULL, NULL, NULL, NULL);
 #endif
-    CLOGI("[RF][RXDCOC] dc_i_p/c/n=%d/%d/%d @word_i=%d\n", dc_i_p, dc_i_c, dc_i_n, word_i);
-    CLOGI("[RF][RXDCOC] dc_q_p/c/n=%d/%d/%d @word_q=%d\n", dc_q_p, dc_q_c, dc_q_n, word_q);
+    CLOGD("[RF][RXDCOC] dc_i_p/c/n=%d/%d/%d @word_i=%d\n", dc_i_p, dc_i_c, dc_i_n, word_i);
+    CLOGD("[RF][RXDCOC] dc_q_p/c/n=%d/%d/%d @word_q=%d\n", dc_q_p, dc_q_c, dc_q_n, word_q);
     return 0;
 fail:
     return -1;

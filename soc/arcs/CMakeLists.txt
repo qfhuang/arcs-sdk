@@ -1,4 +1,12 @@
 # SoC-specific linker fragments (outside HAL submodule)
+# SEGGER RTT。上游代码在 modules/segger_rtt（SoC 无关），芯片相关的段放置
+# 在 segger_rtt_port 下，均由 CONFIG_SUPPORT_SEGGER_RTT 控制。
+add_subdirectory(
+    ${ARCS_SDK_BASE}/modules/segger_rtt
+    ${CMAKE_BINARY_DIR}/modules/segger_rtt
+)
+add_subdirectory(segger_rtt_port)
+
 set(_SOC_LD_DIR ${CMAKE_CURRENT_SOURCE_DIR}/common/linker)
 if(EXISTS ${_SOC_LD_DIR})
     # WiFi memory layout (only when WiFi RAM is enabled)

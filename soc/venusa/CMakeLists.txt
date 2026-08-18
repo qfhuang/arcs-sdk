@@ -43,6 +43,14 @@ if(CONFIG_MEM_LUNA_SHARED_SIZE GREATER 0)
     listenai_add_linker_scatter(SCATZERO .luna.bss)
 endif()
 
+# SEGGER RTT。上游代码在 modules/segger_rtt（SoC 无关），芯片相关的段放置
+# 与 cache 属性在 segger_rtt_port 下，均由 CONFIG_SUPPORT_SEGGER_RTT 控制。
+add_subdirectory(
+    ${ARCS_SDK_BASE}/modules/segger_rtt
+    ${CMAKE_BINARY_DIR}/modules/segger_rtt
+)
+add_subdirectory(segger_rtt_port)
+
 # 使用由 Kconfig 内存配置驱动的公共 linker script 模板。
 listenai_set_linker_script(${ARCS_SDK_BASE}/soc/common/system.ld)
 

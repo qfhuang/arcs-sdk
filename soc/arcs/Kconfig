@@ -23,6 +23,9 @@ config ARCS_CLEAR_SYS_RESET_REASON
 
 rsource "../common/Kconfig.mem.arcs"
 
+# SEGGER RTT 上游代码与通用配置，与 SoC 无关。
+rsource "../../modules/segger_rtt/Kconfig"
+
 rsource "hal/Kconfig"
 rsource "common/startup/Kconfig"
 endif # SOC_ARCS
