@@ -152,17 +152,24 @@ _env_setup_path() {
 
     # cskburn — macOS 不能把 Linux ELF 的 tools/burn/cskburn 放到 PATH 前面。
     if [[ "$(_env_host_os)" == "Darwin" ]]; then
-        if [ -n "${LISTENAI_TOOLS_PATH:-}" ] && [ -x "$LISTENAI_TOOLS_PATH/cskburn/cskburn" ]; then
-            paths_to_add+=("$LISTENAI_TOOLS_PATH/cskburn")
-        elif [ -x "$_ENV_SDK_DIR/tools/burn/cskburn.darwin-x64" ]; then
+        local cskburn_arch
+        case "$(_env_host_arch)" in
+            arm64|aarch64) cskburn_arch="arm64" ;;
+            x86_64|amd64) cskburn_arch="x64" ;;
+            *) cskburn_arch="" ;;
+        esac
+        local cskburn_path="$_ENV_SDK_DIR/tools/burn/cskburn.darwin-${cskburn_arch}"
+        if [ -n "$cskburn_arch" ] && [ -x "$cskburn_path" ]; then
             local shim_dir="${HOME}/.listenai/bin"
             mkdir -p "$shim_dir" 2>/dev/null
             cat > "$shim_dir/cskburn" <<EOF
 #!/bin/sh
-exec "$_ENV_SDK_DIR/tools/burn/cskburn.darwin-x64" "\$@"
+exec "$cskburn_path" "\$@"
 EOF
             chmod +x "$shim_dir/cskburn" 2>/dev/null
             paths_to_add+=("$shim_dir")
+        elif [ -n "${LISTENAI_TOOLS_PATH:-}" ] && [ -x "$LISTENAI_TOOLS_PATH/cskburn/cskburn" ]; then
+            paths_to_add+=("$LISTENAI_TOOLS_PATH/cskburn")
         fi
     else
         local burn_dir="$_ENV_SDK_DIR/tools/burn"
@@ -415,8 +422,18 @@ _env_check() {
     fi
 
     # cskburn
-    if [[ "$(_env_host_os)" == "Darwin" ]] && [ -x "$_ENV_SDK_DIR/tools/burn/cskburn.darwin-x64" ]; then
-        _env_ok "cskburn             tools/burn/cskburn.darwin-x64"
+    if [[ "$(_env_host_os)" == "Darwin" ]]; then
+        local cskburn_arch
+        case "$(_env_host_arch)" in
+            arm64|aarch64) cskburn_arch="arm64" ;;
+            x86_64|amd64) cskburn_arch="x64" ;;
+            *) cskburn_arch="" ;;
+        esac
+        if [ -n "$cskburn_arch" ] && [ -x "$_ENV_SDK_DIR/tools/burn/cskburn.darwin-${cskburn_arch}" ]; then
+            _env_ok "cskburn             tools/burn/cskburn.darwin-${cskburn_arch}"
+        else
+            _env_warn "cskburn             未找到当前 macOS 架构对应版本"
+        fi
     elif [ -x "$_ENV_SDK_DIR/tools/burn/cskburn" ]; then
         _env_ok "cskburn             tools/burn/cskburn"
     else
