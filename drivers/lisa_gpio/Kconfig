@@ -21,4 +21,13 @@ config LISA_GPIOA
 config LISA_GPIOB
 	bool "Enable LISA GPIO Device PB"
 
+config LISA_GPIOB_WAKEUP_DB_COUNT
+	int "GPIOB wakeup debounce count"
+	depends on LISA_GPIOB && LISA_PM
+	default 100
+	range 0 32767
+	help
+			GPIOB wakeup debounce count in 32 kHz cycles.
+			Hardware accepts GPIO_DB_CNT + 1 consecutive samples.
+
 endif # LISA_GPIO_DEVICE

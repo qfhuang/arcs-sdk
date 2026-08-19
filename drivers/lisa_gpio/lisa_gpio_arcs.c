@@ -574,7 +574,6 @@ static const lisa_pm_system_ops_t arcs_gpio_pm_ops = {
 #define ARCS_GPIOB_WAKEUP_PINS              10
 #define ARCS_GPIOB7_WAKEUP_PIN              7U
 #define ARCS_GPIOB_WAKEUP_NOT_CONFIGURED    ((int8_t)-1)
-#define ARCS_GPIOB_WAKEUP_DB_COUNT           100U
 
 static int8_t s_gpiob_wakeup_trigger_cache[ARCS_GPIOB_WAKEUP_PINS] = {
     ARCS_GPIOB_WAKEUP_NOT_CONFIGURED, ARCS_GPIOB_WAKEUP_NOT_CONFIGURED,
@@ -653,7 +652,7 @@ static int32_t arcs_gpiob_wakeup_set_enabled(lisa_device_t *dev, bool enable)
          * any source so a previous light-sleep configuration cannot shorten
          * this filter. */
         IP_AON_CTRL->REG_GPIO_WAKEUP_CTRL.bit.GPIO_DB_CNT =
-            ARCS_GPIOB_WAKEUP_DB_COUNT;
+            CONFIG_LISA_GPIOB_WAKEUP_DB_COUNT;
 
         for (uint32_t i = 0; i < ARCS_GPIOB_WAKEUP_PINS; ++i) {
             if ((mask & (1U << i)) == 0U) {
