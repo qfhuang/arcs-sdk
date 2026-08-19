@@ -46,7 +46,8 @@ static int __lisa_player_core_callback_handler(PlayerEvt evt, int arg1, int arg2
         return 0;
     }
 
-    LISA_LOGI(TAG, "Core callback: Player[%d] %s evt=%d", id, player->name, evt);
+    LISA_LOGI(TAG, "Core callback: Player[%d] %s evt=%d, arg1=%d, arg2=%d", id,
+              player->name, evt, arg1, arg2);
 
     // 标志：是否忽略自动播放
     bool ignore_play = false;
@@ -129,7 +130,8 @@ static int __lisa_player_core_callback_handler(PlayerEvt evt, int arg1, int arg2
 
         case PLAYER_EVT_ERROR: {
             // === Core 层职责 5: ERROR 事件需要自动 reset ===
-            LISA_LOGW(TAG, "Core: Player %s error, auto reset", player->name);
+            LISA_LOGW(TAG, "Core: Player %s error=%d, detail=%d, auto reset", player->name,
+                      arg1, arg2);
             // 起播 seek 途中出错：清掉待办，否则下一次播放会误认为还欠一个 play
             player->start_seek_pending = false;
             player->start_position_ms = 0U;
