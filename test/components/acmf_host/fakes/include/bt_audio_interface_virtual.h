@@ -75,6 +75,7 @@ void fake_bt_complete_open(uint32_t sample_rate, uint8_t channels);
 void fake_bt_complete_stale_open(uint32_t sample_rate, uint8_t channels);
 void fake_bt_inject_hfp(const int16_t *samples, size_t sample_count);
 void fake_bt_set_open_result(int result);
+void fake_bt_set_next_open_result(int result);
 void fake_bt_set_write_result(int result);
 void fake_bt_set_drain_result(int result);
 void fake_bt_set_discard_result(int result);
@@ -82,10 +83,12 @@ void fake_bt_set_encode_result(int result);
 void fake_bt_set_abort_result(int result);
 void fake_bt_set_auto_complete(bool enabled);
 void fake_bt_set_block_open(bool enabled);
+void fake_bt_set_block_write(bool enabled);
 void fake_bt_set_auto_format(uint32_t sample_rate, uint8_t channels);
 bool fake_bt_get_snapshot(fake_bt_snapshot_t *snapshot);
 bool fake_bt_wait_for_open_calls(unsigned int count, uint32_t timeout_ms);
 bool fake_bt_wait_for_open_blocked(uint32_t timeout_ms);
+bool fake_bt_wait_for_write_blocked(uint32_t timeout_ms);
 bool fake_bt_disable_callbacks_and_wait(uint32_t timeout_ms);
 
 #ifdef __cplusplus

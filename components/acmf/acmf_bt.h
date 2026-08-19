@@ -24,6 +24,15 @@ enum {
 /* Profile management */
 int acmf_bt_set_profile(int profile);
 int acmf_bt_get_profile(void);
+
+/* Used by the BT card while ACMF rebuilds handle hardware configuration for
+ * a profile change. Normal callers must use acmf_bt_get_profile(). */
+int acmf_bt_get_profile_for_reconfigure(void);
+
+/* Internal adapter callback scope. Public lifecycle entry points reject
+ * reentry while this scope is active. */
+void acmf_bt_callback_enter(void);
+void acmf_bt_callback_exit(void);
 int acmf_bt_stop_stream(void);
 
 /* Profile capability — updated by bt_manager on profile link connect/disconnect.

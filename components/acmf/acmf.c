@@ -19,6 +19,7 @@
 #include <lisa_mem.h>
 #include <lisa_mutex.h>
 #include <lisa_thread.h>
+#include <lisa_time.h>
 
 #define TAG "acmf"
 
@@ -81,6 +82,12 @@ struct acmf_handle {
     bool is_proxy;
     acmf_cap_t required_caps;
 
+    /* I/O lifetime state, protected by the ACMF registry lock. */
+    int io_ref_count;
+    bool teardown_pending;
+    bool close_pending;
+    bool proxy_refresh_pending;
+    int io_error;
     bool in_use;
     acmf_handle_t *next;   /* card->handles linked list */
 };
@@ -125,6 +132,9 @@ static void refresh_default_proxies_unlocked(void);
 static int handle_setup_resampler(acmf_handle_t *h);
 static void handle_teardown_resampler(acmf_handle_t *h);
 static int handle_reset_write_resampler(acmf_handle_t *h);
+static bool complete_handle_io_unlocked(acmf_handle_t *h);
+static void defer_handle_teardown_unlocked(acmf_handle_t *h);
+static int rebuild_card_handles_unlocked(acmf_card_t *card);
 static void link_handle(acmf_card_t *card, acmf_handle_t *h);
 static void unlink_handle(acmf_card_t *card, acmf_handle_t *h);
 static void card_capture_dispatch(const acmf_card_capture_event_t *event, void *ctx);
@@ -354,9 +364,9 @@ int acmf_card_unregister(acmf_card_t *card)
     acmf_handle_t *h = card->handles;
     while (h) {
         acmf_handle_t *next = h->next;
-        handle_teardown_resampler(h);
         h->card = NULL;
         h->next = NULL;
+        defer_handle_teardown_unlocked(h);
         h = next;
     }
     card->handles = NULL;
@@ -381,7 +391,12 @@ int acmf_card_unregister(acmf_card_t *card)
 /*  Runtime capability update                                         */
 /* ------------------------------------------------------------------ */
 
-int acmf_card_update_caps(acmf_card_t *card, acmf_cap_t new_caps)
+static int acmf_card_update_caps_internal(acmf_card_t *card,
+                                          acmf_cap_t new_caps,
+                                          acmf_card_caps_prepare_cb_t prepare,
+                                          acmf_card_caps_commit_cb_t commit,
+                                          acmf_card_caps_abort_cb_t abort,
+                                          void *ctx)
 {
     if (!s_acmf.initialized || !card) {
         return -EINVAL;
@@ -394,15 +409,60 @@ int acmf_card_update_caps(acmf_card_t *card, acmf_cap_t new_caps)
         return -ENODEV;
     }
 
+    /* A detached closing handle may still be using this card. */
+    if (card->io_ref_count > 0) {
+        ACMF_UNLOCK();
+        return -EBUSY;
+    }
+
+    for (acmf_handle_t *h = card->handles; h; h = h->next) {
+        if (h->io_ref_count > 0) {
+            ACMF_UNLOCK();
+            return -EBUSY;
+        }
+    }
+
+    if (prepare != NULL) {
+        int ret = prepare(ctx);
+
+        if (ret != 0) {
+            ACMF_UNLOCK();
+            return ret;
+        }
+    }
+
     acmf_cap_t old_caps = card->caps;
     card->caps = new_caps;
-
     LISA_LOGI(TAG, "'%s' caps 0x%x -> 0x%x", card->name, old_caps, new_caps);
 
     /* Refresh hw_config and rebuild resamplers for all handles on this card */
     for (acmf_handle_t *h = card->handles; h; h = h->next) {
+        int ret;
+
         handle_teardown_resampler(h);
-        handle_setup_resampler(h);
+        ret = handle_setup_resampler(h);
+        if (ret != 0) {
+            int restore_ret;
+
+            card->caps = old_caps;
+            if (abort != NULL) {
+                abort(ctx);
+            }
+            restore_ret = rebuild_card_handles_unlocked(card);
+            LISA_LOGE(TAG, "target rebuild failed for '%s': %d (rollback=%d)",
+                      card->name, ret, restore_ret);
+            if (restore_ret != 0) {
+                LISA_LOGE(TAG, "rollback rebuild failed for '%s': %d",
+                          card->name, restore_ret);
+            }
+            ACMF_UNLOCK();
+            return ret;
+        }
+        h->io_error = 0;
+    }
+
+    if (commit != NULL) {
+        commit(ctx);
     }
 
     /* Auto-switch any default proxies whose best target may have changed */
@@ -417,6 +477,23 @@ int acmf_card_update_caps(acmf_card_t *card, acmf_cap_t new_caps)
     }
 
     return 0;
+}
+
+int acmf_card_update_caps(acmf_card_t *card, acmf_cap_t new_caps)
+{
+    return acmf_card_update_caps_internal(card, new_caps, NULL, NULL, NULL,
+                                          NULL);
+}
+
+int acmf_card_update_caps_transaction(
+    acmf_card_t *card, acmf_cap_t new_caps,
+    acmf_card_caps_prepare_cb_t prepare,
+    acmf_card_caps_commit_cb_t commit,
+    acmf_card_caps_abort_cb_t abort,
+    void *ctx)
+{
+    return acmf_card_update_caps_internal(card, new_caps, prepare, commit,
+                                          abort, ctx);
 }
 
 /* ------------------------------------------------------------------ */
@@ -619,8 +696,6 @@ int acmf_handle_close(acmf_handle_t *handle)
         }
     }
 
-    handle_teardown_resampler(handle);
-
     if (card) {
         unlink_handle(card, handle);
         const char *card_name = card->name;
@@ -628,7 +703,9 @@ int acmf_handle_close(acmf_handle_t *handle)
         LISA_LOGI(TAG, "handle closed on '%s'", card_name);
     }
 
-    memset(handle, 0, sizeof(*handle));
+    handle->in_use = false;
+    handle->close_pending = true;
+    defer_handle_teardown_unlocked(handle);
 
     ACMF_UNLOCK();
     return 0;
@@ -646,7 +723,6 @@ const char *acmf_handle_get_card_name(acmf_handle_t *handle)
         ACMF_UNLOCK();
         return NULL;
     }
-
     const char *name = handle->card->name;
     ACMF_UNLOCK();
     return name;
@@ -663,6 +739,11 @@ int acmf_handle_get_hw_config(acmf_handle_t *handle, acmf_hw_config_t *cfg)
     if (!handle->in_use || !handle->card || !handle->card->in_use) {
         ACMF_UNLOCK();
         return -ENODEV;
+    }
+    if (handle->io_error != 0) {
+        int error = handle->io_error;
+        ACMF_UNLOCK();
+        return error;
     }
 
     *cfg = handle->hw_config;
@@ -682,11 +763,20 @@ int acmf_handle_set_hw_config(acmf_handle_t *handle, const acmf_hw_config_t *cfg
         ACMF_UNLOCK();
         return -ENODEV;
     }
+    if (handle->io_error != 0) {
+        int error = handle->io_error;
+        ACMF_UNLOCK();
+        return error;
+    }
 
     acmf_card_t *card = handle->card;
     if (!card->ops || !card->ops->set_hw_config) {
         ACMF_UNLOCK();
         return -ENOTSUP;
+    }
+    if (handle->io_ref_count > 0 || card->io_ref_count > 0) {
+        ACMF_UNLOCK();
+        return -EBUSY;
     }
 
     int ret = card->ops->set_hw_config(card->ctx, cfg);
@@ -708,6 +798,8 @@ int acmf_handle_set_hw_config(acmf_handle_t *handle, const acmf_hw_config_t *cfg
 
 int acmf_handle_reset_output(acmf_handle_t *handle, uint32_t fade_ms)
 {
+    bool refresh_proxy;
+
     if (!s_acmf.initialized || !handle) {
         return -EINVAL;
     }
@@ -717,15 +809,25 @@ int acmf_handle_reset_output(acmf_handle_t *handle, uint32_t fade_ms)
         ACMF_UNLOCK();
         return -ENODEV;
     }
+    if (handle->io_error != 0) {
+        int error = handle->io_error;
+        ACMF_UNLOCK();
+        return error;
+    }
 
     acmf_card_t *card = handle->card;
     if (!card->ops || !card->ops->reset_output) {
         ACMF_UNLOCK();
         return -ENOTSUP;
     }
+    if (handle->io_ref_count > 0 || card->io_ref_count > 0) {
+        ACMF_UNLOCK();
+        return -EBUSY;
+    }
 
     int (*reset_fn)(void *, uint32_t) = card->ops->reset_output;
     void *ctx = card->ctx;
+    handle->io_ref_count++;
     card->io_ref_count++;
     ACMF_UNLOCK();
 
@@ -742,6 +844,11 @@ int acmf_handle_reset_output(acmf_handle_t *handle, uint32_t fade_ms)
     }
     card->io_ref_count--;
     complete_card_io_unlocked(card);
+    handle->io_ref_count--;
+    refresh_proxy = complete_handle_io_unlocked(handle);
+    if (refresh_proxy) {
+        refresh_default_proxies_unlocked();
+    }
     ACMF_UNLOCK();
     return ret;
 }
@@ -752,9 +859,11 @@ int acmf_handle_reset_output(acmf_handle_t *handle, uint32_t fade_ms)
 
 static int acmf_handle_write_internal(acmf_handle_t *handle,
                                        const int16_t *data, int samples,
-                                       bool complete_frame)
+                                       bool complete_frame,
+                                       uint32_t timeout_ms)
 {
     int ret;
+    bool refresh_proxy = false;
 
     if (!s_acmf.initialized || !handle || !data || samples <= 0) {
         return -EINVAL;
@@ -766,12 +875,26 @@ static int acmf_handle_write_internal(acmf_handle_t *handle,
         ACMF_UNLOCK();
         return -ENODEV;
     }
+    if (handle->io_error != 0) {
+        int error = handle->io_error;
+        ACMF_UNLOCK();
+        return error;
+    }
 
     acmf_card_t *card = handle->card;
     if (!card->in_use || !card->ops || !card->ops->write) {
         ACMF_UNLOCK();
         return -ENODEV;
     }
+    if (handle->io_ref_count > 0) {
+        ACMF_UNLOCK();
+        return -EBUSY;
+    }
+
+    /* Keep handle-owned conversion storage alive after dropping the registry
+     * lock for card I/O. close/unregister/proxy refresh defer teardown while
+     * this reference is held. */
+    handle->io_ref_count++;
 
     /* Keep the ACMF lock through conversion.  The card I/O reference below
      * keeps the driver context alive while the blocking write runs unlocked. */
@@ -922,25 +1045,41 @@ static int acmf_handle_write_internal(acmf_handle_t *handle,
         ret = write_fn(ctx, src, src_samples);
     } else {
         int written = 0;
-        uint32_t retry_wait_ms = 0U;
+        bool retry_started = false;
+        uint64_t retry_start_ms = 0U;
         while (written < src_samples) {
             int n = write_fn(ctx, src + written, src_samples - written);
             if (n < 0) {
                 ret = n;
                 break;
             }
-            if (n == 0) {
-                if (retry_wait_ms >= ACMF_FRAME_WRITE_RETRY_TIMEOUT_MS) {
-                    ret = -EAGAIN;
-                    break;
-                }
-                lisa_thread_mdelay(ACMF_FRAME_WRITE_RETRY_DELAY_MS);
-                retry_wait_ms += ACMF_FRAME_WRITE_RETRY_DELAY_MS;
-                continue;
-            }
             if (n > src_samples - written) {
                 ret = -EIO;
                 break;
+            }
+            if (n == 0) {
+                uint64_t now_ms;
+
+                if (timeout_ms == 0U) {
+                    ret = -EAGAIN;
+                    break;
+                }
+
+                now_ms = lisa_os_get_tick_ms();
+                if (!retry_started) {
+                    retry_start_ms = now_ms;
+                    retry_started = true;
+                } else if (now_ms < retry_start_ms ||
+                           now_ms - retry_start_ms >= timeout_ms) {
+                    ret = -EAGAIN;
+                    break;
+                }
+
+                if (lisa_thread_mdelay(1U) != LISA_OK) {
+                    ret = -EAGAIN;
+                    break;
+                }
+                continue;
             }
             written += n;
             ret = written;
@@ -955,6 +1094,11 @@ static int acmf_handle_write_internal(acmf_handle_t *handle,
 write_done:
     if (temp_alloc1) lisa_mem_free(temp_alloc1);
     if (temp_alloc2) lisa_mem_free(temp_alloc2);
+    handle->io_ref_count--;
+    refresh_proxy = complete_handle_io_unlocked(handle);
+    if (refresh_proxy) {
+        refresh_default_proxies_unlocked();
+    }
     ACMF_UNLOCK();
     return ret;
 }
@@ -962,13 +1106,22 @@ write_done:
 int acmf_handle_write_frame(acmf_handle_t *handle, const int16_t *data,
                             int samples)
 {
-    int ret = acmf_handle_write_internal(handle, data, samples, true);
+    return acmf_handle_write_frame_timeout(handle, data, samples,
+                                           ACMF_FRAME_WRITE_RETRY_TIMEOUT_MS);
+}
+
+int acmf_handle_write_frame_timeout(acmf_handle_t *handle,
+                                    const int16_t *data, int samples,
+                                    uint32_t timeout_ms)
+{
+    int ret = acmf_handle_write_internal(handle, data, samples, true,
+                                         timeout_ms);
     return ret < 0 ? ret : 0;
 }
 
 int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples)
 {
-    return acmf_handle_write_internal(handle, data, samples, false);
+    return acmf_handle_write_internal(handle, data, samples, false, 0U);
 }
 
 int acmf_handle_read(acmf_handle_t *handle, int16_t *buf, int samples,
@@ -985,6 +1138,11 @@ int acmf_handle_read(acmf_handle_t *handle, int16_t *buf, int samples,
     if (!handle->in_use || !handle->card) {
         ACMF_UNLOCK();
         return -ENODEV;
+    }
+    if (handle->io_error != 0) {
+        int error = handle->io_error;
+        ACMF_UNLOCK();
+        return error;
     }
 
     acmf_card_t *card = handle->card;
@@ -1182,6 +1340,19 @@ int acmf_test_card_set_capture_direct(acmf_card_t *card,
     }
     return card->ops->set_capture_cb(card->ctx, cb, ctx);
 }
+
+void acmf_test_card_dispatch_capture_direct(acmf_card_t *card,
+                                            const int16_t *data, int samples)
+{
+    acmf_card_capture_event_t event = {
+        .mic_data = data,
+        .mic_samples = samples,
+    };
+
+    if (card != NULL && data != NULL && samples > 0) {
+        card_capture_dispatch(&event, card);
+    }
+}
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -1200,6 +1371,11 @@ int acmf_handle_capture_register(acmf_handle_t *handle, acmf_capture_cb_t cb,
     if (!handle->in_use || !handle->card) {
         ACMF_UNLOCK();
         return -ENODEV;
+    }
+    if (handle->io_error != 0) {
+        int error = handle->io_error;
+        ACMF_UNLOCK();
+        return error;
     }
 
     acmf_card_t *card = handle->card;
@@ -1444,7 +1620,7 @@ static acmf_card_t *find_slot(void)
 static acmf_handle_t *find_handle_slot(void)
 {
     for (int i = 0; i < CONFIG_ACMF_MAX_HANDLES; i++) {
-        if (!s_acmf.handles[i].in_use) {
+        if (!s_acmf.handles[i].in_use && !s_acmf.handles[i].close_pending) {
             return &s_acmf.handles[i];
         }
     }
@@ -1896,6 +2072,56 @@ static void handle_teardown_resampler(acmf_handle_t *h)
     }
 }
 
+/* Must be called with ACMF_LOCK held after the driver has been restored to
+ * the configuration represented by card->caps. */
+static int rebuild_card_handles_unlocked(acmf_card_t *card)
+{
+    int first_error = 0;
+
+    for (acmf_handle_t *h = card->handles; h; h = h->next) {
+        int ret;
+
+        handle_teardown_resampler(h);
+        ret = handle_setup_resampler(h);
+        h->io_error = ret;
+        if (ret != 0 && first_error == 0) {
+            first_error = ret;
+        }
+    }
+    return first_error;
+}
+
+/* Must be called with ACMF_LOCK held. Returns whether a deferred proxy
+ * re-evaluation is needed after the handle's write has completed. */
+static bool complete_handle_io_unlocked(acmf_handle_t *h)
+{
+    bool refresh_proxy = false;
+
+    if (h == NULL || h->io_ref_count != 0) {
+        return false;
+    }
+
+    if (h->teardown_pending) {
+        handle_teardown_resampler(h);
+        h->teardown_pending = false;
+    }
+    if (h->close_pending) {
+        memset(h, 0, sizeof(*h));
+        return false;
+    }
+
+    refresh_proxy = h->proxy_refresh_pending;
+    h->proxy_refresh_pending = false;
+    return refresh_proxy;
+}
+
+/* Must be called with ACMF_LOCK held. */
+static void defer_handle_teardown_unlocked(acmf_handle_t *h)
+{
+    h->teardown_pending = true;
+    (void)complete_handle_io_unlocked(h);
+}
+
 static void link_handle(acmf_card_t *card, acmf_handle_t *h)
 {
     h->next = card->handles;
@@ -1974,8 +2200,9 @@ static void card_capture_dispatch(const acmf_card_capture_event_t *card_event, v
     } snap[CONFIG_ACMF_MAX_HANDLES];
     int snap_count = 0;
 
-    for (acmf_handle_t *h = card->handles; h && snap_count < CONFIG_ACMF_MAX_HANDLES; h = h->next) {
-        if (h->capture_cb) {
+    for (acmf_handle_t *h = card->handles;
+         h && snap_count < CONFIG_ACMF_MAX_HANDLES; h = h->next) {
+        if (h->capture_cb && h->io_error == 0) {
             snap[snap_count].cb = h->capture_cb;
             snap[snap_count].user_data = h->capture_user_data;
             snap[snap_count].rs = h->capture_resampler;
@@ -2075,6 +2302,11 @@ static void refresh_default_proxies_unlocked(void)
             continue;
         }
 
+        if (h->io_ref_count > 0) {
+            h->proxy_refresh_pending = true;
+            continue;
+        }
+
         acmf_card_t *new_card = resolve_default_unlocked(h->required_caps);
         if (new_card == h->card) {
             continue; /* best card unchanged */
@@ -2108,6 +2340,10 @@ static void refresh_default_proxies_unlocked(void)
             candidate.capture_resample_buf_samples = 0;
             candidate.capture_channel_buf = NULL;
             candidate.capture_channel_buf_samples = 0;
+            candidate.io_ref_count = 0;
+            candidate.teardown_pending = false;
+            candidate.close_pending = false;
+            candidate.proxy_refresh_pending = false;
 
             ret = open_card(new_card);
             if (ret == 0) {

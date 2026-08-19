@@ -303,7 +303,9 @@ static void on_vintf_open_complete(bt_audio_format_t format,
 
     LISA_LOGI(TAG, "vintf opened: rate=%u ch=%u", format.sample_rate, format.channels);
     if (callback != NULL) {
+        acmf_bt_callback_enter();
         callback(generation, 0, user_data);
+        acmf_bt_callback_exit();
     }
 }
 
@@ -600,9 +602,11 @@ static void bt_close_profile(struct bt_ctx *c)
     }
 }
 
-static int bt_sync_profile(struct bt_ctx *c)
+static int bt_sync_profile_target(struct bt_ctx *c, int target_profile)
 {
-    int target_profile = bt_current_profile();
+    acmf_card_capture_cb_t capture_cb;
+    void *capture_arg;
+    int ret;
 
     if (!c) {
         return -EINVAL;
@@ -629,8 +633,18 @@ static int bt_sync_profile(struct bt_ctx *c)
               c->profile == ACMF_BT_PROFILE_HFP ? "HFP" : "A2DP",
               target_profile == ACMF_BT_PROFILE_HFP ? "HFP" : "A2DP");
 
+    capture_cb = c->capture_cb;
+    capture_arg = c->capture_arg;
     bt_close_profile(c);
-    return bt_open_profile(c, target_profile);
+    ret = bt_open_profile(c, target_profile);
+    c->capture_cb = capture_cb;
+    c->capture_arg = capture_arg;
+    return ret;
+}
+
+static int bt_sync_profile(struct bt_ctx *c)
+{
+    return bt_sync_profile_target(c, bt_current_profile());
 }
 
 static int bt_open(void *ctx)
@@ -768,7 +782,7 @@ static int bt_get_hw_config(void *ctx, acmf_hw_config_t *cfg)
         return -EINVAL;
     }
 
-    ret = bt_sync_profile(c);
+    ret = bt_sync_profile_target(c, acmf_bt_get_profile_for_reconfigure());
     if (ret != 0) {
         return ret;
     }

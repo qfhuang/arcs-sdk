@@ -1,11 +1,14 @@
 #include <errno.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "acmf.h"
+#include "acmf_test_support.h"
 #include "fake_card.h"
 #include "fake_runtime.h"
+#include "lisa_thread.h"
 #include "unity.h"
 
 static const acmf_config_t s_mono_16k = {
@@ -13,6 +16,261 @@ static const acmf_config_t s_mono_16k = {
     .channels = 1,
     .bits_per_sample = 16,
 };
+
+#define SCRIPTED_OUTPUT_MAX_RESULTS 8
+#define SCRIPTED_OUTPUT_MAX_SAMPLES 32
+
+typedef struct {
+    uint32_t sample_rate;
+    uint8_t channels;
+    int results[SCRIPTED_OUTPUT_MAX_RESULTS];
+    uint32_t result_delay_ms[SCRIPTED_OUTPUT_MAX_RESULTS];
+    int result_count;
+    int call_count;
+    int16_t written[SCRIPTED_OUTPUT_MAX_SAMPLES];
+    int written_samples;
+    bool synchronize_writes;
+    bool first_zero_seen;
+    bool allow_second_write;
+    bool require_tracked_data;
+    bool data_was_tracked;
+    int set_hw_config_calls;
+    int set_hw_config_result;
+    int reset_output_calls;
+    int reset_output_result;
+    pthread_mutex_t sync_mutex;
+    pthread_cond_t sync_cond;
+} scripted_output_card_t;
+
+static int scripted_output_open(void *ctx)
+{
+    (void)ctx;
+    return 0;
+}
+
+static void scripted_output_close(void *ctx)
+{
+    (void)ctx;
+}
+
+static int scripted_output_get_hw_config(void *ctx, acmf_hw_config_t *cfg)
+{
+    scripted_output_card_t *card = ctx;
+
+    *cfg = (acmf_hw_config_t){
+        .sample_rate = card->sample_rate,
+        .channels = card->channels,
+        .bits_per_sample = 16,
+    };
+    return 0;
+}
+
+static int scripted_output_write(void *ctx, const int16_t *data, int samples)
+{
+    scripted_output_card_t *card = ctx;
+    int call_index;
+    int result;
+    uint32_t delay_ms;
+
+    if (card->call_count >= card->result_count) {
+        return -EIO;
+    }
+
+    call_index = card->call_count;
+    result = card->results[call_index];
+    delay_ms = card->result_delay_ms[call_index];
+    card->call_count++;
+
+    if (card->synchronize_writes) {
+        pthread_mutex_lock(&card->sync_mutex);
+        if (call_index == 0) {
+            card->first_zero_seen = true;
+            pthread_cond_broadcast(&card->sync_cond);
+        } else if (call_index == 1) {
+            while (!card->allow_second_write) {
+                pthread_cond_wait(&card->sync_cond, &card->sync_mutex);
+            }
+        }
+        pthread_mutex_unlock(&card->sync_mutex);
+    }
+
+    if (delay_ms > 0U && lisa_thread_mdelay(delay_ms) != LISA_OK) {
+        return -EAGAIN;
+    }
+    if (result > 0 && card->require_tracked_data) {
+        card->data_was_tracked = fake_runtime_is_allocation_tracked(data);
+        if (!card->data_was_tracked) {
+            return -EIO;
+        }
+    }
+    if (result > 0 && result <= samples &&
+        result <= SCRIPTED_OUTPUT_MAX_SAMPLES - card->written_samples) {
+        memcpy(card->written + card->written_samples, data,
+               (size_t)result * sizeof(*data));
+        card->written_samples += result;
+    }
+    return result;
+}
+
+static int scripted_output_set_hw_config(void *ctx, const acmf_hw_config_t *cfg)
+{
+    scripted_output_card_t *card = ctx;
+
+    card->set_hw_config_calls++;
+    if (card->set_hw_config_result != 0) {
+        return card->set_hw_config_result;
+    }
+    card->sample_rate = cfg->sample_rate;
+    card->channels = cfg->channels;
+    return 0;
+}
+
+static int scripted_output_reset_output(void *ctx, uint32_t fade_ms)
+{
+    scripted_output_card_t *card = ctx;
+
+    (void)fade_ms;
+    card->reset_output_calls++;
+    return card->reset_output_result;
+}
+
+static const acmf_ops_t s_scripted_output_ops = {
+    .open = scripted_output_open,
+    .close = scripted_output_close,
+    .write = scripted_output_write,
+    .get_hw_config = scripted_output_get_hw_config,
+    .set_hw_config = scripted_output_set_hw_config,
+    .reset_output = scripted_output_reset_output,
+};
+
+typedef struct {
+    acmf_handle_t *handle;
+    const int16_t *data;
+    int samples;
+    int result;
+    pthread_mutex_t *start_mutex;
+    pthread_cond_t *start_cond;
+    bool *started;
+    pthread_mutex_t *result_mutex;
+    pthread_cond_t *result_cond;
+    bool *finished;
+} frame_write_thread_t;
+
+typedef struct {
+    acmf_handle_t *handle;
+    int result;
+    pthread_mutex_t *start_mutex;
+    pthread_cond_t *start_cond;
+    bool *started;
+    pthread_mutex_t *result_mutex;
+    pthread_cond_t *result_cond;
+    bool *finished;
+} reset_output_thread_t;
+
+static void *write_frame_timeout_thread(void *arg)
+{
+    frame_write_thread_t *request = arg;
+
+    if (request->start_mutex != NULL && request->start_cond != NULL &&
+        request->started != NULL) {
+        pthread_mutex_lock(request->start_mutex);
+        *request->started = true;
+        pthread_cond_broadcast(request->start_cond);
+        pthread_mutex_unlock(request->start_mutex);
+    }
+    request->result = acmf_handle_write_frame_timeout(
+        request->handle, request->data, request->samples, 20U);
+    if (request->result_mutex != NULL && request->result_cond != NULL &&
+        request->finished != NULL) {
+        pthread_mutex_lock(request->result_mutex);
+        *request->finished = true;
+        pthread_cond_broadcast(request->result_cond);
+        pthread_mutex_unlock(request->result_mutex);
+    }
+    return NULL;
+}
+
+static void *reset_output_thread(void *arg)
+{
+    reset_output_thread_t *request = arg;
+
+    pthread_mutex_lock(request->start_mutex);
+    *request->started = true;
+    pthread_cond_broadcast(request->start_cond);
+    pthread_mutex_unlock(request->start_mutex);
+    request->result = acmf_handle_reset_output(request->handle, 1U);
+    if (request->result_mutex != NULL && request->result_cond != NULL &&
+        request->finished != NULL) {
+        pthread_mutex_lock(request->result_mutex);
+        *request->finished = true;
+        pthread_cond_broadcast(request->result_cond);
+        pthread_mutex_unlock(request->result_mutex);
+    }
+    return NULL;
+}
+
+static bool scripted_output_first_zero_seen(void *ctx)
+{
+    scripted_output_card_t *card = ctx;
+    bool seen;
+
+    pthread_mutex_lock(&card->sync_mutex);
+    seen = card->first_zero_seen;
+    pthread_mutex_unlock(&card->sync_mutex);
+    return seen;
+}
+
+static void scripted_output_release_second_write(scripted_output_card_t *card)
+{
+    pthread_mutex_lock(&card->sync_mutex);
+    card->allow_second_write = true;
+    pthread_cond_broadcast(&card->sync_cond);
+    pthread_mutex_unlock(&card->sync_mutex);
+}
+
+static bool frame_write_thread_started(void *ctx)
+{
+    frame_write_thread_t *request = ctx;
+    bool started;
+
+    pthread_mutex_lock(request->start_mutex);
+    started = *request->started;
+    pthread_mutex_unlock(request->start_mutex);
+    return started;
+}
+
+static bool reset_output_thread_started(void *ctx)
+{
+    reset_output_thread_t *request = ctx;
+    bool started;
+
+    pthread_mutex_lock(request->start_mutex);
+    started = *request->started;
+    pthread_mutex_unlock(request->start_mutex);
+    return started;
+}
+
+static bool frame_write_thread_finished(void *ctx)
+{
+    frame_write_thread_t *request = ctx;
+    bool finished;
+
+    pthread_mutex_lock(request->result_mutex);
+    finished = *request->finished;
+    pthread_mutex_unlock(request->result_mutex);
+    return finished;
+}
+
+static bool reset_output_thread_finished(void *ctx)
+{
+    reset_output_thread_t *request = ctx;
+    bool finished;
+
+    pthread_mutex_lock(request->result_mutex);
+    finished = *request->finished;
+    pthread_mutex_unlock(request->result_mutex);
+    return finished;
+}
 
 static void noop_capture(const acmf_capture_event_t *event, void *user_data)
 {
@@ -246,6 +504,21 @@ static void cleanup_card(acmf_card_t *card, fake_card_t *fake)
         TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
     }
     TEST_ASSERT_TRUE(tracked_fake_deinit(fake));
+}
+
+static acmf_card_t *register_scripted_output_card(scripted_output_card_t *fake,
+                                                   const char *name,
+                                                   uint32_t sample_rate,
+                                                   uint8_t channels)
+{
+    acmf_card_t *card;
+
+    fake->sample_rate = sample_rate;
+    fake->channels = channels;
+    card = tracked_card_register(name, ACMF_CAP_OUTPUT, 0, 0,
+                                 &s_scripted_output_ops, fake);
+    TEST_ASSERT_NOT_NULL(card);
+    return card;
 }
 
 void test_acmf_init_reports_mutex_allocation_failure(void)
@@ -904,6 +1177,449 @@ void test_acmf_write_frame_waits_for_transient_card_backpressure(void)
     TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
 }
 
+void test_acmf_write_frame_timeout_zero_returns_eagain_after_one_zero(void)
+{
+    static const int16_t input[] = {1, 2};
+    scripted_output_card_t fake = {
+        .results = {0, 0},
+        .result_count = 2,
+    };
+    acmf_card_t *card = register_scripted_output_card(
+        &fake, "frame-timeout-zero", 16000U, 1U);
+    acmf_handle_t *handle = tracked_handle_open(
+        "frame-timeout-zero", ACMF_CAP_OUTPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(-EAGAIN,
+                          acmf_handle_write_frame_timeout(handle, input, 2, 0U));
+    TEST_ASSERT_EQUAL_INT(1, fake.call_count);
+    TEST_ASSERT_EQUAL_INT(0, fake.written_samples);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
+}
+
+void test_acmf_write_frame_timeout_defers_close_until_retry_finishes(void)
+{
+    static const int16_t input[] = {2, 4, 6, 8};
+    static const int16_t expected[] = {3, 7};
+    scripted_output_card_t fake = {
+        .results = {0, 2},
+        .result_count = 2,
+        .synchronize_writes = true,
+        .require_tracked_data = true,
+    };
+    acmf_config_t user = s_mono_16k;
+    frame_write_thread_t request;
+    pthread_t thread;
+    bool saw_zero;
+    bool handle_closed = false;
+    acmf_card_t *card = register_scripted_output_card(
+        &fake, "frame-timeout-close", 8000U, 1U);
+    acmf_handle_t *handle = tracked_handle_open(
+        "frame-timeout-close", ACMF_CAP_OUTPUT, &user);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0, pthread_mutex_init(&fake.sync_mutex, NULL));
+    TEST_ASSERT_EQUAL_INT(0, pthread_cond_init(&fake.sync_cond, NULL));
+
+    request = (frame_write_thread_t){
+        .handle = handle,
+        .data = input,
+        .samples = (int)(sizeof(input) / sizeof(input[0])),
+        .result = -EIO,
+    };
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&thread, NULL,
+                                             write_frame_timeout_thread,
+                                             &request));
+
+    saw_zero = acmf_test_wait_until(scripted_output_first_zero_seen, &fake,
+                                    1000U);
+    if (saw_zero) {
+        handle_closed = tracked_handle_close(handle) == 0;
+    }
+    scripted_output_release_second_write(&fake);
+    TEST_ASSERT_EQUAL_INT(0, pthread_join(thread, NULL));
+
+    if (!handle_closed) {
+        (void)tracked_handle_close(handle);
+    }
+    TEST_ASSERT_TRUE(saw_zero);
+    TEST_ASSERT_TRUE(handle_closed);
+    TEST_ASSERT_EQUAL_INT(0, request.result);
+    TEST_ASSERT_TRUE(fake.data_was_tracked);
+    TEST_ASSERT_EQUAL_INT(2, fake.written_samples);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, fake.written, 2);
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
+    TEST_ASSERT_EQUAL_INT(0, pthread_cond_destroy(&fake.sync_cond));
+    TEST_ASSERT_EQUAL_INT(0, pthread_mutex_destroy(&fake.sync_mutex));
+}
+
+void test_acmf_card_update_caps_rejects_closed_handle_active_write(void)
+{
+    static const int16_t input[] = {2, 4, 6, 8};
+    static const int16_t expected[] = {3, 7, 3, 7};
+    scripted_output_card_t fake = {
+        .results = {0, 2, 2},
+        .result_count = 3,
+        .synchronize_writes = true,
+        .require_tracked_data = true,
+    };
+    acmf_config_t user = s_mono_16k;
+    frame_write_thread_t request;
+    pthread_t thread;
+    bool saw_zero;
+    bool first_closed = false;
+    int update_result;
+    int allocation_attempts;
+    acmf_cap_t caps_after;
+    acmf_card_t *card = register_scripted_output_card(
+        &fake, "frame-timeout-caps-close", 8000U, 1U);
+    acmf_handle_t *first = tracked_handle_open(
+        "frame-timeout-caps-close", ACMF_CAP_OUTPUT, &user);
+    acmf_handle_t *second = tracked_handle_open(
+        "frame-timeout-caps-close", ACMF_CAP_OUTPUT, &user);
+
+    TEST_ASSERT_NOT_NULL(first);
+    TEST_ASSERT_NOT_NULL(second);
+    TEST_ASSERT_EQUAL_INT(0, pthread_mutex_init(&fake.sync_mutex, NULL));
+    TEST_ASSERT_EQUAL_INT(0, pthread_cond_init(&fake.sync_cond, NULL));
+
+    request = (frame_write_thread_t){
+        .handle = first,
+        .data = input,
+        .samples = (int)(sizeof(input) / sizeof(input[0])),
+        .result = -EIO,
+    };
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&thread, NULL,
+                                             write_frame_timeout_thread,
+                                             &request));
+    saw_zero = acmf_test_wait_until(scripted_output_first_zero_seen, &fake,
+                                    1000U);
+    if (saw_zero) {
+        first_closed = tracked_handle_close(first) == 0;
+    }
+
+    fake_runtime_fail_allocation(1);
+    update_result = saw_zero && first_closed
+                        ? acmf_card_update_caps(card, ACMF_CAP_INPUT)
+                        : -EIO;
+    allocation_attempts = g_fake_runtime.allocation_attempts;
+    fake_runtime_fail_allocation(-1);
+
+    scripted_output_release_second_write(&fake);
+    TEST_ASSERT_EQUAL_INT(0, pthread_join(thread, NULL));
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_write_frame(second, input, 4));
+    caps_after = acmf_card_get_caps(card);
+
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(second));
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
+    TEST_ASSERT_EQUAL_INT(0, pthread_cond_destroy(&fake.sync_cond));
+    TEST_ASSERT_EQUAL_INT(0, pthread_mutex_destroy(&fake.sync_mutex));
+
+    TEST_ASSERT_TRUE(saw_zero);
+    TEST_ASSERT_TRUE(first_closed);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, update_result);
+    TEST_ASSERT_EQUAL_INT(0, allocation_attempts);
+    TEST_ASSERT_EQUAL_UINT32(ACMF_CAP_OUTPUT, caps_after);
+    TEST_ASSERT_EQUAL_INT(0, request.result);
+    TEST_ASSERT_TRUE(fake.data_was_tracked);
+    TEST_ASSERT_EQUAL_INT(4, fake.written_samples);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, fake.written, 4);
+}
+
+void test_acmf_write_frame_timeout_rejects_concurrent_handle_operations(void)
+{
+    static const int16_t first_input[] = {2, 4, 6, 8};
+    static const int16_t second_input[] = {20, 40, 60, 80};
+    static const int16_t expected[] = {3, 7};
+    acmf_config_t user = s_mono_16k;
+    acmf_hw_config_t config = {
+        .sample_rate = 8000,
+        .channels = 1,
+        .bits_per_sample = 16,
+    };
+
+    for (int iteration = 0; iteration < 30; iteration++) {
+        scripted_output_card_t fake = {
+            .results = {0, 2},
+            .result_count = 2,
+            .synchronize_writes = true,
+            .require_tracked_data = true,
+        };
+        frame_write_thread_t first = {
+            .data = first_input,
+            .samples = (int)(sizeof(first_input) / sizeof(first_input[0])),
+            .result = -EIO,
+        };
+        frame_write_thread_t second = {
+            .data = second_input,
+            .samples = (int)(sizeof(second_input) / sizeof(second_input[0])),
+            .result = -EIO,
+        };
+        reset_output_thread_t reset = {
+            .result = -EIO,
+        };
+        pthread_t first_thread;
+        pthread_t second_thread;
+        pthread_t reset_thread;
+        pthread_mutex_t second_start_mutex;
+        pthread_cond_t second_start_cond;
+        pthread_mutex_t reset_start_mutex;
+        pthread_cond_t reset_start_cond;
+        pthread_mutex_t result_mutex;
+        pthread_cond_t result_cond;
+        bool second_started = false;
+        bool reset_started = false;
+        bool second_finished = false;
+        bool reset_finished = false;
+        bool saw_zero;
+        bool saw_second_start;
+        bool saw_reset_start;
+        bool saw_second_finish;
+        bool saw_reset_finish;
+        int update_result;
+        int set_result;
+        int set_calls_during_write;
+        int reset_calls_during_write;
+        int post_set_result;
+        int post_reset_result;
+        acmf_card_t *card = register_scripted_output_card(
+            &fake, "frame-timeout-concurrent", 8000U, 1U);
+        acmf_handle_t *handle = tracked_handle_open(
+            "frame-timeout-concurrent", ACMF_CAP_OUTPUT, &user);
+
+        TEST_ASSERT_NOT_NULL(handle);
+        TEST_ASSERT_EQUAL_INT(0, pthread_mutex_init(&fake.sync_mutex, NULL));
+        TEST_ASSERT_EQUAL_INT(0, pthread_cond_init(&fake.sync_cond, NULL));
+        TEST_ASSERT_EQUAL_INT(0, pthread_mutex_init(&second_start_mutex, NULL));
+        TEST_ASSERT_EQUAL_INT(0, pthread_cond_init(&second_start_cond, NULL));
+        TEST_ASSERT_EQUAL_INT(0, pthread_mutex_init(&reset_start_mutex, NULL));
+        TEST_ASSERT_EQUAL_INT(0, pthread_cond_init(&reset_start_cond, NULL));
+        TEST_ASSERT_EQUAL_INT(0, pthread_mutex_init(&result_mutex, NULL));
+        TEST_ASSERT_EQUAL_INT(0, pthread_cond_init(&result_cond, NULL));
+
+        first.handle = handle;
+        TEST_ASSERT_EQUAL_INT(0, pthread_create(&first_thread, NULL,
+                                                 write_frame_timeout_thread,
+                                                 &first));
+        saw_zero = acmf_test_wait_until(scripted_output_first_zero_seen, &fake,
+                                        1000U);
+        update_result = saw_zero ? acmf_card_update_caps(card, ACMF_CAP_OUTPUT)
+                                 : -EIO;
+        set_result = saw_zero ? acmf_handle_set_hw_config(handle, &config) : -EIO;
+
+        reset.handle = handle;
+        reset.start_mutex = &reset_start_mutex;
+        reset.start_cond = &reset_start_cond;
+        reset.started = &reset_started;
+        reset.result_mutex = &result_mutex;
+        reset.result_cond = &result_cond;
+        reset.finished = &reset_finished;
+        TEST_ASSERT_EQUAL_INT(0, pthread_create(&reset_thread, NULL,
+                                                 reset_output_thread, &reset));
+        saw_reset_start = acmf_test_wait_until(reset_output_thread_started,
+                                               &reset, 1000U);
+
+        second.handle = handle;
+        second.start_mutex = &second_start_mutex;
+        second.start_cond = &second_start_cond;
+        second.started = &second_started;
+        second.result_mutex = &result_mutex;
+        second.result_cond = &result_cond;
+        second.finished = &second_finished;
+        TEST_ASSERT_EQUAL_INT(0, pthread_create(&second_thread, NULL,
+                                                 write_frame_timeout_thread,
+                                                 &second));
+        saw_second_start = acmf_test_wait_until(frame_write_thread_started,
+                                                &second, 1000U);
+        saw_second_finish = acmf_test_wait_until(frame_write_thread_finished,
+                                                 &second, 1000U);
+        saw_reset_finish = acmf_test_wait_until(reset_output_thread_finished,
+                                                &reset, 1000U);
+        TEST_ASSERT_TRUE(saw_second_finish);
+        TEST_ASSERT_TRUE(saw_reset_finish);
+        TEST_ASSERT_EQUAL_INT(-EBUSY, second.result);
+        TEST_ASSERT_EQUAL_INT(-EBUSY, reset.result);
+        scripted_output_release_second_write(&fake);
+        TEST_ASSERT_EQUAL_INT(0, pthread_join(first_thread, NULL));
+        TEST_ASSERT_EQUAL_INT(0, pthread_join(second_thread, NULL));
+        TEST_ASSERT_EQUAL_INT(0, pthread_join(reset_thread, NULL));
+
+        set_calls_during_write = fake.set_hw_config_calls;
+        reset_calls_during_write = fake.reset_output_calls;
+        post_set_result = acmf_handle_set_hw_config(handle, &config);
+        post_reset_result = acmf_handle_reset_output(handle, 1U);
+
+        TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+        TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
+        TEST_ASSERT_EQUAL_INT(0, pthread_cond_destroy(&second_start_cond));
+        TEST_ASSERT_EQUAL_INT(0, pthread_mutex_destroy(&second_start_mutex));
+        TEST_ASSERT_EQUAL_INT(0, pthread_cond_destroy(&reset_start_cond));
+        TEST_ASSERT_EQUAL_INT(0, pthread_mutex_destroy(&reset_start_mutex));
+        TEST_ASSERT_EQUAL_INT(0, pthread_cond_destroy(&result_cond));
+        TEST_ASSERT_EQUAL_INT(0, pthread_mutex_destroy(&result_mutex));
+        TEST_ASSERT_EQUAL_INT(0, pthread_cond_destroy(&fake.sync_cond));
+        TEST_ASSERT_EQUAL_INT(0, pthread_mutex_destroy(&fake.sync_mutex));
+
+        TEST_ASSERT_TRUE(saw_zero);
+        TEST_ASSERT_TRUE(saw_second_start);
+        TEST_ASSERT_TRUE(saw_reset_start);
+        TEST_ASSERT_EQUAL_INT(-EBUSY, update_result);
+        TEST_ASSERT_EQUAL_INT(-EBUSY, set_result);
+        TEST_ASSERT_EQUAL_INT(-EBUSY, reset.result);
+        TEST_ASSERT_EQUAL_INT(0, set_calls_during_write);
+        TEST_ASSERT_EQUAL_INT(0, reset_calls_during_write);
+        TEST_ASSERT_EQUAL_INT(0, post_set_result);
+        TEST_ASSERT_EQUAL_INT(0, post_reset_result);
+        TEST_ASSERT_EQUAL_INT(1, fake.set_hw_config_calls);
+        TEST_ASSERT_EQUAL_INT(1, fake.reset_output_calls);
+        TEST_ASSERT_EQUAL_INT(0, first.result);
+        TEST_ASSERT_EQUAL_INT(-EBUSY, second.result);
+        TEST_ASSERT_TRUE(fake.data_was_tracked);
+        TEST_ASSERT_EQUAL_INT(2, fake.written_samples);
+        TEST_ASSERT_EQUAL_INT16_ARRAY(expected, fake.written, 2);
+    }
+}
+
+void test_acmf_write_frame_timeout_retries_zero_until_complete(void)
+{
+    static const int16_t input[] = {1, 2};
+    scripted_output_card_t fake = {
+        .results = {0, 2},
+        .result_count = 2,
+    };
+    acmf_card_t *card = register_scripted_output_card(
+        &fake, "frame-timeout-retry", 16000U, 1U);
+    acmf_handle_t *handle = tracked_handle_open(
+        "frame-timeout-retry", ACMF_CAP_OUTPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0,
+                          acmf_handle_write_frame_timeout(handle, input, 2, 20U));
+    TEST_ASSERT_EQUAL_INT(2, fake.call_count);
+    TEST_ASSERT_EQUAL_INT(2, fake.written_samples);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(input, fake.written, 2);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
+}
+
+void test_acmf_write_frame_timeout_keeps_partial_write_offset(void)
+{
+    static const int16_t input[] = {1, 2, 3, 4};
+    scripted_output_card_t fake = {
+        .results = {2, 0, 2},
+        .result_count = 3,
+    };
+    acmf_card_t *card = register_scripted_output_card(
+        &fake, "frame-timeout-partial", 16000U, 1U);
+    acmf_handle_t *handle = tracked_handle_open(
+        "frame-timeout-partial", ACMF_CAP_OUTPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0,
+                          acmf_handle_write_frame_timeout(handle, input, 4, 20U));
+    TEST_ASSERT_EQUAL_INT(3, fake.call_count);
+    TEST_ASSERT_EQUAL_INT(4, fake.written_samples);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(input, fake.written, 4);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
+}
+
+void test_acmf_write_frame_timeout_expires_after_continuous_zero(void)
+{
+    static const int16_t input[] = {1};
+    scripted_output_card_t fake = {
+        .results = {0, 0, 0, 0, 0, 0, 0, 0},
+        .result_count = 8,
+    };
+    acmf_card_t *card = register_scripted_output_card(
+        &fake, "frame-timeout-expire", 16000U, 1U);
+    acmf_handle_t *handle = tracked_handle_open(
+        "frame-timeout-expire", ACMF_CAP_OUTPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(-EAGAIN,
+                          acmf_handle_write_frame_timeout(handle, input, 1, 2U));
+    TEST_ASSERT_GREATER_THAN(1, fake.call_count);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
+}
+
+void test_acmf_write_frame_timeout_progress_does_not_reset_deadline(void)
+{
+    static const int16_t input[] = {1, 2};
+    scripted_output_card_t fake = {
+        .results = {0, 1, 0, 1},
+        .result_delay_ms = {0U, 3U, 0U, 0U},
+        .result_count = 4,
+    };
+    acmf_card_t *card = register_scripted_output_card(
+        &fake, "frame-timeout-deadline", 16000U, 1U);
+    acmf_handle_t *handle = tracked_handle_open(
+        "frame-timeout-deadline", ACMF_CAP_OUTPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(-EAGAIN,
+                          acmf_handle_write_frame_timeout(handle, input, 2, 2U));
+    TEST_ASSERT_EQUAL_INT(3, fake.call_count);
+    TEST_ASSERT_EQUAL_INT(1, fake.written_samples);
+    TEST_ASSERT_EQUAL_INT16(1, fake.written[0]);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
+}
+
+void test_acmf_write_frame_timeout_propagates_card_error(void)
+{
+    static const int16_t input[] = {1};
+    scripted_output_card_t fake = {
+        .results = {-EIO, 1},
+        .result_count = 2,
+    };
+    acmf_card_t *card = register_scripted_output_card(
+        &fake, "frame-timeout-error", 16000U, 1U);
+    acmf_handle_t *handle = tracked_handle_open(
+        "frame-timeout-error", ACMF_CAP_OUTPUT, &s_mono_16k);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(-EIO,
+                          acmf_handle_write_frame_timeout(handle, input, 1, 20U));
+    TEST_ASSERT_EQUAL_INT(1, fake.call_count);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
+}
+
+void test_acmf_write_frame_timeout_retries_resampled_frame_once(void)
+{
+    static const int16_t input[] = {
+        2, 4, 6, 8, 10, 12,
+        14, 16, 18, 20, 22, 24,
+    };
+    static const int16_t expected[] = {7, 19};
+    scripted_output_card_t fake = {
+        .results = {0, 2},
+        .result_count = 2,
+    };
+    acmf_config_t user = {
+        .sample_rate = 48000,
+        .channels = 2,
+        .bits_per_sample = 16,
+    };
+    acmf_card_t *card = register_scripted_output_card(
+        &fake, "frame-timeout-resample", 16000U, 1U);
+    acmf_handle_t *handle = tracked_handle_open(
+        "frame-timeout-resample", ACMF_CAP_OUTPUT, &user);
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_write_frame_timeout(
+                                 handle, input,
+                                 (int)(sizeof(input) / sizeof(input[0])), 20U));
+    TEST_ASSERT_EQUAL_INT(2, fake.call_count);
+    TEST_ASSERT_EQUAL_INT(2, fake.written_samples);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, fake.written, 2);
+    TEST_ASSERT_EQUAL_INT(0, tracked_handle_close(handle));
+    TEST_ASSERT_EQUAL_INT(0, tracked_card_unregister(card));
+}
+
 void test_acmf_output_only_rate_conversion_avoids_input_allocations(void)
 {
     static fake_card_t fake = {0};
@@ -1354,6 +2070,16 @@ void run_acmf_core_tests(void)
     RUN_TEST(test_acmf_write_frame_downmixes_and_downsamples_48k_stereo_to_16k_mono);
     RUN_TEST(test_acmf_write_frame_handles_partial_card_writes);
     RUN_TEST(test_acmf_write_frame_waits_for_transient_card_backpressure);
+    RUN_TEST(test_acmf_write_frame_timeout_zero_returns_eagain_after_one_zero);
+    RUN_TEST(test_acmf_write_frame_timeout_defers_close_until_retry_finishes);
+    RUN_TEST(test_acmf_card_update_caps_rejects_closed_handle_active_write);
+    RUN_TEST(test_acmf_write_frame_timeout_rejects_concurrent_handle_operations);
+    RUN_TEST(test_acmf_write_frame_timeout_retries_zero_until_complete);
+    RUN_TEST(test_acmf_write_frame_timeout_keeps_partial_write_offset);
+    RUN_TEST(test_acmf_write_frame_timeout_expires_after_continuous_zero);
+    RUN_TEST(test_acmf_write_frame_timeout_progress_does_not_reset_deadline);
+    RUN_TEST(test_acmf_write_frame_timeout_propagates_card_error);
+    RUN_TEST(test_acmf_write_frame_timeout_retries_resampled_frame_once);
     RUN_TEST(test_acmf_output_only_rate_conversion_avoids_input_allocations);
     RUN_TEST(test_acmf_output_only_ignores_absent_capture_allocation_slot);
     RUN_TEST(test_acmf_input_capture_buffer_allocation_failure_fails_open);

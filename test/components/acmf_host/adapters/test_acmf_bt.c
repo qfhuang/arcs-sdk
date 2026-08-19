@@ -20,6 +20,13 @@ typedef struct {
     acmf_card_t *card;
     acmf_cap_t old_caps;
     acmf_cap_t new_caps;
+    bool observe_profile;
+    int observed_profile;
+    int reenter_result;
+    bool register_card;
+    int register_result;
+    bool unregister_card;
+    int unregister_result;
 } bt_caps_fixture_t;
 
 typedef struct {
@@ -27,6 +34,11 @@ typedef struct {
     uint32_t generation;
     int status;
     void *user_data;
+    bool reenter_lifecycle;
+    int profile_result;
+    int profile_caps_result;
+    int register_result;
+    int unregister_result;
 } bt_prepare_fixture_t;
 
 static bt_caps_fixture_t s_caps_fixture;
@@ -34,6 +46,8 @@ static bt_prepare_fixture_t s_prepare_fixture;
 static unsigned int s_route_lost_calls;
 static int s_route_lost_status;
 static void *s_route_lost_user_data;
+static bool s_route_lost_reenter_profile;
+static int s_route_lost_reenter_result;
 static fake_card_t s_default_input_card;
 static fake_card_t s_duplicate_card;
 static const acmf_config_t s_hfp_format = {8000, 1, 16};
@@ -69,6 +83,17 @@ static void caps_changed(acmf_card_t *card, acmf_cap_t old_caps,
     s_caps_fixture.card = card;
     s_caps_fixture.old_caps = old_caps;
     s_caps_fixture.new_caps = new_caps;
+    if (s_caps_fixture.observe_profile) {
+        s_caps_fixture.observed_profile = acmf_bt_get_profile();
+        s_caps_fixture.reenter_result =
+            acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP);
+    }
+    if (s_caps_fixture.unregister_card) {
+        s_caps_fixture.unregister_result = acmf_bt_unregister();
+    }
+    if (s_caps_fixture.register_card) {
+        s_caps_fixture.register_result = acmf_bt_register();
+    }
 }
 
 static void prepare_complete(uint32_t generation, int status, void *user_data)
@@ -77,6 +102,13 @@ static void prepare_complete(uint32_t generation, int status, void *user_data)
     s_prepare_fixture.generation = generation;
     s_prepare_fixture.status = status;
     s_prepare_fixture.user_data = user_data;
+    if (s_prepare_fixture.reenter_lifecycle) {
+        s_prepare_fixture.profile_result =
+            acmf_bt_set_profile(ACMF_BT_PROFILE_HFP);
+        s_prepare_fixture.profile_caps_result = acmf_bt_set_profile_caps(0U);
+        s_prepare_fixture.register_result = acmf_bt_register();
+        s_prepare_fixture.unregister_result = acmf_bt_unregister();
+    }
 }
 
 static void route_lost(int status, void *user_data)
@@ -84,6 +116,10 @@ static void route_lost(int status, void *user_data)
     s_route_lost_calls++;
     s_route_lost_status = status;
     s_route_lost_user_data = user_data;
+    if (s_route_lost_reenter_profile) {
+        s_route_lost_reenter_result =
+            acmf_bt_set_profile(ACMF_BT_PROFILE_HFP);
+    }
 }
 
 static void register_a2dp_for_prepare(void)
@@ -147,6 +183,18 @@ static void *cancel_bt_thread(void *arg)
     fixture->result = acmf_bt_cancel_a2dp_prepare(40U);
     __atomic_store_n(&fixture->done, true, __ATOMIC_RELEASE);
     return NULL;
+}
+
+static bool wait_for_lifecycle_done(const bt_lifecycle_fixture_t *fixture,
+                                    unsigned int timeout_ms)
+{
+    for (unsigned int waited = 0U; waited < timeout_ms; ++waited) {
+        if (__atomic_load_n(&fixture->done, __ATOMIC_ACQUIRE)) {
+            return true;
+        }
+        (void)lisa_thread_mdelay(1U);
+    }
+    return __atomic_load_n(&fixture->done, __ATOMIC_ACQUIRE);
 }
 
 int acmf_bt_test_cleanup_concurrency(void)
@@ -226,6 +274,7 @@ void test_acmf_bt_unregister_notifies_route_lost_observer(void)
     s_route_lost_calls = 0U;
     s_route_lost_status = 0;
     s_route_lost_user_data = NULL;
+    s_route_lost_reenter_profile = false;
     register_a2dp_for_prepare();
     TEST_ASSERT_EQUAL_INT(
         0, acmf_bt_set_route_lost_callback(route_lost, &marker));
@@ -235,6 +284,37 @@ void test_acmf_bt_unregister_notifies_route_lost_observer(void)
     TEST_ASSERT_EQUAL_UINT(1, s_route_lost_calls);
     TEST_ASSERT_EQUAL_INT(-ENODEV, s_route_lost_status);
     TEST_ASSERT_EQUAL_PTR(&marker, s_route_lost_user_data);
+}
+
+void test_acmf_bt_route_lost_profile_reentry_fails_without_deadlock(void)
+{
+    bool completed;
+
+    s_route_lost_calls = 0U;
+    s_route_lost_reenter_profile = true;
+    s_route_lost_reenter_result = 0;
+    memset(&s_unregister_thread, 0, sizeof(s_unregister_thread));
+    register_a2dp_for_prepare();
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_route_lost_callback(route_lost, NULL));
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&s_unregister_thread.thread, NULL,
+                                             unregister_bt_thread,
+                                             &s_unregister_thread));
+    s_unregister_thread.active = true;
+    completed = wait_for_lifecycle_done(&s_unregister_thread, 500U);
+    if (!completed) {
+        (void)pthread_cancel(s_unregister_thread.thread);
+        (void)pthread_join(s_unregister_thread.thread, NULL);
+        s_unregister_thread.active = false;
+        TEST_FAIL_MESSAGE("route-lost profile reentry timed out");
+    }
+    TEST_ASSERT_EQUAL_INT(0, pthread_join(s_unregister_thread.thread, NULL));
+    s_unregister_thread.active = false;
+
+    TEST_ASSERT_EQUAL_INT(0, s_unregister_thread.result);
+    TEST_ASSERT_EQUAL_UINT(1, s_route_lost_calls);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, s_route_lost_reenter_result);
+    TEST_ASSERT_NULL(acmf_card_find("bluetooth"));
+    s_route_lost_reenter_profile = false;
 }
 
 void test_acmf_bt_register_failure_does_not_claim_duplicate_card(void)
@@ -265,6 +345,9 @@ void test_acmf_bt_profile_updates_real_card_caps_and_callback(void)
     card = acmf_card_find("bluetooth");
     TEST_ASSERT_NOT_NULL(card);
 
+    s_caps_fixture.observe_profile = true;
+    s_caps_fixture.observed_profile = -1;
+    s_caps_fixture.reenter_result = 0;
     TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_HFP));
     TEST_ASSERT_EQUAL_INT(ACMF_CAP_INPUT | ACMF_CAP_OUTPUT,
                           acmf_card_get_caps(card));
@@ -273,10 +356,53 @@ void test_acmf_bt_profile_updates_real_card_caps_and_callback(void)
     TEST_ASSERT_EQUAL_INT(ACMF_CAP_OUTPUT, s_caps_fixture.old_caps);
     TEST_ASSERT_EQUAL_INT(ACMF_CAP_INPUT | ACMF_CAP_OUTPUT,
                           s_caps_fixture.new_caps);
+    TEST_ASSERT_EQUAL_INT(ACMF_BT_PROFILE_HFP,
+                          s_caps_fixture.observed_profile);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, s_caps_fixture.reenter_result);
 
+    s_caps_fixture.observe_profile = false;
     TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP));
     TEST_ASSERT_EQUAL_INT(ACMF_CAP_OUTPUT, acmf_card_get_caps(card));
     TEST_ASSERT_EQUAL_UINT(2, s_caps_fixture.calls);
+}
+
+void test_acmf_bt_caps_callback_lifecycle_reentry_fails_without_deadlock(void)
+{
+    bool completed;
+    acmf_card_t *card;
+
+    memset(&s_caps_fixture, 0, sizeof(s_caps_fixture));
+    memset(&s_profile_thread, 0, sizeof(s_profile_thread));
+    TEST_ASSERT_EQUAL_INT(0, acmf_on_caps_changed(caps_changed));
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP));
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_register());
+
+    card = acmf_card_find("bluetooth");
+    TEST_ASSERT_NOT_NULL(card);
+    s_caps_fixture.register_card = true;
+    s_caps_fixture.register_result = 0;
+    s_caps_fixture.unregister_card = true;
+    s_caps_fixture.unregister_result = -EIO;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&s_profile_thread.thread, NULL,
+                                             set_hfp_profile_thread,
+                                             &s_profile_thread));
+    s_profile_thread.active = true;
+    completed = wait_for_lifecycle_done(&s_profile_thread, 500U);
+    if (!completed) {
+        (void)pthread_cancel(s_profile_thread.thread);
+        (void)pthread_join(s_profile_thread.thread, NULL);
+        s_profile_thread.active = false;
+        TEST_FAIL_MESSAGE("profile callback lifecycle reentry timed out");
+    }
+    TEST_ASSERT_EQUAL_INT(0, pthread_join(s_profile_thread.thread, NULL));
+    s_profile_thread.active = false;
+
+    TEST_ASSERT_EQUAL_INT(0, s_profile_thread.result);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, s_caps_fixture.register_result);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, s_caps_fixture.unregister_result);
+    TEST_ASSERT_EQUAL_PTR(card, acmf_card_find("bluetooth"));
+    TEST_ASSERT_EQUAL_INT(ACMF_CAP_INPUT | ACMF_CAP_OUTPUT,
+                          acmf_card_get_caps(card));
 }
 
 void test_acmf_bt_profile_change_reconciles_card_after_concurrent_register(void)
@@ -439,6 +565,76 @@ void test_acmf_bt_prepare_returns_ready_when_a2dp_is_already_open(void)
         ACMF_BT_PREPARE_READY,
         acmf_bt_prepare_a2dp_async(2U, prepare_complete, NULL));
     TEST_ASSERT_EQUAL_UINT(1, s_prepare_fixture.calls);
+}
+
+void test_acmf_bt_prepare_completion_lifecycle_reentry_fails_without_deadlock(void)
+{
+    bool completed;
+
+    memset(&s_prepare_fixture, 0, sizeof(s_prepare_fixture));
+    memset(&s_prepare_thread, 0, sizeof(s_prepare_thread));
+    register_a2dp_for_prepare();
+    s_prepare_fixture.reenter_lifecycle = true;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&s_prepare_thread.thread, NULL,
+                                             prepare_a2dp_thread,
+                                             &s_prepare_thread));
+    s_prepare_thread.active = true;
+    completed = wait_for_lifecycle_done(&s_prepare_thread, 500U);
+    if (!completed) {
+        (void)pthread_cancel(s_prepare_thread.thread);
+        (void)pthread_join(s_prepare_thread.thread, NULL);
+        s_prepare_thread.active = false;
+        TEST_FAIL_MESSAGE("prepare completion lifecycle reentry timed out");
+    }
+    TEST_ASSERT_EQUAL_INT(0, pthread_join(s_prepare_thread.thread, NULL));
+    s_prepare_thread.active = false;
+
+    TEST_ASSERT_EQUAL_INT(ACMF_BT_PREPARE_PENDING, s_prepare_thread.result);
+    TEST_ASSERT_EQUAL_UINT(1, s_prepare_fixture.calls);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, s_prepare_fixture.profile_result);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, s_prepare_fixture.profile_caps_result);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, s_prepare_fixture.register_result);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, s_prepare_fixture.unregister_result);
+    TEST_ASSERT_NOT_NULL(acmf_card_find("bluetooth"));
+}
+
+void test_acmf_bt_async_prepare_completion_restores_lifecycle_apis(void)
+{
+    acmf_card_t *card;
+
+    memset(&s_prepare_fixture, 0, sizeof(s_prepare_fixture));
+    register_a2dp_for_prepare();
+    fake_bt_set_auto_complete(false);
+    s_prepare_fixture.reenter_lifecycle = true;
+
+    TEST_ASSERT_EQUAL_INT(
+        ACMF_BT_PREPARE_PENDING,
+        acmf_bt_prepare_a2dp_async(42U, prepare_complete,
+                                   &s_prepare_fixture));
+    TEST_ASSERT_EQUAL_UINT(0, s_prepare_fixture.calls);
+
+    fake_bt_complete_open(48000U, 2U);
+
+    TEST_ASSERT_EQUAL_UINT(1, s_prepare_fixture.calls);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, s_prepare_fixture.profile_result);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, s_prepare_fixture.profile_caps_result);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, s_prepare_fixture.register_result);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, s_prepare_fixture.unregister_result);
+    TEST_ASSERT_EQUAL_INT(ACMF_BT_PROFILE_A2DP, acmf_bt_get_profile());
+    TEST_ASSERT_EQUAL_UINT32(ACMF_BT_PROFILE_CAP_A2DP,
+                             acmf_bt_get_profile_caps());
+    card = acmf_card_find("bluetooth");
+    TEST_ASSERT_NOT_NULL(card);
+    TEST_ASSERT_EQUAL_INT(ACMF_CAP_OUTPUT, acmf_card_get_caps(card));
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile_caps(0U));
+    TEST_ASSERT_EQUAL_UINT32(0U, acmf_bt_get_profile_caps());
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_HFP));
+    TEST_ASSERT_EQUAL_INT(ACMF_BT_PROFILE_HFP, acmf_bt_get_profile());
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_register());
+    TEST_ASSERT_EQUAL_PTR(card, acmf_card_find("bluetooth"));
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_unregister());
+    TEST_ASSERT_NULL(acmf_card_find("bluetooth"));
 }
 
 void test_acmf_bt_cancel_matching_prepare_aborts_and_suppresses_callback(void)
@@ -681,14 +877,18 @@ void run_acmf_bt_tests(void)
     RUN_TEST(test_acmf_bt_profile_and_profile_caps_validate_and_round_trip);
     RUN_TEST(test_acmf_bt_dynamic_register_and_unregister_are_idempotent);
     RUN_TEST(test_acmf_bt_unregister_notifies_route_lost_observer);
+    RUN_TEST(test_acmf_bt_route_lost_profile_reentry_fails_without_deadlock);
     RUN_TEST(test_acmf_bt_register_failure_does_not_claim_duplicate_card);
     RUN_TEST(test_acmf_bt_profile_updates_real_card_caps_and_callback);
+    RUN_TEST(test_acmf_bt_caps_callback_lifecycle_reentry_fails_without_deadlock);
     RUN_TEST(test_acmf_bt_profile_change_reconciles_card_after_concurrent_register);
     RUN_TEST(test_acmf_bt_cap_update_reroutes_default_proxy_both_directions);
     RUN_TEST(test_acmf_bt_a2dp_only_rejects_hfp_and_clamps_caps);
     RUN_TEST(test_acmf_bt_prepare_a2dp_returns_pending_and_completes_generation);
     RUN_TEST(test_acmf_bt_prepare_completion_makes_handle_open_immediate);
     RUN_TEST(test_acmf_bt_prepare_returns_ready_when_a2dp_is_already_open);
+    RUN_TEST(test_acmf_bt_prepare_completion_lifecycle_reentry_fails_without_deadlock);
+    RUN_TEST(test_acmf_bt_async_prepare_completion_restores_lifecycle_apis);
     RUN_TEST(test_acmf_bt_cancel_matching_prepare_aborts_and_suppresses_callback);
     RUN_TEST(test_acmf_bt_cancel_stale_generation_leaves_prepare_running);
     RUN_TEST(test_acmf_bt_late_completion_from_canceled_request_cannot_complete_next_prepare);

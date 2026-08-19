@@ -15,6 +15,9 @@ extern acmf_card_t *acmf_card_bt_register(acmf_cap_t caps);
 extern int acmf_card_bt_prepare_a2dp_async(uint32_t generation,
                                            acmf_bt_prepare_cb_t callback,
                                            void *user_data);
+extern void acmf_test_card_dispatch_capture_direct(acmf_card_t *card,
+                                                   const int16_t *data,
+                                                   int samples);
 
 acmf_card_t *acmf_adapter_track_card(acmf_card_t *card);
 acmf_handle_t *acmf_adapter_track_handle(acmf_handle_t *handle);
@@ -45,9 +48,19 @@ typedef struct {
     size_t sample_count;
 } bt_inject_fixture_t;
 
+typedef struct {
+    pthread_t thread;
+    bool active;
+    acmf_handle_t *handle;
+    const int16_t *samples;
+    int sample_count;
+    int result;
+} bt_write_fixture_t;
+
 static bt_open_fixture_t s_open_fixture;
 static bt_capture_fixture_t s_capture_fixture;
 static bt_inject_fixture_t s_inject_fixture;
+static bt_write_fixture_t s_write_fixture;
 static unsigned int s_prepare_complete_calls;
 static uint32_t s_prepare_complete_generation;
 
@@ -134,8 +147,54 @@ static bool inject_hfp_from_thread(const int16_t *samples, size_t sample_count)
     return true;
 }
 
+static void *write_frame_thread(void *arg)
+{
+    bt_write_fixture_t *fixture = arg;
+
+    fixture->result = acmf_handle_write_frame(fixture->handle,
+                                               fixture->samples,
+                                               fixture->sample_count);
+    return NULL;
+}
+
+static bool begin_write_frame(acmf_handle_t *handle, const int16_t *samples,
+                              int sample_count)
+{
+    memset(&s_write_fixture, 0, sizeof(s_write_fixture));
+    s_write_fixture.handle = handle;
+    s_write_fixture.samples = samples;
+    s_write_fixture.sample_count = sample_count;
+    s_write_fixture.result = -EIO;
+    if (pthread_create(&s_write_fixture.thread, NULL, write_frame_thread,
+                       &s_write_fixture) != 0) {
+        return false;
+    }
+    s_write_fixture.active = true;
+    return true;
+}
+
+static int finish_write_frame(void)
+{
+    int result;
+
+    if (!s_write_fixture.active ||
+        pthread_join(s_write_fixture.thread, NULL) != 0) {
+        return -EIO;
+    }
+    s_write_fixture.active = false;
+    result = s_write_fixture.result;
+    return result;
+}
+
 int card_bt_test_cleanup_concurrency(void)
 {
+    fake_bt_set_block_write(false);
+    if (s_write_fixture.active) {
+        if (pthread_join(s_write_fixture.thread, NULL) != 0) {
+            return -1;
+        }
+        s_write_fixture.active = false;
+    }
     if (s_inject_fixture.active) {
         if (pthread_join(s_inject_fixture.thread, NULL) != 0) {
             return -1;
@@ -157,6 +216,107 @@ int card_bt_test_cleanup_concurrency(void)
     return 0;
 }
 
+void test_card_bt_profile_switch_rejects_active_write_transactionally(void)
+{
+    static const int16_t samples[] = {1, -2, 3, -4};
+    acmf_card_t *card;
+    acmf_handle_t *handle;
+    acmf_hw_config_t hw = {0};
+    fake_bt_snapshot_t snapshot;
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP));
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_register());
+    card = acmf_card_find("bluetooth");
+    TEST_ASSERT_NOT_NULL(card);
+    handle = acmf_adapter_track_handle(acmf_handle_open(
+        "bluetooth", ACMF_CAP_OUTPUT, &s_a2dp_format));
+    TEST_ASSERT_NOT_NULL(handle);
+
+    fake_bt_set_block_write(true);
+    TEST_ASSERT_TRUE(begin_write_frame(handle, samples,
+                                       (int)(sizeof(samples) / sizeof(samples[0]))));
+    TEST_ASSERT_TRUE(fake_bt_wait_for_write_blocked(500U));
+
+    TEST_ASSERT_EQUAL_INT(-EBUSY, acmf_bt_set_profile(ACMF_BT_PROFILE_HFP));
+    TEST_ASSERT_EQUAL_INT(ACMF_BT_PROFILE_A2DP, acmf_bt_get_profile());
+    TEST_ASSERT_EQUAL_INT(ACMF_CAP_OUTPUT, acmf_card_get_caps(card));
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_get_hw_config(handle, &hw));
+    TEST_ASSERT_EQUAL_UINT32(48000, hw.sample_rate);
+    TEST_ASSERT_EQUAL_UINT8(2, hw.channels);
+    TEST_ASSERT_TRUE(fake_bt_get_snapshot(&snapshot));
+    TEST_ASSERT_EQUAL_INT(VINTF_PROFILE_PLAYBACK, snapshot.profile);
+
+    fake_bt_set_block_write(false);
+    TEST_ASSERT_EQUAL_INT(0, finish_write_frame());
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_HFP));
+    TEST_ASSERT_EQUAL_INT(ACMF_BT_PROFILE_HFP, acmf_bt_get_profile());
+    TEST_ASSERT_EQUAL_INT(ACMF_CAP_INPUT | ACMF_CAP_OUTPUT,
+                          acmf_card_get_caps(card));
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_get_hw_config(handle, &hw));
+    TEST_ASSERT_EQUAL_UINT32(8000, hw.sample_rate);
+    TEST_ASSERT_EQUAL_UINT8(1, hw.channels);
+}
+
+void test_card_bt_profile_switch_does_not_commit_when_rebuild_fails(void)
+{
+    static const int16_t samples[] = {11, -12, 13, -14};
+    acmf_card_t *card;
+    acmf_handle_t *handle;
+    acmf_hw_config_t hw = {0};
+    fake_bt_snapshot_t snapshot;
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP));
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_register());
+    card = acmf_card_find("bluetooth");
+    TEST_ASSERT_NOT_NULL(card);
+    handle = acmf_adapter_track_handle(acmf_handle_open(
+        "bluetooth", ACMF_CAP_OUTPUT, &s_a2dp_format));
+    TEST_ASSERT_NOT_NULL(handle);
+
+    fake_bt_set_next_open_result(BT_AUDIO_ERR_INTERFACE_FAILED);
+    TEST_ASSERT_NOT_EQUAL(0, acmf_bt_set_profile(ACMF_BT_PROFILE_HFP));
+    TEST_ASSERT_EQUAL_INT(ACMF_BT_PROFILE_A2DP, acmf_bt_get_profile());
+    TEST_ASSERT_EQUAL_INT(ACMF_CAP_OUTPUT, acmf_card_get_caps(card));
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_get_hw_config(handle, &hw));
+    TEST_ASSERT_EQUAL_UINT32(48000, hw.sample_rate);
+    TEST_ASSERT_EQUAL_UINT8(2, hw.channels);
+    TEST_ASSERT_TRUE(fake_bt_get_snapshot(&snapshot));
+    TEST_ASSERT_EQUAL_INT(VINTF_PROFILE_PLAYBACK, snapshot.profile);
+    TEST_ASSERT_TRUE(snapshot.profile_open);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_write_frame(handle, samples, 4));
+    TEST_ASSERT_TRUE(fake_bt_get_snapshot(&snapshot));
+    TEST_ASSERT_EQUAL_UINT(1, snapshot.write_calls);
+    TEST_ASSERT_EQUAL_UINT(sizeof(samples), snapshot.write_size);
+    TEST_ASSERT_EQUAL_MEMORY(samples, snapshot.write_data, sizeof(samples));
+}
+
+void test_card_bt_profile_switch_rollback_failure_blocks_pcm_io(void)
+{
+    static const int16_t samples[] = {21, -22, 23, -24};
+    acmf_card_t *card;
+    acmf_handle_t *handle;
+    fake_bt_snapshot_t snapshot;
+
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP));
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_register());
+    card = acmf_card_find("bluetooth");
+    TEST_ASSERT_NOT_NULL(card);
+    handle = acmf_adapter_track_handle(acmf_handle_open(
+        "bluetooth", ACMF_CAP_OUTPUT, &s_a2dp_format));
+    TEST_ASSERT_NOT_NULL(handle);
+
+    /* Both the target HFP open and the old A2DP rollback open fail. */
+    fake_bt_set_open_result(BT_AUDIO_ERR_INTERFACE_FAILED);
+    TEST_ASSERT_NOT_EQUAL(0, acmf_bt_set_profile(ACMF_BT_PROFILE_HFP));
+    TEST_ASSERT_EQUAL_INT(ACMF_BT_PROFILE_A2DP, acmf_bt_get_profile());
+    TEST_ASSERT_EQUAL_INT(ACMF_CAP_OUTPUT, acmf_card_get_caps(card));
+    TEST_ASSERT_NOT_EQUAL(0, acmf_handle_write_frame(handle, samples, 4));
+    TEST_ASSERT_TRUE(fake_bt_get_snapshot(&snapshot));
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.write_calls);
+    TEST_ASSERT_FALSE(snapshot.profile_open);
+}
+
 static void capture_callback(const acmf_capture_event_t *event, void *user_data)
 {
     bt_capture_fixture_t *fixture = user_data;
@@ -172,6 +332,38 @@ static void capture_callback(const acmf_capture_event_t *event, void *user_data)
         memcpy(fixture->mic, event->mic_data,
                (size_t)copy_samples * sizeof(fixture->mic[0]));
     }
+}
+
+void test_card_bt_rollback_error_blocks_capture_until_recovered(void)
+{
+    static const int16_t mic_samples[] = {31, -32, 33, -34};
+    acmf_card_t *card;
+    acmf_handle_t *handle;
+
+    memset(&s_capture_fixture, 0, sizeof(s_capture_fixture));
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_HFP));
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_register());
+    card = acmf_card_find("bluetooth");
+    TEST_ASSERT_NOT_NULL(card);
+    handle = acmf_adapter_track_handle(acmf_handle_open(
+        "bluetooth", ACMF_CAP_INPUT, &s_hfp_format));
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_capture_register(
+                                 handle, capture_callback, &s_capture_fixture));
+
+    fake_bt_set_open_result(BT_AUDIO_ERR_INTERFACE_FAILED);
+    TEST_ASSERT_NOT_EQUAL(0, acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP));
+    TEST_ASSERT_NOT_EQUAL(0, acmf_handle_capture_register(
+                                 handle, capture_callback, &s_capture_fixture));
+    acmf_test_card_dispatch_capture_direct(card, mic_samples, 4);
+    TEST_ASSERT_EQUAL_UINT(0, s_capture_fixture.calls);
+
+    fake_bt_set_open_result(BT_AUDIO_OK);
+    TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_HFP));
+    fake_bt_inject_hfp(mic_samples, 4);
+    TEST_ASSERT_EQUAL_UINT(1, s_capture_fixture.calls);
+    TEST_ASSERT_EQUAL_INT(4, s_capture_fixture.mic_samples);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(mic_samples, s_capture_fixture.mic, 4);
 }
 
 void test_card_bt_a2dp_open_negotiates_encode_write_drain_and_close(void)
@@ -521,6 +713,10 @@ void run_card_bt_tests(void)
     RUN_TEST(test_card_bt_hfp_open_timeout_closes_and_releases_resources);
     RUN_TEST(test_card_bt_hfp_inject_reads_and_delivers_mic_without_echo);
     RUN_TEST(test_card_bt_hfp_ring_wrap_full_and_empty_timeout);
+    RUN_TEST(test_card_bt_profile_switch_rejects_active_write_transactionally);
+    RUN_TEST(test_card_bt_profile_switch_does_not_commit_when_rebuild_fails);
+    RUN_TEST(test_card_bt_profile_switch_rollback_failure_blocks_pcm_io);
+    RUN_TEST(test_card_bt_rollback_error_blocks_capture_until_recovered);
     RUN_TEST(test_card_bt_profile_switch_reopens_and_updates_format);
     RUN_TEST(test_card_bt_fallback_formats_and_a2dp_capture_rejection);
     RUN_TEST(test_card_bt_a2dp_reset_discards_without_drain_or_close);

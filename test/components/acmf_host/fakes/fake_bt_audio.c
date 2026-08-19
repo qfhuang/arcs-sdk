@@ -12,6 +12,8 @@ typedef struct {
     pthread_cond_t cond;
     fake_bt_snapshot_t snapshot;
     int open_result;
+    int next_open_result;
+    bool has_next_open_result;
     int write_result;
     int drain_result;
     int discard_result;
@@ -22,6 +24,8 @@ typedef struct {
     bool auto_format_set;
     bool block_open;
     bool open_blocked;
+    bool block_write;
+    bool write_blocked;
     vintf_open_complete_callback_t open_callback;
     void *open_user_data;
     vintf_open_complete_callback_t stale_open_callback;
@@ -76,6 +80,8 @@ void fake_bt_reset(void)
     memset(&s_bt.snapshot, 0, sizeof(s_bt.snapshot));
     s_bt.snapshot.auto_complete = true;
     s_bt.open_result = BT_AUDIO_OK;
+    s_bt.next_open_result = BT_AUDIO_OK;
+    s_bt.has_next_open_result = false;
     s_bt.write_result = 0;
     s_bt.drain_result = BT_AUDIO_OK;
     s_bt.discard_result = BT_AUDIO_OK;
@@ -86,6 +92,8 @@ void fake_bt_reset(void)
     s_bt.auto_format_set = false;
     s_bt.block_open = false;
     s_bt.open_blocked = false;
+    s_bt.block_write = false;
+    s_bt.write_blocked = false;
     s_bt.open_callback = NULL;
     s_bt.open_user_data = NULL;
     s_bt.stale_open_callback = NULL;
@@ -170,6 +178,14 @@ void fake_bt_set_open_result(int result)
     pthread_mutex_unlock(&s_bt.lock);
 }
 
+void fake_bt_set_next_open_result(int result)
+{
+    pthread_mutex_lock(&s_bt.lock);
+    s_bt.next_open_result = result;
+    s_bt.has_next_open_result = true;
+    pthread_mutex_unlock(&s_bt.lock);
+}
+
 void fake_bt_set_write_result(int result)
 {
     pthread_mutex_lock(&s_bt.lock);
@@ -216,6 +232,14 @@ void fake_bt_set_block_open(bool enabled)
 {
     pthread_mutex_lock(&s_bt.lock);
     s_bt.block_open = enabled;
+    pthread_cond_broadcast(&s_bt.cond);
+    pthread_mutex_unlock(&s_bt.lock);
+}
+
+void fake_bt_set_block_write(bool enabled)
+{
+    pthread_mutex_lock(&s_bt.lock);
+    s_bt.block_write = enabled;
     pthread_cond_broadcast(&s_bt.cond);
     pthread_mutex_unlock(&s_bt.lock);
 }
@@ -274,6 +298,23 @@ bool fake_bt_wait_for_open_blocked(uint32_t timeout_ms)
     return blocked;
 }
 
+bool fake_bt_wait_for_write_blocked(uint32_t timeout_ms)
+{
+    struct timespec deadline;
+    int result = 0;
+
+    if (!make_deadline(&deadline, timeout_ms)) {
+        return false;
+    }
+    pthread_mutex_lock(&s_bt.lock);
+    while (!s_bt.write_blocked && result == 0) {
+        result = pthread_cond_timedwait(&s_bt.cond, &s_bt.lock, &deadline);
+    }
+    bool blocked = s_bt.write_blocked;
+    pthread_mutex_unlock(&s_bt.lock);
+    return blocked;
+}
+
 bool fake_bt_disable_callbacks_and_wait(uint32_t timeout_ms)
 {
     struct timespec deadline;
@@ -320,6 +361,10 @@ bt_audio_error_t vintf_profile_open(vintf_open_info_t *info)
     s_bt.snapshot.open_calls++;
     pthread_cond_broadcast(&s_bt.cond);
     result = s_bt.open_result;
+    if (s_bt.has_next_open_result) {
+        result = s_bt.next_open_result;
+        s_bt.has_next_open_result = false;
+    }
     if (info == NULL || result != BT_AUDIO_OK) {
         pthread_mutex_unlock(&s_bt.lock);
         return info == NULL ? BT_AUDIO_ERR_INVALID_PARAM :
@@ -429,6 +474,14 @@ int vintf_playback_write(const void *buffer, size_t size)
 
     fake_runtime_record(FAKE_CALL_BT_WRITE);
     pthread_mutex_lock(&s_bt.lock);
+    if (s_bt.block_write) {
+        s_bt.write_blocked = true;
+        pthread_cond_broadcast(&s_bt.cond);
+        while (s_bt.block_write) {
+            pthread_cond_wait(&s_bt.cond, &s_bt.lock);
+        }
+        s_bt.write_blocked = false;
+    }
     s_bt.snapshot.write_calls++;
     s_bt.snapshot.write_size = size;
     if (buffer != NULL && size <= sizeof(s_bt.snapshot.write_data)) {

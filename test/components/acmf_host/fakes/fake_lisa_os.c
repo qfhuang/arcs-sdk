@@ -11,6 +11,7 @@
 #include "lisa_mem.h"
 #include "lisa_mutex.h"
 #include "lisa_semaphore.h"
+#include "lisa_time.h"
 #include "lisa_thread.h"
 
 #define FAKE_WAIT_FOREVER_WATCHDOG_MS 5000U
@@ -42,6 +43,16 @@ typedef struct {
 } fake_thread_backend_t;
 
 static _Thread_local char s_current_thread_name[FAKE_THREAD_NAME_MAX] = "host";
+
+uint64_t lisa_os_get_tick_ms(void)
+{
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        abort();
+    }
+    return ((uint64_t)now.tv_sec * 1000U) + ((uint64_t)now.tv_nsec / 1000000U);
+}
 
 static bool make_deadline(clockid_t clock_id, struct timespec *deadline,
                           uint32_t timeout_ms)

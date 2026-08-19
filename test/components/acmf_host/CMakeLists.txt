@@ -141,6 +141,9 @@ target_compile_definitions(acmf_bt_a2dp_only PRIVATE
     BT_CALL_PRESENT=0
     acmf_bt_set_profile=acmf_bt_a2dp_set_profile
     acmf_bt_get_profile=acmf_bt_a2dp_get_profile
+    acmf_bt_get_profile_for_reconfigure=acmf_bt_a2dp_get_profile_for_reconfigure
+    acmf_bt_callback_enter=acmf_bt_a2dp_callback_enter
+    acmf_bt_callback_exit=acmf_bt_a2dp_callback_exit
     acmf_bt_set_profile_caps=acmf_bt_a2dp_set_profile_caps
     acmf_bt_get_profile_caps=acmf_bt_a2dp_get_profile_caps
     acmf_bt_register=acmf_bt_a2dp_register
@@ -184,6 +187,10 @@ target_include_directories(acmf_adapters_host_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../components/lisa_bt_audio_framework/bt_source
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../components/lisa_bt_audio_framework/core
 )
+# Adapter coverage intentionally exercises bounded thread and callback-drain paths.
+# Its per-case deadlock checks remain at 500 ms; allow scheduling headroom for the
+# complete suite without changing the timeout of unrelated host test targets.
+set_tests_properties(acmf_adapters_host_tests PROPERTIES TIMEOUT 30)
 add_acmf_host_suite(acmf_dac_tuner_host_tests dac_tuner/test_main.c
     ${CMAKE_CURRENT_SOURCE_DIR}/fakes/fake_tunner_api.c
     ${CMAKE_CURRENT_SOURCE_DIR}/dac_tuner/test_card_dac_tuner.c

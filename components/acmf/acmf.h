@@ -24,7 +24,23 @@ acmf_card_t *acmf_card_find(const char *name);
 int acmf_card_list(acmf_card_t **cards, int max_count);
 const char *acmf_card_get_name(acmf_card_t *card);
 acmf_cap_t acmf_card_get_caps(acmf_card_t *card);
+
+/* All transaction callbacks run with ACMF's registry lock held, after the
+ * card and every attached handle have been verified to have no active I/O.
+ * prepare stages a driver configuration for the target caps; commit publishes
+ * it after every handle rebuild succeeds; abort restores the previous driver
+ * configuration before ACMF rebuilds every handle back to its old state. */
+typedef int (*acmf_card_caps_prepare_cb_t)(void *ctx);
+typedef void (*acmf_card_caps_commit_cb_t)(void *ctx);
+typedef void (*acmf_card_caps_abort_cb_t)(void *ctx);
+
 int acmf_card_update_caps(acmf_card_t *card, acmf_cap_t new_caps);
+int acmf_card_update_caps_transaction(
+    acmf_card_t *card, acmf_cap_t new_caps,
+    acmf_card_caps_prepare_cb_t prepare,
+    acmf_card_caps_commit_cb_t commit,
+    acmf_card_caps_abort_cb_t abort,
+    void *ctx);
 
 int acmf_card_set_priority(const char *names[], int count, bool is_input);
 
@@ -76,6 +92,19 @@ int acmf_handle_write(acmf_handle_t *handle, const int16_t *data, int samples);
  */
 int acmf_handle_write_frame(acmf_handle_t *handle, const int16_t *data,
                             int samples);
+
+/**
+ * Write one complete application frame, retrying literal zero-length card
+ * writes until the timeout expires. The retry window starts with the first
+ * literal zero; partial positive writes do not reset it. A zero timeout is
+ * non-blocking and a timeout returns -EAGAIN.
+ * @return 0 when the complete input frame was accepted (it may still be
+ *         buffered by the resampler), or a negative errno.
+ */
+int acmf_handle_write_frame_timeout(acmf_handle_t *handle,
+                                    const int16_t *data,
+                                    int samples,
+                                    uint32_t timeout_ms);
 
 /**
  * Read audio data through a handle (resampled from hw rate if needed).
