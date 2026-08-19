@@ -14,6 +14,8 @@ extern "C" {
 
 void ec801e_netreg_handle_modem_urc(ec801e_endpoint_ctx_t *ctx, const char *command,
                                     at_arg_value_t *arguments, size_t arg_count);
+/* Synchronize state from an already active PDP context without activating it. */
+network_status_t ec801e_netreg_sync_active_pdp(ec801e_endpoint_ctx_t *ctx);
 network_status_t ec801e_netreg_network_check(ec801e_endpoint_ctx_t *ctx);
 bool ec801e_netreg_dns_resolve(ec801e_endpoint_ctx_t *ctx, const char *domain, char *ip_addr, size_t size);
 

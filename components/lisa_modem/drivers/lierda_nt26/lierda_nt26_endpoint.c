@@ -21,7 +21,7 @@
 #define LIERDA_NT26_RX_HIGH_WATERMARK(bytes) (((bytes) * 5U) / 6U)
 #define LIERDA_NT26_RX_LOW_WATERMARK(bytes)  (((bytes) * 4U) / 5U)
 
-static bool lierda_nt26_endpoint_ensure_socket_data_plane(lierda_nt26_endpoint_ctx_t *ctx)
+static bool lierda_nt26_endpoint_ensure_socket_config(lierda_nt26_endpoint_ctx_t *ctx)
 {
     char qisde_command[16];
     char qisde_expected[16];
@@ -53,17 +53,6 @@ static bool lierda_nt26_endpoint_ensure_socket_data_plane(lierda_nt26_endpoint_c
         return false;
     }
 
-    if (NETWORK_STATUS_READY != lierda_nt26_netreg_network_check(ctx)) {
-        LISA_LOGE(TAG, "4G socket data plane is not ready");
-        if (ctx->status.last_error == LISA_MODEM_ERR_NOT_INITIALIZED) {
-            ctx->status.last_error = LISA_MODEM_ERR_NETWORK_REGISTER_FAILED;
-        }
-        return false;
-    }
-
-    ctx->status.last_error = LISA_MODEM_ERR_READY;
-    LISA_LOGI(TAG, "LIERDA_NT26 socket data plane ready, cid=%u",
-              (unsigned int)ctx->active_pdp_cid);
     return true;
 }
 
@@ -220,7 +209,14 @@ bool lierda_nt26_endpoint_init(lierda_nt26_endpoint_ctx_t *ctx)
         }
     }
 
-    if (!lierda_nt26_endpoint_ensure_socket_data_plane(ctx)) {
+    if (!lierda_nt26_endpoint_ensure_socket_config(ctx)) {
+        return false;
+    }
+    if (NETWORK_STATUS_READY != lierda_nt26_netreg_network_check(ctx)) {
+        LISA_LOGE(TAG, "4G socket data plane is not ready");
+        if (ctx->status.last_error == LISA_MODEM_ERR_NOT_INITIALIZED) {
+            ctx->status.last_error = LISA_MODEM_ERR_NETWORK_REGISTER_FAILED;
+        }
         return false;
     }
 
@@ -742,8 +738,18 @@ static bool lierda_nt26_control_version(void *driver_ctx, char *version, size_t 
 
 static bool lierda_nt26_control_ensure_socket_data_plane(void *driver_ctx)
 {
-    return lierda_nt26_endpoint_ensure_socket_data_plane(
-        (lierda_nt26_endpoint_ctx_t *)driver_ctx);
+    lierda_nt26_endpoint_ctx_t *ctx = (lierda_nt26_endpoint_ctx_t *)driver_ctx;
+
+    if (!lierda_nt26_endpoint_ensure_socket_config(ctx)) {
+        return false;
+    }
+    if (lierda_nt26_netreg_sync_active_pdp(ctx) != NETWORK_STATUS_READY) {
+        LISA_LOGW(TAG, "Externally managed LIERDA_NT26 PDP is not ready for AT sockets");
+        return false;
+    }
+    LISA_LOGI(TAG, "LIERDA_NT26 socket data plane ready, cid=%u",
+              (unsigned int)ctx->active_pdp_cid);
+    return true;
 }
 
 static const modem_control_ops_t s_lierda_nt26_control_ops = {

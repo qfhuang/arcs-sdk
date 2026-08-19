@@ -147,6 +147,41 @@ static bool lierda_nt26_netreg_query_qiact(lierda_nt26_endpoint_ctx_t *ctx, int 
            }, &out);
 }
 
+network_status_t lierda_nt26_netreg_sync_active_pdp(lierda_nt26_endpoint_ctx_t *ctx)
+{
+    int cid = 0;
+    int status = 0;
+    char ip[sizeof(ctx->ip_address)] = {0};
+
+    if (!ctx) {
+        return NETWORK_STATUS_ERROR;
+    }
+
+    ctx->network_ready = false;
+    ctx->active_pdp_cid = 0;
+    ctx->network_status = NETWORK_STATUS_ERROR;
+    ctx->ip_address[0] = '\0';
+
+    if (!lierda_nt26_netreg_query_qiact(ctx, &cid, &status, ip, sizeof(ip))) {
+        ctx->status.last_error = LISA_MODEM_ERR_AT_COMMAND_FAILED;
+        lisa_modem_status_note_cme(&ctx->status, at_client_get_cme_error(ctx->client));
+        return NETWORK_STATUS_ERROR;
+    }
+    if (cid != LIERDA_NT26_DEFAULT_PDP_CID || status != 1) {
+        ctx->network_status = NETWORK_STATUS_DISCONNECTED;
+        ctx->status.last_error = LISA_MODEM_ERR_PDP_ACTIVATE_FAILED;
+        return NETWORK_STATUS_ERROR;
+    }
+
+    ctx->active_pdp_cid = (uint8_t)cid;
+    ctx->network_ready = true;
+    ctx->network_status = NETWORK_STATUS_READY;
+    strncpy(ctx->ip_address, ip, sizeof(ctx->ip_address) - 1);
+    ctx->ip_address[sizeof(ctx->ip_address) - 1] = '\0';
+    ctx->status.last_error = LISA_MODEM_ERR_READY;
+    return NETWORK_STATUS_READY;
+}
+
 static bool lierda_nt26_netreg_activate_pdp(lierda_nt26_endpoint_ctx_t *ctx, int cid)
 {
     int active_cid = 0;
@@ -291,9 +326,6 @@ network_status_t lierda_nt26_netreg_network_check(lierda_nt26_endpoint_ctx_t *ct
     char cpin_status[32] = {0};
     int n = 0;
     int stat = 0;
-    int cid = 0;
-    int pdp_status = 0;
-    char ip[sizeof(ctx->ip_address)] = {0};
 
     if (!ctx) {
         return NETWORK_STATUS_ERROR;
@@ -351,14 +383,7 @@ network_status_t lierda_nt26_netreg_network_check(lierda_nt26_endpoint_ctx_t *ct
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
-    if (lierda_nt26_netreg_query_qiact(ctx, &cid, &pdp_status, ip, sizeof(ip)) &&
-        cid == LIERDA_NT26_DEFAULT_PDP_CID && pdp_status == 1) {
-        ctx->active_pdp_cid = (uint8_t)cid;
-        ctx->network_ready = true;
-        ctx->network_status = NETWORK_STATUS_READY;
-        strncpy(ctx->ip_address, ip, sizeof(ctx->ip_address) - 1);
-        ctx->ip_address[sizeof(ctx->ip_address) - 1] = '\0';
-        ctx->status.last_error = LISA_MODEM_ERR_READY;
+    if (lierda_nt26_netreg_sync_active_pdp(ctx) == NETWORK_STATUS_READY) {
         return NETWORK_STATUS_READY;
     }
 

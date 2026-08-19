@@ -21,7 +21,7 @@
 #define EC801E_RX_HIGH_WATERMARK(bytes) (((bytes) * 5U) / 6U)
 #define EC801E_RX_LOW_WATERMARK(bytes)  (((bytes) * 4U) / 5U)
 
-static bool ec801e_endpoint_ensure_socket_data_plane(ec801e_endpoint_ctx_t *ctx)
+static bool ec801e_endpoint_ensure_socket_config(ec801e_endpoint_ctx_t *ctx)
 {
     char qisde_command[16];
     char qisde_expected[16];
@@ -54,17 +54,6 @@ static bool ec801e_endpoint_ensure_socket_data_plane(ec801e_endpoint_ctx_t *ctx)
         return false;
     }
 
-    if (NETWORK_STATUS_READY != ec801e_netreg_network_check(ctx)) {
-        LISA_LOGE(TAG, "4G socket data plane is not ready");
-        if (ctx->status.last_error == LISA_MODEM_ERR_NOT_INITIALIZED) {
-            ctx->status.last_error = LISA_MODEM_ERR_NETWORK_REGISTER_FAILED;
-        }
-        return false;
-    }
-
-    ctx->status.last_error = LISA_MODEM_ERR_READY;
-    LISA_LOGI(TAG, "EC801E socket data plane ready, cid=%u",
-              (unsigned int)ctx->active_pdp_cid);
     return true;
 }
 
@@ -221,7 +210,14 @@ bool ec801e_endpoint_init(ec801e_endpoint_ctx_t *ctx)
         }
     }
 
-    if (!ec801e_endpoint_ensure_socket_data_plane(ctx)) {
+    if (!ec801e_endpoint_ensure_socket_config(ctx)) {
+        return false;
+    }
+    if (NETWORK_STATUS_READY != ec801e_netreg_network_check(ctx)) {
+        LISA_LOGE(TAG, "4G socket data plane is not ready");
+        if (ctx->status.last_error == LISA_MODEM_ERR_NOT_INITIALIZED) {
+            ctx->status.last_error = LISA_MODEM_ERR_NETWORK_REGISTER_FAILED;
+        }
         return false;
     }
 
@@ -736,7 +732,18 @@ static bool ec801e_control_version(void *driver_ctx, char *version, size_t size)
 
 static bool ec801e_control_ensure_socket_data_plane(void *driver_ctx)
 {
-    return ec801e_endpoint_ensure_socket_data_plane((ec801e_endpoint_ctx_t *)driver_ctx);
+    ec801e_endpoint_ctx_t *ctx = (ec801e_endpoint_ctx_t *)driver_ctx;
+
+    if (!ec801e_endpoint_ensure_socket_config(ctx)) {
+        return false;
+    }
+    if (ec801e_netreg_sync_active_pdp(ctx) != NETWORK_STATUS_READY) {
+        LISA_LOGW(TAG, "Externally managed EC801E PDP is not ready for AT sockets");
+        return false;
+    }
+    LISA_LOGI(TAG, "EC801E socket data plane ready, cid=%u",
+              (unsigned int)ctx->active_pdp_cid);
+    return true;
 }
 
 static const modem_control_ops_t s_ec801e_control_ops = {
