@@ -1341,6 +1341,11 @@ bool lisa_bluetooth_is_opened(void)
     return g_bluetooth_state == LISA_BT_STATE_OPENED && g_bluetooth_opened;
 }
 
+lisa_bluetooth_state_t lisa_bluetooth_get_state(void)
+{
+    return g_bluetooth_state;
+}
+
 static void lisa_bluetooth_finish_close(uint8_t status)
 {
     lisa_bluetooth_cancel_close_timer();

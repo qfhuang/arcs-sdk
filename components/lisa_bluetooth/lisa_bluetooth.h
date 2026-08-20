@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <bt_stack_hal.h>
+#include "lisa_bluetooth_state.h"
 
 #ifndef CONFIG_LISA_BLUETOOTH_MAX_DISCOVERED_DEVICES
 #define CONFIG_LISA_BLUETOOTH_MAX_DISCOVERED_DEVICES 10
@@ -200,6 +201,13 @@ void lisa_bluetooth_register_close_cmp_cb(lisa_bluetooth_close_cmp_cb_t cb);
  * @return true if bluetooth APIs are available, false after close
  */
 bool lisa_bluetooth_is_opened(void);
+
+/**
+ * @brief Query the current bluetooth lifecycle state.
+ *
+ * @return One of lisa_bluetooth_state_t
+ */
+lisa_bluetooth_state_t lisa_bluetooth_get_state(void);
 
 /**
  * @brief Notify user that BLE stack initialization is complete.

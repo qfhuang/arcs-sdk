@@ -56,15 +56,17 @@ static void stream_notify(struct virtqueue *vqa)
 
     ipc_desc->index = channel->idx;
 
-    /* send_sync flushes the descriptor cache range before publishing its
-     * address to the peer. */
-    (void)acomp_ipc_build_frame_send_sync(stream->dev_index,
-                                          ACOMP_CONTEXT_IPC_GLB_CONTROL |
-                                              IPC_HEADER_REQ_REPALY,
-                                          ACOMP_IPC_CMD_STREAM_UPDATE,
-                                          0,
-                                          ipc_desc,
-                                          sizeof(*ipc_desc));
+    /*
+     * Stream update is a one-way notification. The async path bypasses the
+     * transaction mutex held by synchronous requests while they wait for a
+     * reply, so an unrelated control request cannot stall this audio path.
+     */
+    (void)acomp_ipc_build_frame_send_async(stream->dev_index,
+                                           ACOMP_CONTEXT_IPC_GLB_CONTROL,
+                                           ACOMP_IPC_CMD_STREAM_UPDATE,
+                                           0,
+                                           ipc_desc,
+                                           sizeof(*ipc_desc));
 }
 
 acomp_stream_channel_t* acomp_stream_ipc_channel_create(acomp_stream_t* stream,uint32_t chn,uint32_t dev_index,acomp_stream_chn_create_desc_t *desc){
