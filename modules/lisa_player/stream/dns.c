@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#if (ONLY_OFFLINE == 0)
+
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
@@ -345,3 +347,4 @@ void shell_dns_set_ip_addr(uint32_t new_ip_addr)
 	dns_edit_ip_addr(new_ip_addr);
 }
 #endif
+#endif /* ONLY_OFFLINE == 0 */

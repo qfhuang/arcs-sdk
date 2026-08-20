@@ -37,7 +37,11 @@ static int file_open(URLContext *h, const char *filename, int flags)
 	// c->pos = 0;
 #else
 	int fd = open(filename, open_flag);
-	if (fd == -1) return AVERROR_OPEN_FAIL;
+	/* 平台的 POSIX 层未必遵循「失败返回 -1」的约定：ARCS SDK 的 LVFS 直接
+	 * 返回负的 errno（文件不存在为 -ENOENT，即 -2）。只比较 -1 会把这些
+	 * 错误码当作有效 fd 存入 c->fd 并传给后续的 lseek/read，越界访问 fd
+	 * 表后跳转到无效地址。本函数其余处（第 20、124 行）判断的也是 fd < 0。 */
+	if (fd < 0) return AVERROR_OPEN_FAIL;
 	c->fd = fd;
 	c->filesize = lseek(fd, 0, SEEK_END);
 	c->pos = lseek(fd, 0, SEEK_SET);

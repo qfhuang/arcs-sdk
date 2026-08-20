@@ -1,3 +1,6 @@
 tests:
   samples.app_player.mem_audio:
+    platform:
+      - arcs_evb
+      - venusa_rd_evb
     build_only: true

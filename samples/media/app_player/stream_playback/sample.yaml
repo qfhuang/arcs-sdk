@@ -1,5 +1,8 @@
 tests:
   samples.app_player.stream_playback:
+    platform:
+      - arcs_evb
+      - venusa_rd_evb
     programmer: arcs
     runner: uart
     build_only: true

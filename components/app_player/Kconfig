@@ -9,17 +9,44 @@ menuconfig APP_PLAYER
 	select LISA_DEVICE
 	select SDK_MODULE_SPEEXDSP
 	select SDK_MODULE_MEMPOOL
-	select MODULE_ZE_TLS
-	select MODULE_HTTPCLIENT
-	select SDK_MODULE_COREHTTP
-	select LISA_HTTP
-	select LWIP
 	select SYSLOG_PRINTK_REDIRECT
 	select SDK_MODULE_LISA_PLAYER
 	help
 			Enable the APP Player component.
 
 if APP_PLAYER
+
+config APP_PLAYER_NETWORK
+	bool "Enable network playback (HTTP/HTTPS/HLS)"
+	depends on SOC_ARCS
+	default y
+	select SDK_MODULE_MBEDTLS
+	select MODULE_ZE_TLS
+	select MODULE_HTTPCLIENT
+	select SDK_MODULE_COREHTTP
+	select LISA_HTTP
+	select LWIP
+	help
+			Enable playback from network URLs (http://, https://, HLS).
+
+			Pulls in the TCP/IP stack (lwIP), TLS and the HTTP client. Turning
+			this off leaves local playback intact: local files, "mem://" and
+			the push-stream API keep working without any network dependency.
+
+			Only available on SOC_ARCS: lwIP currently lives under
+			soc/arcs/hal and has no VenusA port, so network playback cannot
+			be built for VenusA targets.
+
+# 播放引擎的网络协议跟随本组件的网络能力，两者不能各开各的：
+# 关掉 APP_PLAYER_NETWORK 会同时关掉 mbedTLS，此时若 lisa_player 仍按自身的
+# "default y" 拉起 LISA_HTTP，lisa_http.c 会因缺 mbedtls/debug.h 而编译失败。
+#
+# 根 Kconfig 的解析顺序是 system -> soc -> components -> drivers -> boards -> modules，
+# components/ 早于 modules/，因此这里的 default 先于 lisa_player 自身的 default 生效。
+# APP_PLAYER_NETWORK 已 depends on SOC_ARCS，VenusA 上恒为 n，这一条同时覆盖
+# "VenusA 无 lwIP" 与 "arcs 主动选择离线构建" 两种场景。
+config SDK_MODULE_LISA_PLAYER_NETWORK
+	default n if !APP_PLAYER_NETWORK
 
 config APP_PLAYER_PA_OFF_DELAY_MS
 	int "PA off delay time in milliseconds"

@@ -1,3 +1,7 @@
 tests:
   samples.app_player.audio_focus:
+    platform:
+      - arcs_evb
+    # 依赖 HTTP(S) 音源与 WiFi。lwIP 只存在于 soc/arcs/hal，VenusA 无移植，
+    # 且 VenusA 不支持 WiFi（联网需外接 4G 模组），故不纳入该平台。
     build_only: true

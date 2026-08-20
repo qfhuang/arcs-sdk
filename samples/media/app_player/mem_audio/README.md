@@ -6,7 +6,16 @@
 
 ## 硬件连接
 
-- **PA27**: PA（功放）控制引脚，用于控制音频功放的开关
+PA（功放）使能引脚由板级 `pinmux.h` 的 `PA_EN_PIN` 提供，各板型不同：
+
+| 板型 | PA_EN_PIN | 备注 |
+|------|-----------|------|
+| arcs_evb | PA27 | — |
+| venusa_rd_evb | PA00 | **需将 J53 跳线拨到 PA_EN 位置** |
+
+> **venusa_rd_evb 注意**：J53 是 2×3 三选一跳线，PA00 可选 `PA_EN` /
+> 摄像头 `PWDN` / `LCD_RST`。跳线不在 PA_EN 位置时功放无法使能，
+> 代码正确也不会有声音。详见 `boards/venusa_rd_evb/README.md`。
 
 ## 示例步骤
 

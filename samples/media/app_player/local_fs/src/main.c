@@ -20,7 +20,7 @@
 #define TAG "app_player_sample"
 #include "lisa_log.h"
 
-#include "IOMuxManager.h"
+#include "pinmux.h"
 #include "app_player.h"
 #include "lisa_gpio.h"
 #include "lsfs.h"
@@ -33,15 +33,14 @@
 #define SDMMC_MOUNT_POINT "/"SDMMC_DEVICE
 
 /* PA 控制 GPIO 配置 */
-#ifdef CONFIG_BOARD_ARCS_EVB
-#define PA_PIN_NUM     27
+/*
+ * PA 使能引脚由板级 pinmux.h 提供（PA_EN_PIN），各板型取值不同：
+ * arcs_evb=27、arcs_mini=1、venusa_rd_evb=0。
+ * 该引脚的复用配置已由板级 lisa_gpioa_pinmux() 完成，示例不再重定向——
+ * 重定向会覆盖掉板子上其它引脚（如 arcs_evb 的 LCD_RST/TP_INT/TP_RST）的配置。
+ */
+#define PA_PIN_NUM     PA_EN_PIN
 #define PA_GPIO_DEVICE "gpioa"
-
-void lisa_gpioa_pinmux()
-{
-    IOMuxManager_PinConfigure(CSK_IOMUX_PAD_A, PA_PIN_NUM, CSK_IOMUX_FUNC_DEFAULT);
-}
-#endif
 
 static struct lsfs_mount_t sdmmc_mnt = {
     .type = LSFS_FATFS,

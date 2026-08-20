@@ -7,9 +7,10 @@
 #include "file.h"
 #endif
 
+#include "stream.h"
+
 #if (ONLY_OFFLINE == 0)
 #include "http.h"
-#include "stream.h"
 #include "http_retry.h"
 #endif
 
@@ -31,9 +32,9 @@ static const URLProtocol *getURLProtocol(const char *url)
 #if (ONLY_OFFLINE == 0)
 	} else if (strncmp(url, "https://", 8) == 0 || (strncmp(url, "http://", 7) == 0)) {
 		return &ff_http_retry_protocol;
+#endif
 	} else if (strncmp(url, "stream://", 9) == 0) {
 		return &ff_stream_protocol;
-#endif
 	} else {
 	#if defined(ARCS_PLATFORM) && defined (LISA_PLAYER_FILE_POSIX)
 		return &ff_file_protocol;
@@ -78,10 +79,8 @@ URLContext *buildURLContext(const char *url, const char *param, int len)
 	} else if (protocol == &ff_file_protocol) {
 		context->priv_data = buildFileContext();
 #endif
-#if (ONLY_OFFLINE == 0)
 	} else if (protocol == &ff_stream_protocol) {
 		context->priv_data = buildStreamContext();
-#endif
 	} else {
 		context->priv_data = NULL;
 	}

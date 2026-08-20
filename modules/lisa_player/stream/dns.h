@@ -1,6 +1,8 @@
 #ifndef __DNS_H__
 #define __DNS_H__
 
+#if (ONLY_OFFLINE == 0)
+
 #include <stdlib.h>
 #if defined(CSK6_PLATFORM)
 #include "sockets.h"
@@ -37,4 +39,5 @@ void delete_ip(const char *host);
  */
 void dns_show_cache();
 
+#endif /* ONLY_OFFLINE == 0 */
 #endif // __DNS_H__

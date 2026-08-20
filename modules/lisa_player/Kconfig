@@ -2,15 +2,30 @@ menu "lisa player"
 
 config SDK_MODULE_LISA_PLAYER
     bool "Enable lisa player"
+    select SDK_MODULE_SPEEXDSP
+    select SDK_MODULE_MEMPOOL
+    select SDK_MODULE_AMR_DECODER
+    default n
+
+config SDK_MODULE_LISA_PLAYER_NETWORK
+    bool "Enable network stream protocols (http/https/hls)"
+    depends on SDK_MODULE_LISA_PLAYER
+    # 由 app_player 驱动时必须与其网络能力一致，避免在没有 IP 协议栈的
+    # 平台上被显式设为 y 而拉入 lwIP。未使用 app_player 的项目不受此约束。
+    depends on !APP_PLAYER || APP_PLAYER_NETWORK
+    default y
     select LISA_NET
     select LISA_HTTP
     select MODULE_HTTPCLIENT
     select MODULE_ZE_TLS
     select SDK_MODULE_COREHTTP
-    select SDK_MODULE_SPEEXDSP
-    select SDK_MODULE_MEMPOOL
-    select SDK_MODULE_AMR_DECODER
-    default n
+    help
+      Build the http/https/hls stream protocols, which require a TCP/IP
+      stack (lwIP) and TLS.
+
+      Turning this off builds the player with ONLY_OFFLINE=1: local file
+      and "mem://" playback keep working, and no networking symbols are
+      pulled in. Needed on targets without an lwIP port.
 
 config SDK_MODULE_LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
     bool "Enable lisa player decode audio cache log"

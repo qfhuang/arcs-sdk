@@ -1,3 +1,6 @@
 tests:
   samples.app_player.local_fs:
+    platform:
+      - arcs_evb
+      - venusa_rd_evb
     build_only: true
