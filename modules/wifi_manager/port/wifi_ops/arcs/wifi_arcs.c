@@ -19,6 +19,7 @@
 
 #define WIFI_SCAN_MAX_NUMBER (32)
 #define WIFI_CONNECT_RETRY_TIMES    3           //wifi lib连接失败后重试次数
+#define WIFI_SCAN_DURATION_MAX_MS   150         //wifi scan最大持续时间(ms)，见 wifi_scan_params_t.duration
 
 #ifndef CONFIG_WIFI_MGR_DISCONNECT_TIMEOUT
 #define CONFIG_WIFI_MGR_DISCONNECT_TIMEOUT (3000)
@@ -378,6 +379,7 @@ int arcs_wifi_scan_ap(wifi_mgr_wifi_scan_info_t *ap_info, uint32_t size, uint32_
     }
 
     memset(p_scan_param, 0, sizeof(wifi_scan_params_t));
+    p_scan_param->duration = WIFI_SCAN_DURATION_MAX_MS;
     ret = wifi_scan_start(p_scan_param);
     if (ret != LS_OK) {
         LISA_LOGE(TAG, "Scan error %d\n", ret);

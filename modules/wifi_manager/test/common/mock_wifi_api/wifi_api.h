@@ -45,6 +45,7 @@ typedef enum {
 
 typedef struct {
     char ssid[32];
+    int32_t duration;
 } wifi_scan_params_t;
 
 typedef struct {

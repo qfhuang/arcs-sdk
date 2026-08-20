@@ -52,6 +52,7 @@ __attribute__((weak)) void bt_audio_adapter_a2dp_media_rsp(uint8_t conidx, uint8
 
 static gap_bdaddr_t s_classic_peer_addr;
 static bool s_classic_peer_valid;
+static bool s_pin_missing_auth_retried;
 static bool s_profile_connect_pending;
 static uint8_t s_profile_connect_conidx;
 #if BT_MUSIC_PRESENT
@@ -101,6 +102,7 @@ static avrcp_volume_sync_policy_t s_avrcp_volume_sync_policy;
  */
 static void bt_stack_classic_key_req(uint8_t conidx, uint8_t key_type, uint32_t key);
 static void bt_stack_classic_delete_current_bond(void);
+static bool bt_stack_classic_retry_auth_after_pin_missing(uint8_t conidx);
 
 #if BT_MUSIC_PRESENT
 static void a2dp_enable_cmp(uint16_t status);
@@ -376,6 +378,7 @@ void bt_stack_classic_conn_ind(uint8_t conidx, uint16_t conhdl, gap_bdaddr_t *pe
 #endif
     
     CLOGD("BT classic connected");
+    s_pin_missing_auth_retried = false;
     if (peer_addr) {
         uint8_t ret;
 
@@ -481,6 +484,7 @@ void bt_stack_classic_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
     bt_stack_upper_classic_disconnected(conidx, conhdl, reason);
     memset(&s_classic_peer_addr, 0, sizeof(s_classic_peer_addr));
     s_classic_peer_valid = false;
+    s_pin_missing_auth_retried = false;
 
 }
 
@@ -508,6 +512,22 @@ static void bt_stack_classic_delete_current_bond(void)
         bt_paired_remove(&peer);
         bt_stack_nvs_del(NVS_ID_BT_PEER_ADDRESS);
     }
+}
+
+static bool bt_stack_classic_retry_auth_after_pin_missing(uint8_t conidx)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    if (stack_env->bt_role != BT_STACK_CLASSIC_SOURCE ||
+        s_pin_missing_auth_retried) {
+        return false;
+    }
+
+    s_pin_missing_auth_retried = true;
+    bt_stack_classic_delete_current_bond();
+    CLOGI("link key missing, retry auth on ACL: conidx=%u", conidx);
+    bt_gap_auth_req(conidx, GAP_SEC_UNAUTH);
+    return true;
 }
 
 /**
@@ -549,10 +569,12 @@ void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status)
             } else {
                 if(value == GAP_PIN_MISSING)
                 {
-                    bt_stack_classic_delete_current_bond();
-                    ble_gap_disconnect(conidx, BT_ERROR_PIN_MISSING);
-                    CLOGI("bt link auth failed, reason:0x%x", value);
-                    bt_stack_upper_classic_link_auth_failed(conidx, value);
+                    if (!bt_stack_classic_retry_auth_after_pin_missing(conidx)) {
+                        bt_stack_classic_delete_current_bond();
+                        ble_gap_disconnect(conidx, BT_ERROR_PIN_MISSING);
+                        CLOGI("bt link auth failed after retry, reason:0x%x", value);
+                        bt_stack_upper_classic_link_auth_failed(conidx, value);
+                    }
                 }
                 else
                 {
@@ -566,10 +588,12 @@ void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status)
         {
             if(value == GAP_PIN_MISSING)
             {
-                bt_stack_classic_delete_current_bond();
-                ble_gap_disconnect(conidx, BT_ERROR_PIN_MISSING);
-                CLOGI("bt pairing failed, reason:0x%x", value);
-                bt_stack_upper_classic_link_auth_failed(conidx, value);
+                if (!bt_stack_classic_retry_auth_after_pin_missing(conidx)) {
+                    bt_stack_classic_delete_current_bond();
+                    ble_gap_disconnect(conidx, BT_ERROR_PIN_MISSING);
+                    CLOGI("bt pairing failed after retry, reason:0x%x", value);
+                    bt_stack_upper_classic_link_auth_failed(conidx, value);
+                }
             }
             else
             {
@@ -583,6 +607,7 @@ void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status)
         {
             if(value == 0)
             {
+                s_pin_missing_auth_retried = false;
                 stack_env->bt_classic_bond = 1;
                 CLOGI("lk save suc");
                 if (s_classic_peer_valid) {

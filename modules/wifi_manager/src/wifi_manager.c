@@ -1778,6 +1778,29 @@ static wifi_mgr_autoconn_cycle_result_t autoconnect_work_handler(void)
         return WIFI_MGR_AUTOCONN_CYCLE_SUCCESS;
     }
 
+    /*
+     * 自动连接只能使用已保存的网络凭据。没有可连接的网络时跳过全信道扫描，
+     * 避免无效功耗，并防止共享 2.4 GHz 射频下的扫描影响对时延敏感的
+     * 蓝牙 ACL 传输。用户主动调用 wifi_mgr_scan_ap() 不受影响。
+     */
+    wifi_mgr_sta_config_t *saved_aps = NULL;
+    int saved_ap_count = wifi_storage_search_ap(&s_wifi_mgr_obj->storage_ctx,
+                                                &saved_aps,
+                                                SEARCH_ALL,
+                                                NULL);
+    if (saved_aps != NULL) {
+        s_wifi_mgr_obj->storage_ctx.ops.free(saved_aps);
+    }
+    if (saved_ap_count <= 0) {
+        if (saved_ap_count < 0) {
+            LISA_LOGW(TAG, "Read saved APs failed: %d, skip auto-connect scan",
+                      saved_ap_count);
+        } else {
+            LISA_LOGI(TAG, "No saved APs, skip auto-connect scan");
+        }
+        return WIFI_MGR_AUTOCONN_CYCLE_NO_CANDIDATE;
+    }
+
     /* do the processing that needs to be done periodically */
     int ap_num = 0;
     wifi_mgr_sta_config_t best_ap = {0};

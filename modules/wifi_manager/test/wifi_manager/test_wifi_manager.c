@@ -98,6 +98,7 @@ static void test_wifi_manager_ap_start_stop_should_call_ops(void);
 static void test_wifi_manager_auto_connect_should_restore_after_ap_sta_switch(void);
 static void test_wifi_manager_sta_enable_should_clear_autoconnect_blacklist_on_mode_switch(void);
 static void test_wifi_manager_ap_start_should_wait_for_autoconnect_connect_to_finish(void);
+static void test_wifi_manager_auto_connect_without_saved_ap_should_not_scan(void);
 static void test_wifi_manager_ap_start_should_reject_different_config_when_started(void);
 static void test_wifi_manager_ap_start_should_reject_invalid_config(void);
 static void test_wifi_manager_sta_connect_should_return_busy_when_ap_started(void);
@@ -411,6 +412,8 @@ void test_wifi_manager_queue_push_auto_connect_start(void)
 
     TEST_ASSERT_NOT_NULL(wifi_mgr_queue);
 
+    wifi_storage_search_ap_fake.return_val = 1;
+
     msg.event = 0;
     
     msg.payload = mock_malloc(sizeof(wifi_mgr_autoconn_config_t));
@@ -428,6 +431,8 @@ void test_wifi_manager_queue_push_auto_connect_start(void)
 void test_wifi_manager_queue_push_auto_connect_start_with_null_payload(void)
 {
     int ret = 0;
+
+    wifi_storage_search_ap_fake.return_val = 1;
 
     msg.event = 0;
     msg.payload = NULL;
@@ -473,6 +478,7 @@ void test_wifi_manager_auto_connect_when_sta_enabled_should_scan(void)
     // Mock STA as enabled
     mock_wifi_sta_is_enable_fake.return_val = true;
     mock_wifi_scan_ap_fake.return_val = 3;  // Mock finding 3 APs
+    wifi_storage_search_ap_fake.return_val = 1;
 
     msg.event = 0;  // WIFI_MGR_QUEUE_MSG_EVENT_WIFI_AUTO_CONNECT_START
     msg.payload = mock_malloc(sizeof(wifi_mgr_autoconn_config_t));
@@ -485,6 +491,26 @@ void test_wifi_manager_auto_connect_when_sta_enabled_should_scan(void)
     // When STA is enabled, autoconnect should proceed to scan
     TEST_ASSERT_EQUAL(1, mock_wifi_sta_is_enable_fake.call_count);
     TEST_ASSERT_EQUAL(1, mock_wifi_scan_ap_fake.call_count);
+}
+
+static void test_wifi_manager_auto_connect_without_saved_ap_should_not_scan(void)
+{
+    int ret;
+
+    mock_wifi_sta_is_enable_fake.return_val = true;
+    mock_wifi_scan_ap_fake.call_count = 0;
+    wifi_storage_search_ap_fake.return_val = 0;
+
+    msg.event = WIFI_MGR_QUEUE_MSG_EVENT_WIFI_AUTO_CONNECT_START;
+    msg.payload = mock_malloc(sizeof(wifi_mgr_autoconn_config_t));
+
+    ret = mock_queue_push(wifi_mgr_queue, &msg, sizeof(msg), 100);
+    TEST_ASSERT_EQUAL(0, ret);
+
+    usleep(200 * 1000);
+
+    TEST_ASSERT_TRUE(wifi_storage_search_ap_fake.call_count > 0);
+    TEST_ASSERT_EQUAL(0, mock_wifi_scan_ap_fake.call_count);
 }
 
 void test_wifi_manager_autoconn_retry_without_pmk_on_handshake_timeout(void)
@@ -1557,6 +1583,8 @@ void test_wifi_manager_auto_connect_should_restore_after_ap_sta_switch(void)
         .encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK,
     };
 
+    wifi_storage_search_ap_fake.return_val = 1;
+
     TEST_ASSERT_EQUAL(0, wifi_mgr_auto_connect_start(&autoconn_cfg));
     usleep(200 * 1000);
 
@@ -2236,6 +2264,7 @@ int main(void)
     RUN_TEST(test_wifi_manager_auto_connect_queue_message_size);
     RUN_TEST(test_wifi_manager_auto_connect_when_sta_disabled_should_not_scan);
     RUN_TEST(test_wifi_manager_auto_connect_when_sta_enabled_should_scan);
+    RUN_TEST(test_wifi_manager_auto_connect_without_saved_ap_should_not_scan);
     RUN_TEST(test_wifi_manager_autoconn_retry_without_pmk_on_handshake_timeout);
     RUN_TEST(test_autoconn_next_interval_should_keep_base_during_warmup_no_candidate);
     RUN_TEST(test_autoconn_next_interval_should_backoff_after_warmup_no_candidate);
