@@ -21,6 +21,9 @@
 #define LIERDA_NT26_RX_HIGH_WATERMARK(bytes) (((bytes) * 5U) / 6U)
 #define LIERDA_NT26_RX_LOW_WATERMARK(bytes)  (((bytes) * 4U) / 5U)
 
+/* Apply the NT26 URC buffer threshold once per runtime. */
+static bool s_lierda_nt26_sleep_urcthresh_configured;
+
 static bool lierda_nt26_endpoint_ensure_socket_config(lierda_nt26_endpoint_ctx_t *ctx)
 {
     char qisde_command[16];
@@ -640,19 +643,23 @@ static bool lierda_nt26_control_registration(void *driver_ctx,
 static bool lierda_nt26_control_sleep(void *driver_ctx)
 {
     lierda_nt26_endpoint_ctx_t *ctx = (lierda_nt26_endpoint_ctx_t *)driver_ctx;
+    char urc_thresh_command[48];
     char urc_delay_command[48];
     char urc_ri_other_command[64];
+    int urc_thresh_length;
     int urc_delay_length;
     int urc_ri_other_length;
-    const char *const commands[] = {
-        "AT+QCFG=\"risignaltype\",\"physical\"",
-        urc_delay_command,
-        urc_ri_other_command,
-        "AT+QSCLK=1",
-    };
 
     if (!ctx || !ctx->client) {
         return false;
+    }
+    if (!s_lierda_nt26_sleep_urcthresh_configured) {
+        urc_thresh_length = snprintf(urc_thresh_command, sizeof(urc_thresh_command),
+                                     "AT+QICFG=\"buff/urcthresh\",%u",
+                                     (unsigned int)CONFIG_LISA_MODEM_LIERDA_NT26_URC_THRESH);
+        if (urc_thresh_length < 0 || urc_thresh_length >= (int)sizeof(urc_thresh_command)) {
+            return false;
+        }
     }
     urc_delay_length = snprintf(urc_delay_command, sizeof(urc_delay_command),
                                 "AT+QCFG=\"urc/delay\",%d",
@@ -665,10 +672,23 @@ static bool lierda_nt26_control_sleep(void *driver_ctx)
         urc_ri_other_length >= (int)sizeof(urc_ri_other_command)) {
         return false;
     }
-    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
-        if (!at_client_send_cmd(ctx->client, commands[i], 3000U, true)) {
+    if (!at_client_send_cmd(ctx->client, "AT+QCFG=\"risignaltype\",\"physical\"", 3000U, true)) {
+        return false;
+    }
+    if (!s_lierda_nt26_sleep_urcthresh_configured) {
+        if (!at_client_send_cmd(ctx->client, urc_thresh_command, 3000U, true)) {
             return false;
         }
+        s_lierda_nt26_sleep_urcthresh_configured = true;
+    }
+    if (!at_client_send_cmd(ctx->client, urc_delay_command, 3000U, true)) {
+        return false;
+    }
+    if (!at_client_send_cmd(ctx->client, urc_ri_other_command, 3000U, true)) {
+        return false;
+    }
+    if (!at_client_send_cmd(ctx->client, "AT+QSCLK=1", 3000U, true)) {
+        return false;
     }
     return true;
 }

@@ -50,6 +50,16 @@ config LISA_MODEM_URC_RI_OTHER_PULSE_MS
 	  A project may override this in its configuration; when omitted, 300 ms is
 	  used.
 
+config LISA_MODEM_LIERDA_NT26_URC_THRESH
+	int "Lierda NT26 URC buffer threshold"
+	depends on LISA_MODEM_DRIVER_LIERDA_NT26
+	range 0 65535
+	default 50
+	help
+	  Value sent by AT+QICFG="buff/urcthresh" when configuring Lierda NT26
+	  sleep behavior. A project may override this in its configuration; when
+	  omitted, 50 is used.
+
 config LISA_MODEM_QISDE_MODE
 	int "Modem QISDE mode"
 	depends on LISA_MODEM_DRIVER_EC801E || LISA_MODEM_DRIVER_LIERDA_NT26
