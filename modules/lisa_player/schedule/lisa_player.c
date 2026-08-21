@@ -1439,6 +1439,25 @@ PlayerErr _player_pause(PLAYER_HANDLE h)
 		return PLAYER_OP_FAIL;
 	}
 
+	/*
+	 * Pause 必须把 track 里已经排好的 PCM 一起丢掉，否则只是"停止供数"而不是
+	 * "停止发声"：play flow 停下后，track 线程仍会把环形缓冲里剩下的数据播完
+	 * （ARCS 上是 4096 字节，24kHz 下 85ms）。被抢占的场景里这一段格外刺耳——
+	 * 音乐让位给 TTS 时，静一下之后又冒出一小截音乐才轮到 TTS 开口。
+	 *
+	 * 复用 seek 那条已经验证过的路径：flush 会淡出、清输出通路、清环形缓冲，
+	 * 并给下一次写入装上淡入，同时把重启阈值降到 seek prebuffer，让 resume
+	 * 快速接上。代价是 resume 会丢掉这 85ms（播放位置不回退），但"少放一点"
+	 * 比"多放一点不该放的"更符合暂停语义。
+	 *
+	 * 放在 play flow 暂停之后：早于它的话 play 还会继续往 track 里写。
+	 */
+	ret = lisa_track_flush(handle->m_track, handle->m_play->m_track_id);
+	if (ret != 0) {
+		/* 丢不掉只影响听感，不该让 pause 本身失败 */
+		LISA_PLY_LOGW(TAG, "flush track on pause fail %d", ret);
+	}
+
 	ret = decode_base.vt.ctrl_func.pause(&decode_base);
 	if (ret != 0) {
 		LISA_PLY_LOGE(TAG, "pause decode fail %d", ret);
