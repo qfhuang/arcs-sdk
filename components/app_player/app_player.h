@@ -46,8 +46,8 @@ typedef int (*app_player_pa_ctrl_cb_t)(int onoff);
 typedef void (*app_player_pcm_output_cb_t)(char *data, int size);
 
 /**
- * @brief PCM 流不连续回调函数类型
- * @param fade_out_ms 停止旧输出前的淡出时长（毫秒）
+ * @brief PCM 流不连续回调函数类型（Seek 或切换音频流）
+ * @param fade_out_ms 丢弃旧输出前的淡出时长（毫秒）
  * @return 0: 成功, 其他值: 失败
  */
 typedef int (*app_player_pcm_discontinuity_cb_t)(uint32_t fade_out_ms);

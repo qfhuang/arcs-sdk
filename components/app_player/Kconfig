@@ -57,6 +57,23 @@ config APP_PLAYER_PA_OFF_DELAY_MS
 			Set to 0 for immediate PA off, or set a delay to avoid pop noise.
 			Default is 1000ms (1 second).
 
+config APP_PLAYER_FADE_ENABLE
+	bool "Enable playback fade-in and fade-out"
+	default y
+	help
+		Enable smooth volume ramps for playback start, URL replacement and
+		seek. Disabling this option still discards queued PCM at a stream
+		discontinuity, but skips the fade-in and fade-out ramps.
+
+config APP_PLAYER_FADE_DURATION_MS
+	int "Playback fade duration in milliseconds"
+	default 10
+	range 1 1000
+	depends on APP_PLAYER_FADE_ENABLE
+	help
+		Fade duration shared by first playback, previous/next track,
+		automatic next track and seek. The default is 10 milliseconds.
+
 config APP_PLAYER_CALLBACK_THREAD_STACK_SIZE
 	int "Callback thread stack size"
 	default 4096

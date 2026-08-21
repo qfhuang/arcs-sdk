@@ -18,6 +18,7 @@
 #else
 #include <lisa_device.h>
 #include <lisa_audio.h>
+#include <lisa_thread.h>
 #endif
 
 #define TAG "acmf_dac"
@@ -28,6 +29,8 @@
 #define DAC_HW_BITS         16
 #define DAC_BUFFER_COUNT    12U
 #define DAC_BUFFER_MS       16U
+#define DAC_FADE_MAX_STEPS  10U
+#define DAC_MUTE_DIGITAL    (-113)
 #ifdef CONFIG_ACMF_CARD_DAC_GAIN_ANALOG
 #define DAC_GAIN_ANALOG     CONFIG_ACMF_CARD_DAC_GAIN_ANALOG
 #else
@@ -50,6 +53,8 @@ struct dac_ctx {
     lisa_device_t *dev;
     bool playback_active;
     bool playback_started;
+    bool fade_in_pending;
+    uint32_t fade_in_ms;
 #endif
 };
 
@@ -125,6 +130,50 @@ static int dac_prepare_lisa_audio(struct dac_ctx *c)
     c->playback_started = false;
     return 0;
 }
+
+static int dac_set_digital_gain(struct dac_ctx *c, int8_t digital_gain)
+{
+    lisa_audio_gain_t gain = {
+        .analog_gain = DAC_GAIN_ANALOG,
+        .digital_gain = digital_gain,
+    };
+
+    return lisa_audio_play_set_gain(c->dev, &gain);
+}
+
+static void dac_ramp_digital_gain(struct dac_ctx *c, int8_t start_gain,
+                                  int8_t end_gain, uint32_t fade_ms,
+                                  const char *direction)
+{
+    uint32_t steps;
+    uint32_t step_ms;
+
+    if (c == NULL || c->dev == NULL || fade_ms == 0U) {
+        return;
+    }
+
+    steps = fade_ms < DAC_FADE_MAX_STEPS ? fade_ms : DAC_FADE_MAX_STEPS;
+    if (steps == 0U) {
+        steps = 1U;
+    }
+    step_ms = fade_ms / steps;
+    if (step_ms == 0U) {
+        step_ms = 1U;
+    }
+
+    for (uint32_t step = 1U; step <= steps; ++step) {
+        int32_t delta = (int32_t)end_gain - (int32_t)start_gain;
+        int8_t gain = (int8_t)((int32_t)start_gain +
+                (delta * (int32_t)step) / (int32_t)steps);
+        int ret = dac_set_digital_gain(c, gain);
+
+        if (ret != LISA_DEVICE_OK) {
+            LISA_LOGW(TAG, "fade-%s gain failed: step=%u ret=%d",
+                      direction, (unsigned int)step, ret);
+        }
+        lisa_thread_mdelay(step_ms);
+    }
+}
 #endif
 
 static int dac_open(void *ctx)
@@ -158,6 +207,8 @@ static int dac_open(void *ctx)
         c->dev = NULL;
         return ret;
     }
+    c->fade_in_pending = false;
+    c->fade_in_ms = 0U;
     LISA_LOGI(TAG, "opened (lisa_audio) %uHz", c->rate);
 #endif
     return 0;
@@ -179,6 +230,8 @@ static void dac_close(void *ctx)
         c->playback_started = false;
     }
     c->playback_active = false;
+    c->fade_in_pending = false;
+    c->fade_in_ms = 0U;
     c->dev = NULL;
 #endif
     LISA_LOGI(TAG, "closed");
@@ -240,6 +293,9 @@ static int dac_write(void *ctx, const int16_t *data, int samples)
 #else
     if (!c->dev) return -EINVAL;
     if (!c->playback_active) {
+        if (c->fade_in_pending) {
+            (void)dac_set_digital_gain(c, DAC_MUTE_DIGITAL);
+        }
         ret = lisa_audio_play_start(c->dev);
         if (ret != LISA_DEVICE_OK) {
             LISA_LOGE(TAG, "play start failed on first write: %d", ret);
@@ -252,6 +308,12 @@ static int dac_write(void *ctx, const int16_t *data, int samples)
     if (ret < 0) {
         LISA_LOGE(TAG, "lisa_audio_play_write failed: ret=%d samples=%d rate=%u",
                   ret, samples, c->rate);
+    }
+    if (ret >= 0 && c->fade_in_pending) {
+        dac_ramp_digital_gain(c, DAC_MUTE_DIGITAL, DAC_GAIN_DIGITAL,
+                              c->fade_in_ms, "in");
+        c->fade_in_pending = false;
+        c->fade_in_ms = 0U;
     }
     return ret;
 #endif
@@ -271,12 +333,20 @@ static int dac_reset_output(void *ctx, uint32_t fade_ms)
         }
     }
 #else
-    (void)fade_ms;
     if (c->playback_started && c->dev) {
+        if (fade_ms > 0U) {
+            dac_ramp_digital_gain(c, DAC_GAIN_DIGITAL, DAC_MUTE_DIGITAL,
+                                  fade_ms, "out");
+        }
         ret = lisa_audio_play_stop(c->dev);
         if (ret == LISA_DEVICE_OK) {
             c->playback_started = false;
             c->playback_active = false;
+            c->fade_in_pending = fade_ms > 0U;
+            c->fade_in_ms = fade_ms;
+        } else if (fade_ms > 0U) {
+            /* Keep a still-running stream audible if stop failed. */
+            (void)dac_set_digital_gain(c, DAC_GAIN_DIGITAL);
         }
     }
 #endif

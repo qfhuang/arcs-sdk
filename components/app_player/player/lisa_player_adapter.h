@@ -27,7 +27,7 @@ void app_player_adapter_set_pcm_discontinuity(
     app_player_pcm_discontinuity_cb_t cb);
 
 /**
- * @brief 在 Seek 时平滑结束旧输出并丢弃下游 PCM 队列
+ * @brief 在 Seek 或切换音频流时平滑结束旧输出并丢弃下游 PCM 队列
  * @param fade_out_ms 淡出时长（毫秒）
  * @return 0: 成功, 其他值: 失败
  */

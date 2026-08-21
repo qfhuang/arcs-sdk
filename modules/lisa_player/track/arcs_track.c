@@ -91,8 +91,15 @@ typedef struct arcs_track_ctx {
 #define ARCS_DEFAULT_ONE_FRAME_SIZE 		(512)
 #define ARCS_TRACK_DEFAULT_SAMPLERATE 		(16000)
 #define ARCS_TRACK_DEFAULT_SAMPLERATE_ENUM 	(0)
-#define ARCS_TRACK_SEEK_FADE_OUT_MS 		(10U)
-#define ARCS_TRACK_SEEK_FADE_IN_MS 		(10U)
+#if defined(CONFIG_APP_PLAYER_FADE_ENABLE) && CONFIG_APP_PLAYER_FADE_ENABLE
+	#define ARCS_TRACK_FADE_MS \
+		((uint32_t)CONFIG_APP_PLAYER_FADE_DURATION_MS)
+#elif defined(CONFIG_APP_PLAYER) && CONFIG_APP_PLAYER
+	#define ARCS_TRACK_FADE_MS 			(0U)
+#else
+	/* Preserve the legacy Seek ramp for standalone lisa_player users. */
+	#define ARCS_TRACK_FADE_MS 			(10U)
+#endif
 #define ARCS_TRACK_FLUSH_TIMEOUT_MS 		(3000)
 /**
  * 返回采样率
@@ -192,6 +199,18 @@ static void __arcs_apply_fade_in(arcs_track_ctx *ctx, int bytes)
 	ctx->fade_in_samples_left -= count;
 }
 
+/* Arm the same PCM ramp for a normal start and a seek restart. */
+static void __arcs_arm_fade_in(arcs_track_ctx *ctx)
+{
+	if (ctx == NULL) {
+		return;
+	}
+
+	ctx->fade_in_samples = arcs_track_fade_samples(ctx->sample_rate,
+			ARCS_TRACK_FADE_MS);
+	ctx->fade_in_samples_left = ctx->fade_in_samples;
+}
+
 /**
  * @brief 	play thread func
  * @param  	arg		arcs_track_ctx
@@ -211,16 +230,14 @@ static void __arcs_pcm_play_td(void *arg)
 			__atomic_load_n(&ctx->flushed_generation, __ATOMIC_ACQUIRE)) {
 			__arcs_module_stop(ctx);
 			ctx->flush_result =
-				audio_play_reset_for_seek(ARCS_TRACK_SEEK_FADE_OUT_MS);
+				audio_play_reset_for_seek(ARCS_TRACK_FADE_MS);
 			lisa_mutex_lock(ctx->ring_lock, LISA_OS_WAIT_FOREVER);
 			ring_buffer_clear(ctx->ringbuf);
 			memset(ctx->buffer, 0, ctx->play_cfg.one_frame_size);
 			ctx->play_buf_max_size = arcs_track_seek_prebuffer_bytes(
 					ctx->configured_play_buf_max_size,
 					ctx->play_cfg.two_frame_size);
-			ctx->fade_in_samples = arcs_track_fade_samples(ctx->sample_rate,
-					ARCS_TRACK_SEEK_FADE_IN_MS);
-			ctx->fade_in_samples_left = ctx->fade_in_samples;
+			__arcs_arm_fade_in(ctx);
 			__atomic_store_n(&ctx->flushed_generation, generation, __ATOMIC_RELEASE);
 			lisa_mutex_unlock(ctx->ring_lock);
 			lisa_semaphore_give(ctx->flush_sem);
@@ -281,7 +298,10 @@ static void __arcs_pcm_play_td(void *arg)
 				LISA_PLY_LOGE(TAG, "unknow error!!!");
 			}
 
+			/* Start/flush may re-arm the ramp from another task. */
+			lisa_mutex_lock(ctx->ring_lock, LISA_OS_WAIT_FOREVER);
 			__arcs_apply_fade_in(ctx, rlen);
+			lisa_mutex_unlock(ctx->ring_lock);
 
 			// Send PCM Data to CP
 			// LISA_PLY_LOGV(TAG, "send pcm s");
@@ -632,6 +652,11 @@ int arcs_track_start(struct audio_track_s *h)
 				lisa_thread_mdelay(10);
 				wait_count++;
 			}
+
+			/* First play, resume, and auto-next do not call track_flush. */
+			lisa_mutex_lock(ctx->ring_lock, LISA_OS_WAIT_FOREVER);
+			__arcs_arm_fade_in(ctx);
+			lisa_mutex_unlock(ctx->ring_lock);
 		}
 	}
 	return 0;

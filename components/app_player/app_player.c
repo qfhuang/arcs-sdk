@@ -23,6 +23,12 @@
 
 #define APP_PLAYER_VOL_MIN (0)
 #define APP_PLAYER_VOL_MAX (100)
+#if defined(CONFIG_APP_PLAYER_FADE_ENABLE) && CONFIG_APP_PLAYER_FADE_ENABLE
+#define APP_PLAYER_STREAM_FADE_OUT_MS \
+    ((uint32_t)CONFIG_APP_PLAYER_FADE_DURATION_MS)
+#else
+#define APP_PLAYER_STREAM_FADE_OUT_MS (0U)
+#endif
 
 // 注意：互斥锁宏和数据结构已移到 app_player_internal.h
 
@@ -1117,6 +1123,24 @@ int app_player_play_ex(app_player_t *player, const app_player_play_opt_t *opt)
         }
         PLAYER_MUTEX_UNLOCK(player->operation_lock);
         return APP_PLAYER_OK;
+    }
+
+    /* Replacing a URL is a PCM discontinuity just like a seek.  Do this only
+     * after focus is granted, otherwise a rejected request could mute the
+     * current foreground stream. */
+    int fade_ret = audio_play_reset_for_seek(APP_PLAYER_STREAM_FADE_OUT_MS);
+    if (fade_ret != 0) {
+        LISA_LOGW(TAG, "Play %s output fade-out failed: %d, continue replay",
+                  player->name, fade_ret);
+    }
+
+#else
+    /* Without focus management there is no rejection path, so fade every
+     * URL replacement.  The adapter returns immediately on first play. */
+    int fade_ret = audio_play_reset_for_seek(APP_PLAYER_STREAM_FADE_OUT_MS);
+    if (fade_ret != 0) {
+        LISA_LOGW(TAG, "Play %s output fade-out failed: %d, continue replay",
+                  player->name, fade_ret);
     }
 #endif
 
