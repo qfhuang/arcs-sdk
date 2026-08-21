@@ -16,6 +16,12 @@ if(CONFIG_PORT_ARCS)
         port/arcs/audio_adc_init.c
         port/arcs/audio_dac_init.c
     )
+    if(CONFIG_LISA_AUDIO_DIAGNOSTICS)
+        listenai_library_sources(
+            port/arcs/lisa_audio_diag_core.c
+            port/arcs/lisa_audio_diag.c
+        )
+    endif()
     listenai_include_directories(port/arcs)
 endif()
 
