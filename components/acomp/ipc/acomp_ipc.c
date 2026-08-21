@@ -48,6 +48,7 @@ typedef struct {
 } acomp_ipc_handle_t;
 
 acomp_ipc_handle_t *ipc_handle = NULL;
+static int acomp_ipc_build_frame_send_async(int dev_index, int cmd, int acomp_cmd, uint8_t flags, void *data, uint16_t len);
 
 
 static int acomp_ipc_wait_remote_connected(void)
@@ -258,9 +259,11 @@ int acomp_ipc_build_frame_send_sync(int dev_index, int cmd, int acomp_cmd, uint8
 
 
 
-int acomp_ipc_build_frame_send_async(int dev_index, int cmd, int acomp_cmd, uint8_t flags, void *data, uint16_t len)
+static int acomp_ipc_build_frame_send_async(int dev_index, int cmd, int acomp_cmd, uint8_t flags, void *data, uint16_t len)
 {
     acomp_ipc_message_t ipc_msg;
+    uint8_t *pdata;
+    int ret = 0;
 
     ipc_msg.hdr.glb_cmd = cmd;
     ipc_msg.dev_index = dev_index;
@@ -274,8 +277,11 @@ int acomp_ipc_build_frame_send_async(int dev_index, int cmd, int acomp_cmd, uint
                "comp ipc buffer not aligned cache line(32)");
         HAL_FlushDCache_by_Addr((void *)data, len);
     }
-    return ic_message_msg_send_by_id(IC_MESSAGE_ID_ACOMP, IC_MESSAGE_MSG_TYPE_CMD, (uint8_t *)&ipc_msg,
-                                     sizeof(acomp_ipc_message_t));
+    pdata = (uint8_t *)&ipc_msg;
+    ic_message_msg_send_by_id(IC_MESSAGE_ID_ACOMP, IC_MESSAGE_MSG_TYPE_CMD, (uint8_t *)&ipc_msg,
+                              sizeof(acomp_ipc_message_t));
+
+    return ret;
 }
 
 

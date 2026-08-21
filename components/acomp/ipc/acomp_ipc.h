@@ -167,7 +167,6 @@ extern int acomp_ipc_init(void);
 extern int acomp_ipc_add_callback(uint32_t dev_index, ipc_event_cb_t cb, void *priv);
 extern int acomp_ipc_remove_callback(uint32_t dev_index, ipc_event_cb_t cb);
 extern int acomp_ipc_build_frame_send_sync(int dev_index,int cmd,int acomp_cmd,uint8_t flags,void* data,uint16_t len);
-extern int acomp_ipc_build_frame_send_async(int dev_index,int cmd,int acomp_cmd,uint8_t flags,void* data,uint16_t len);
 extern int acomp_ipc_get_dev_index(const char *name);
 
 #endif
