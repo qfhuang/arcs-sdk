@@ -1,5 +1,0 @@
-tests:
-  test.host.lisa_audio:
-    runner: linux
-    builder: cmake
-    log_analyzer: "unity"

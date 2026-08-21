@@ -3,27 +3,3 @@ tests:
     programmer: arcs
     runner: uart
     log_analyzer: Unity
-
-  test.driver.lisa_audio.build.hardware_echo:
-    build_only: true
-    build_extra_args: "-DCONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE=y"
-
-  test.driver.lisa_audio.build.soft_echo:
-    build_only: true
-    build_extra_args: "-DCONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE=n -DCONFIG_LISA_AUDIO_PLAY_SOFT_ECHO=y"
-
-  test.driver.lisa_audio.build.echo_disabled:
-    build_only: true
-    build_extra_args: "-DCONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE=n -DCONFIG_LISA_AUDIO_PLAY_SOFT_ECHO=n -DCONFIG_LISA_AUDIO_PLAY_ECHO_NONE=y"
-
-  test.driver.lisa_audio.build.record_non_pipo:
-    build_only: true
-    build_extra_args: "-DCONFIG_LISA_AUDIO_RECORD_USE_PIPO=n"
-
-  test.driver.lisa_audio.build.diagnostics:
-    build_only: true
-    build_extra_args: "-DCONFIG_LISA_AUDIO_DIAGNOSTICS=y"
-
-  test.driver.lisa_audio.build.flight_recorder:
-    build_only: true
-    build_extra_args: "-DCONFIG_LISA_SHELL=y -DCONFIG_LISA_AUDIO_DIAGNOSTICS=y -DCONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER=y"

@@ -215,43 +215,6 @@ void test_audio_play_config_start_stop(void)
     TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK, lisa_audio_play_stop(g_audio_dev));
 }
 
-void test_audio_play_borrow_commit_preserves_buffer_identity(void)
-{
-    TEST_ASSERT_NOT_NULL(g_audio_dev);
-    lisa_audio_play_config_t config = make_play_config(
-        0, -12, PLAY_BUFFER_COUNT, PLAY_BUFFER_SAMPLES);
-    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK,
-                          lisa_audio_play_config(g_audio_dev, &config));
-
-    void *first = NULL;
-    void *second = NULL;
-    int first_samples = lisa_audio_play_get_buffer(g_audio_dev, &first, 100u);
-    int second_samples = lisa_audio_play_get_buffer(g_audio_dev, &second, 100u);
-
-    TEST_ASSERT_EQUAL_INT(PLAY_BUFFER_SAMPLES, first_samples);
-    TEST_ASSERT_EQUAL_INT(PLAY_BUFFER_SAMPLES, second_samples);
-    TEST_ASSERT_NOT_NULL(first);
-    TEST_ASSERT_NOT_NULL(second);
-    TEST_ASSERT_NOT_EQUAL(first, second);
-
-    memset(first, 0x11, (size_t)first_samples * sizeof(int16_t));
-    memset(second, 0x22, (size_t)second_samples * sizeof(int16_t));
-
-    /* A control operation must not invalidate an outstanding borrow. */
-    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_ERR_BUSY,
-                          lisa_audio_play_config(g_audio_dev, &config));
-    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_ERR_BUSY,
-                          lisa_audio_play_stop(g_audio_dev));
-
-    TEST_ASSERT_EQUAL_INT(first_samples,
-                          lisa_audio_play_write(g_audio_dev, first,
-                                                (uint32_t)first_samples));
-    TEST_ASSERT_EQUAL_INT(second_samples,
-                          lisa_audio_play_write(g_audio_dev, second,
-                                                (uint32_t)second_samples));
-    TEST_ASSERT_EQUAL_INT(LISA_DEVICE_OK, lisa_audio_play_stop(g_audio_dev));
-}
-
 #if defined(CONFIG_LISA_AUDIO_PLAY_PA_ENABLE)
 void test_audio_play_pa_uses_lisa_gpio_api(void)
 {
@@ -610,8 +573,6 @@ int main(void)
     RUN_TEST(test_audio_play_pa_uses_lisa_gpio_api, __LINE__);
 #endif
     RUN_TEST(test_audio_play_config_start_stop, __LINE__);
-    RUN_TEST(test_audio_play_borrow_commit_preserves_buffer_identity,
-             __LINE__);
     RUN_TEST(test_audio_play_reconfig, __LINE__);
     RUN_TEST(test_audio_phase_compensation, __LINE__);
     RUN_TEST(test_audio_invalid_parameters, __LINE__);

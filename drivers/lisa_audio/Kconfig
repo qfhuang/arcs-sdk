@@ -54,33 +54,7 @@ config LISA_AUDIO_DISPATCH_TASK_PRIORITY
 	help
 			Priority of the audio dispatch task
 
-config LISA_AUDIO_RECORD_ECHO_TIMESTAMP_SYNC
-	bool "Synchronize record and echo by DMA timestamp"
-	depends on PORT_ARCS
-	default y
-	help
-		Match record and echo queue heads by DMA completion timestamp and
-		discard stale frames. Disable only for FIFO pairing A/B tests.
-
 endmenu
-
-# ===== ARCS Audio Diagnostics =====
-menuconfig LISA_AUDIO_DIAGNOSTICS
-	bool "Enable ARCS audio diagnostics"
-	depends on PORT_ARCS
-	help
-		Enable ARCS-only audio diagnostic counters and instrumentation.
-
-if LISA_AUDIO_DIAGNOSTICS
-
-config LISA_AUDIO_DIAG_FLIGHT_RECORDER
-	bool "Enable audio DMA flight recorder"
-	depends on LISA_SHELL
-	help
-		Reserve 16 KiB of static PSRAM for record and echo DMA history,
-		add ISR instrumentation, and expose trace control through the shell.
-
-endif # LISA_AUDIO_DIAGNOSTICS
 
 # ===== Record (ADC) Configuration =====
 menu "Record (ADC) Configuration"

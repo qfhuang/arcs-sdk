@@ -8,7 +8,6 @@
 
 #include <string.h>
 #include "lisa_audio_internal.h"
-#include "lisa_audio_completion.h"
 #include "audio_adc_init.h"
 #include "lisa_log.h"
 #include "lisa_mem.h"
@@ -17,9 +16,9 @@
 #include "dma.h"
 #include "cache.h"
 #include "systick.h"
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-#include "lisa_audio_diag.h"
-#endif
+
+/* Must be defined in lisa_audio_arcs.c */
+extern int audio_submit_event_from_isr(internal_audio_event_t *event);
 
 /* DMA 通道定义 (通过 Kconfig 配置) */
 #define GPDMA_ADC0_CHN  CONFIG_LISA_AUDIO_RECORD_DMA_CHN_LEFT
@@ -27,9 +26,9 @@
 
 /* 前向声明 */
 static void record_event_callback(uint32_t event, uint32_t user);
-static void record_release_allocated_pool(lisa_audio_record_priv_t *priv);
 
 #define RECORD_SAMPLE_BITS 16
+#define RECORD_CALLBACK_IDLE_TIMEOUT_MS 100U
 
 /* ===== 辅助函数 ===== */
 
@@ -44,11 +43,66 @@ static inline uint8_t channel_count(lisa_audio_channel_t channels)
     return 1;
 }
 
-static uint32_t record_required_buffer_size(
-    const lisa_audio_record_config_t *config)
+static bool record_callback_enter(lisa_audio_record_priv_t *priv)
 {
-    return CONFIG_LISA_AUDIO_RECORD_BUFFER_SAMPLES *
-           channel_count(config->format.channels) * (RECORD_SAMPLE_BITS / 8);
+    UBaseType_t status = taskENTER_CRITICAL_FROM_ISR();
+    priv->callback_inflight++;
+    bool enabled = priv->callback_enabled;
+    taskEXIT_CRITICAL_FROM_ISR(status);
+    return enabled;
+}
+
+static void record_callback_exit(lisa_audio_record_priv_t *priv)
+{
+    UBaseType_t status = taskENTER_CRITICAL_FROM_ISR();
+    if (priv->callback_inflight > 0U) {
+        priv->callback_inflight--;
+    }
+    taskEXIT_CRITICAL_FROM_ISR(status);
+}
+
+static int record_callback_wait_idle(lisa_audio_record_priv_t *priv)
+{
+    TickType_t start = xTaskGetTickCount();
+    TickType_t timeout = pdMS_TO_TICKS(RECORD_CALLBACK_IDLE_TIMEOUT_MS);
+
+    while (priv->callback_inflight != 0U) {
+        if ((xTaskGetTickCount() - start) >= timeout) {
+            LOGE("Timed out waiting for record callback: inflight=%u",
+                 priv->callback_inflight);
+            return LISA_DEVICE_ERR_TIMEOUT;
+        }
+        vTaskDelay(1);
+    }
+    return LISA_DEVICE_OK;
+}
+
+static int record_stop_dma_and_wait(lisa_audio_record_priv_t *priv)
+{
+    int ret = record_callback_wait_idle(priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    if (priv->dma_active && !priv->adc_initialized) {
+        LOGE("Record DMA is active without an initialized ADC");
+        return LISA_DEVICE_ERR_IO;
+    }
+
+    if (priv->dma_active) {
+        ret = ADC_PDM_Abort(priv->hdrv,
+                            channel_to_bitmap(priv->config.format.channels));
+        if (ret != CSK_DRIVER_OK) {
+            LOGE("ADC_PDM_Abort failed: %d", ret);
+            return LISA_DEVICE_ERR_IO;
+        }
+
+        taskENTER_CRITICAL();
+        priv->dma_active = false;
+        taskEXIT_CRITICAL();
+    }
+
+    return record_callback_wait_idle(priv);
 }
 
 /* ADC 采样率转换（仅支持 8K/16K/48K） */
@@ -85,336 +139,257 @@ static uint32_t record_get_osr_for_rate(lisa_audio_rate_t rate)
     }
 }
 
+static int record_clamp_gain_db(int gain_db, int min_db, int max_db)
+{
+    if (gain_db < min_db) {
+        return min_db;
+    }
+    if (gain_db > max_db) {
+        return max_db;
+    }
+    return gain_db;
+}
+
+static uint32_t record_analog_gain_val(int8_t gain_db)
+{
+    return ADC_PDM_GAIN_A_VAL(record_clamp_gain_db(gain_db,
+                                                   ADC_PDM_GAIN_A_MIN_DB,
+                                                   ADC_PDM_GAIN_A_MAX_DB));
+}
+
+static uint32_t record_digital_gain_val(int8_t gain_db)
+{
+    return ADC_PDM_GAIN_D_VAL(record_clamp_gain_db(gain_db,
+                                                   ADC_PDM_GAIN_D_MIN_DB,
+                                                   ADC_PDM_GAIN_D_MAX_DB));
+}
+
+static int record_apply_uniform_gain(lisa_audio_record_priv_t *priv, const lisa_audio_gain_t *gain)
+{
+    uint32_t gain_a = 0;
+    uint32_t gain_d = 0;
+    uint32_t vol_flag = 0;
+    lisa_audio_channel_t channels = priv->config.format.channels;
+
+    if (channels & LISA_AUDIO_CH_LEFT) {
+        gain_a |= record_analog_gain_val(gain->analog_gain);
+        gain_d |= record_digital_gain_val(gain->digital_gain);
+        vol_flag |= ADC_PDM_VOL_FLAG_A_LEFT | ADC_PDM_VOL_FLAG_D_LEFT;
+    }
+    if (channels & LISA_AUDIO_CH_RIGHT) {
+        gain_a |= record_analog_gain_val(gain->analog_gain) << 16;
+        gain_d |= record_digital_gain_val(gain->digital_gain) << 16;
+        vol_flag |= ADC_PDM_VOL_FLAG_A_RIGHT | ADC_PDM_VOL_FLAG_D_RIGHT;
+    }
+
+    return ADC_PDM_SetVolume(priv->hdrv, gain_a, gain_d, vol_flag);
+}
+
+static int record_apply_channel_gain(lisa_audio_record_priv_t *priv,
+                                     const lisa_audio_record_channel_gain_t *gain)
+{
+    uint32_t gain_a = record_analog_gain_val(gain->left.analog_gain) |
+                      (record_analog_gain_val(gain->right.analog_gain) << 16);
+    uint32_t gain_d = record_digital_gain_val(gain->left.digital_gain) |
+                      (record_digital_gain_val(gain->right.digital_gain) << 16);
+    uint32_t vol_flag = ADC_PDM_VOL_FLAG_A_LEFT | ADC_PDM_VOL_FLAG_A_RIGHT |
+                        ADC_PDM_VOL_FLAG_D_LEFT | ADC_PDM_VOL_FLAG_D_RIGHT;
+
+    return ADC_PDM_SetVolume(priv->hdrv, gain_a, gain_d, vol_flag);
+}
+
+static void record_release_buffers(lisa_audio_record_priv_t *priv)
+{
+    if (priv == NULL || priv->buffers == NULL) {
+        return;
+    }
+
+    /* Callers must stop DMA and drain callbacks before releasing buffers. */
+
+    for (int i = 0; i < priv->buffer_count; i++) {
+        if (priv->buffers[i] != NULL) {
+            lisa_mem_free(priv->buffers[i]);
+        }
+    }
+    lisa_mem_free(priv->buffers);
+    priv->buffers = NULL;
+}
+
+static int record_cleanup_failed_operation(lisa_audio_record_priv_t *priv)
+{
+    taskENTER_CRITICAL();
+    priv->callback_enabled = false;
+    priv->is_running = false;
+    taskEXIT_CRITICAL();
+
+    int stop_ret = record_stop_dma_and_wait(priv);
+    if (stop_ret != LISA_DEVICE_OK) {
+        /* DMA ownership is still uncertain.  Keep the buffers attached to the
+         * instance so a later STOP/deinit can retry without risking a UAF. */
+        priv->status = LISA_AUDIO_STATUS_ERROR;
+        LOGE("Record cleanup deferred after stop failure: %d", stop_ret);
+        return stop_ret;
+    }
+
+    record_release_buffers(priv);
+    priv->status = LISA_AUDIO_STATUS_IDLE;
+    return LISA_DEVICE_OK;
+}
+
 /* ===== Record 事件回调 ===== */
 
 #ifndef DMA_CHANNEL_ANY
 #define DMA_CHANNEL_ANY (0xFF)
 #endif
 
-static uint8_t record_queue_depth(UBaseType_t depth)
-{
-    return depth > UINT8_MAX ? UINT8_MAX : (uint8_t)depth;
-}
-
-static void record_capture_ownership_from_isr(
-    lisa_audio_record_priv_t *priv, lisa_audio_ownership_site_t site,
-    void *completed, void *replacement, uint32_t event)
-{
-    (void)lisa_audio_ownership_diag_capture(
-        &priv->ownership_diag, site, &priv->buffer_owner,
-        completed, replacement, event,
-        audio_event_queue_depth_from_isr(AUDIO_EVENT_TYPE_RECORD),
-        record_queue_depth(
-            uxQueueMessagesWaitingFromISR(priv->record_free_queue)));
-}
-
-static void record_capture_ownership(
-    lisa_audio_record_priv_t *priv, lisa_audio_ownership_site_t site,
-    void *completed, void *replacement)
-{
-    (void)lisa_audio_ownership_diag_capture(
-        &priv->ownership_diag, site, &priv->buffer_owner,
-        completed, replacement, 0,
-        0, record_queue_depth(
-               uxQueueMessagesWaiting(priv->record_free_queue)));
-}
-
-static bool record_return_free_from_isr(lisa_audio_record_priv_t *priv,
-                                        void *buffer,
-                                        uint32_t event,
-                                        BaseType_t *yield)
-{
-    if (!lisa_audio_buffer_transition(&priv->buffer_owner, buffer,
-                                      LISA_AUDIO_BUFFER_READY,
-                                      LISA_AUDIO_BUFFER_FREE)) {
-        RECORD_DIAG_STATE_ERROR(priv);
-        record_capture_ownership_from_isr(
-            priv, LISA_AUDIO_OWNERSHIP_RETURN_STATE, buffer, NULL, event);
-        lisa_audio_request_recovery(&priv->recovery_pending,
-                                    &priv->recovery_reasons,
-                                    LISA_AUDIO_RECOVERY_RECORD_OWNERSHIP);
-        return false;
-    }
-    if (xQueueSendToBackFromISR(priv->record_free_queue, &buffer, yield) != pdPASS) {
-        RECORD_DIAG_STATE_ERROR(priv);
-        record_capture_ownership_from_isr(
-            priv, LISA_AUDIO_OWNERSHIP_FREE_QUEUE_RETURN,
-            buffer, NULL, event);
-        lisa_audio_request_recovery(&priv->recovery_pending,
-                                    &priv->recovery_reasons,
-                                    LISA_AUDIO_RECOVERY_RECORD_OWNERSHIP);
-        return false;
-    }
-    return true;
-}
-
 static void record_event_callback(uint32_t event, uint32_t user)
 {
     lisa_audio_record_priv_t *priv = (lisa_audio_record_priv_t *)user;
-    BaseType_t yield = pdFALSE;
-    const uint64_t completion_timestamp = lisa_audio_timestamp_us();
-    uint32_t completed_samples = priv->buffer_samples;
+    int32_t ret;
+    int submit_ret = -1;
+
+    if (priv == NULL) {
+        return;
+    }
+
+    if (!record_callback_enter(priv)) {
+        record_callback_exit(priv);
+        return;
+    }
+
+    if (priv->buffers == NULL) {
+        goto exit;
+    }
 
     if (event & (CSK_ADCPDM_EVENT_RECEIVE_COMPLETE | CSK_ADCPDM_EVENT_BLOCK_COMPLETE)) {
-        uint32_t dev_bitmap = channel_to_bitmap(priv->config.format.channels);
-        void *completed_buf = NULL;
-        void *replacement = NULL;
-        bool short_block = false;
-        bool completion_ambiguous = false;
-#ifdef CONFIG_LISA_AUDIO_RECORD_USE_PIPO
-        completion_ambiguous =
-            (event & CSK_ADCPDM_EVENT_RX_PING_DONE) != 0u &&
-            (event & CSK_ADCPDM_EVENT_RX_PONG_DONE) != 0u;
-#endif
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-        uint8_t diag_flags = 0;
-        if (completion_ambiguous) {
-            diag_flags |= LISA_AUDIO_DIAG_FLAG_BOTH_DONE;
-        }
-        uintptr_t diag_reported_addr = 0u;
-        int32_t diag_xfer_ret = 1;
-#endif
-#ifdef CONFIG_LISA_AUDIO_RECORD_USE_PIPO
-        PIPO_IN_BLOCK completed_block = {0};
-        int32_t xfer_ret = 0;
-        if (!completion_ambiguous) {
-            xfer_ret = ADC_PDM_PiPo_Xferred_Blocks(
-                priv->hdrv, &completed_block, 1, dev_bitmap);
-        }
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-        diag_xfer_ret = xfer_ret;
-#endif
-        if (!completion_ambiguous && xfer_ret != 1) {
-#if defined(CONFIG_LISA_AUDIO_DIAGNOSTICS)
-            priv->dma_xfer_query_fail_count++;
-#endif
-            lisa_audio_request_recovery(&priv->recovery_pending,
-                                        &priv->recovery_reasons,
-                                        LISA_AUDIO_RECOVERY_RECORD_XFER_QUERY);
-        } else {
-            completed_buf = completed_block.sample_data;
-            completed_samples = completed_block.sample_cnt;
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-            diag_reported_addr = (uintptr_t)completed_block.sample_data;
-#endif
-        }
-        if (completed_buf != NULL && completed_samples != priv->buffer_samples) {
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-            diag_flags |= LISA_AUDIO_DIAG_FLAG_SHORT_BLOCK;
-#endif
-#if defined(CONFIG_LISA_AUDIO_DIAGNOSTICS)
-            priv->dma_short_block_count++;
-#endif
-            short_block = true;
-            lisa_audio_request_recovery(&priv->recovery_pending,
-                                        &priv->recovery_reasons,
-                                        LISA_AUDIO_RECOVERY_RECORD_SHORT_BLOCK);
-        }
-#else
-        completed_buf = priv->record_dma_buffer;
-        priv->record_dma_buffer = NULL;
-#endif
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-        lisa_audio_diag_token_t diag_token = lisa_audio_diag_event_begin(
-            LISA_AUDIO_DIAG_STREAM_RECORD, completion_timestamp, event,
-            (uintptr_t)completed_buf, (uint16_t)priv->buffer_samples, diag_flags);
-        lisa_audio_diag_transfer_result(diag_token, diag_xfer_ret,
-                                        diag_reported_addr,
-                                        (uint16_t)completed_samples, diag_flags);
-#endif
+        bool transfer_complete = (event & CSK_ADCPDM_EVENT_RECEIVE_COMPLETE) != 0U;
+        /* 获取已完成的缓冲区 */
+        void *completed_buf = priv->buffers[priv->current_index];
 
-        if (completion_ambiguous) {
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-            lisa_audio_diag_drop(
-                diag_token, LISA_AUDIO_DIAG_EVENT_OWNERSHIP_INVALID);
-#endif
-            lisa_audio_completion_result_t completion =
-                lisa_audio_prepare_completion(
-                    &priv->buffer_owner, NULL, NULL, true, true);
-            if (completion.action == LISA_AUDIO_COMPLETION_RECOVER) {
-                lisa_audio_request_recovery(&priv->recovery_pending,
-                                            &priv->recovery_reasons,
-                                            LISA_AUDIO_RECOVERY_RECORD_DUAL_DONE);
-            }
-            RECORD_DIAG_STATE_ERROR(priv);
-            goto record_complete;
-        }
+        /* Invalidate cache to ensure CPU reads fresh data from DMA */
+        dcache_invalidate_range((uint32_t)completed_buf, (uint32_t)completed_buf + priv->buffer_size);
 
-        if (!priv->is_running || completed_buf == NULL ||
-            lisa_audio_buffer_index(&priv->buffer_owner, completed_buf) < 0) {
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-            lisa_audio_diag_drop(
-                diag_token, LISA_AUDIO_DIAG_EVENT_OWNERSHIP_INVALID);
-#endif
-#if defined(CONFIG_LISA_AUDIO_DIAGNOSTICS)
-            if (completed_buf == NULL ||
-                lisa_audio_buffer_index(&priv->buffer_owner, completed_buf) < 0) {
-                priv->dma_buffer_address_mismatch_count++;
-            }
-#endif
-            RECORD_DIAG_STATE_ERROR(priv);
-            lisa_audio_ownership_site_t site =
-                !priv->is_running
-                    ? LISA_AUDIO_OWNERSHIP_COMPLETED_WHILE_STOPPED
-                    : (completed_buf == NULL
-                           ? LISA_AUDIO_OWNERSHIP_COMPLETED_NULL
-                           : LISA_AUDIO_OWNERSHIP_COMPLETED_OUTSIDE_POOL);
-            record_capture_ownership_from_isr(
-                priv, site, completed_buf, NULL, event);
-            lisa_audio_request_recovery(&priv->recovery_pending,
-                                        &priv->recovery_reasons,
-                                        LISA_AUDIO_RECOVERY_RECORD_OWNERSHIP);
-            goto record_complete;
-        }
-
-        if (!short_block) {
-            (void)xQueueReceiveFromISR(priv->record_free_queue, &replacement,
-                                       &yield);
-        }
-        lisa_audio_completion_result_t completion =
-            lisa_audio_prepare_completion(
-                &priv->buffer_owner, completed_buf, replacement,
-                !short_block, false);
-
-        if (completion.action == LISA_AUDIO_COMPLETION_REUSE_CURRENT) {
-            RECORD_DIAG_DROP(priv);
-            if (!short_block) {
-                RECORD_DIAG_FREE_EMPTY(priv);
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-                lisa_audio_diag_drop(
-                    diag_token, LISA_AUDIO_DIAG_EVENT_FREE_EXHAUSTION);
-#endif
-            }
-            replacement = completion.reload_buffer;
-        } else if (completion.action == LISA_AUDIO_COMPLETION_RECOVER) {
-            RECORD_DIAG_STATE_ERROR(priv);
-            lisa_audio_ownership_site_t site =
-                replacement != NULL &&
-                        lisa_audio_ownership_buffer_state(
-                            &priv->buffer_owner, replacement) !=
-                            LISA_AUDIO_BUFFER_FREE
-                    ? LISA_AUDIO_OWNERSHIP_REPLACEMENT_NOT_FREE
-                    : LISA_AUDIO_OWNERSHIP_COMPLETED_NOT_DMA;
-            record_capture_ownership_from_isr(
-                priv, site, completed_buf, replacement, event);
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-            lisa_audio_diag_drop(
-                diag_token, LISA_AUDIO_DIAG_EVENT_OWNERSHIP_INVALID);
-#endif
-            lisa_audio_request_recovery(&priv->recovery_pending,
-                                        &priv->recovery_reasons,
-                                        LISA_AUDIO_RECOVERY_RECORD_OWNERSHIP);
-            if (completion.return_to_free != NULL &&
-                xQueueSendToBackFromISR(priv->record_free_queue,
-                                        &completion.return_to_free,
-                                        &yield) != pdPASS) {
-                RECORD_DIAG_STATE_ERROR(priv);
-            }
-            goto record_complete;
-        } else {
-            replacement = completion.reload_buffer;
-            dcache_invalidate_range((uint32_t)completed_buf,
-                                    (uint32_t)completed_buf + priv->buffer_size);
+        /* 先尝试提交事件，只有成功时才更新索引，避免数据错乱 */
+        
+        if (priv->is_running) {
             internal_audio_event_t new_event = {
                 .type = AUDIO_EVENT_TYPE_RECORD,
                 .buffer = completed_buf,
-                .samples = completed_samples,
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-                .timestamp = completion_timestamp,
-                .diag_sequence = diag_token.sequence,
-                .diag_trace_slot = diag_token.slot,
-#else
-                .timestamp = completion_timestamp,
-#endif
+                .samples = priv->buffer_samples,
+                .timestamp = SysTimeMsGet() * 1000000ULL,
             };
-            if (audio_submit_event_from_isr(&new_event) != AUDIO_EVENT_RETAINED) {
-                RECORD_DIAG_DROP(priv);
-                (void)record_return_free_from_isr(
-                    priv, completed_buf, event, &yield);
-            }
+            submit_ret = audio_submit_event_from_isr(&new_event);
         }
 
-        if (replacement == NULL) {
-            goto record_complete;
+        /* DMA completion order advances even when the dispatcher drops a
+         * frame; keeping the old index would identify the next PiPo buffer as
+         * the wrong allocation. */
+        if (++priv->current_index >= priv->buffer_count) {
+            priv->current_index = 0;
+        }
+        if (submit_ret != 0 && priv->is_running) {
+            LOGW("Event submit failed, dropped buffer before index %d",
+                 priv->current_index);
         }
 
+        /* 计算下一个用于 DMA 的 buffer 索引 */
+        int next_index = priv->current_index;
+        if (++next_index >= priv->buffer_count) {
+            next_index = 0;
+        }
+
+        uint32_t dev_bitmap = channel_to_bitmap(priv->config.format.channels);
+        void *next_buffer = NULL;
+        UBaseType_t critical_status = taskENTER_CRITICAL_FROM_ISR();
+        bool can_resubmit = priv->callback_enabled && priv->is_running &&
+                            priv->adc_initialized && priv->buffers != NULL;
+        if (can_resubmit) {
+            next_buffer = priv->buffers[next_index];
+        }
+        taskEXIT_CRITICAL_FROM_ISR(critical_status);
+
+        if (can_resubmit) {
 #ifdef CONFIG_LISA_AUDIO_RECORD_USE_PIPO
-        int32_t ret = ADC_PDM_Receive_PiPo(
-            priv->hdrv,
-            &(PIPO_IN_BLOCK){
-                .sample_data = replacement,
-                .sample_cnt = priv->buffer_samples,
-                .flags = 0,
-            },
-            &(uint8_t){1}, dev_bitmap, ADC_PDM_RX_FLAG_START_NOW);
+            /* PiPo 模式 */
+            ret = ADC_PDM_Receive_PiPo(priv->hdrv,
+                                 &(PIPO_IN_BLOCK){
+                                     .sample_data = next_buffer,
+                                     .sample_cnt = priv->buffer_samples,
+                                     .flags = 0
+                                 },
+                                 &(uint8_t){1},
+                                 dev_bitmap,
+                                 ADC_PDM_RX_FLAG_START_NOW);
 #else
-        int32_t ret = ADC_PDM_Receive(priv->hdrv, replacement,
-                                      priv->buffer_samples, dev_bitmap,
-                                      ADC_PDM_RX_FLAG_START_NOW);
-        if (ret == CSK_DRIVER_OK) {
-            priv->record_dma_buffer = replacement;
-        }
+            /* 标准模式 */
+            ret = ADC_PDM_Receive(priv->hdrv,
+                           next_buffer,
+                           priv->buffer_samples,
+                           dev_bitmap,
+                           ADC_PDM_RX_FLAG_START_NOW);
 #endif
+        }
 
-        if (lisa_audio_reload_requires_recovery(ret == CSK_DRIVER_OK)) {
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-            lisa_audio_diag_transfer_result(
-                diag_token, 1, diag_reported_addr,
-                (uint16_t)completed_samples,
-                diag_flags | LISA_AUDIO_DIAG_FLAG_RELOAD_FAIL);
-#endif
-            lisa_audio_request_recovery(&priv->recovery_pending,
-                                        &priv->recovery_reasons,
-                                        LISA_AUDIO_RECOVERY_RECORD_RELOAD);
+        if (can_resubmit && ret != CSK_DRIVER_OK) {
+            CLOG("record_event_callback ADC_PDM_Receive ret:%d", ret);
         }
-record_complete:
-        if (priv->recovery_pending) {
-            audio_dispatch_recovery_from_isr(&yield);
+
+        if (transfer_complete && (!can_resubmit || ret != CSK_DRIVER_OK)) {
+            critical_status = taskENTER_CRITICAL_FROM_ISR();
+            priv->dma_active = false;
+            taskEXIT_CRITICAL_FROM_ISR(critical_status);
         }
-#if defined(CONFIG_LISA_AUDIO_DIAG_FLIGHT_RECORDER)
-        lisa_audio_diag_event_complete(diag_token);
-#endif
     }
 
     if (event & CSK_ADCPDM_EVENT_RX_FIFO_FULL) {
-#if defined(CONFIG_LISA_AUDIO_DIAGNOSTICS)
-        priv->fifo_full_count++;
-#endif
+        LOGW("Record FIFO full");
     }
 
     if (event & CSK_ADCPDM_EVENT_RX_FIFO_OVERRUN) {
-#if defined(CONFIG_LISA_AUDIO_DIAGNOSTICS)
-        priv->fifo_overrun_count++;
-#endif
+        LOGE("Record FIFO overrun");
     }
 
-    portYIELD_FROM_ISR(yield);
+exit:
+    record_callback_exit(priv);
 }
 
 /* ===== Record API 实现 ===== */
 
-int arcs_audio_record_config(lisa_audio_record_priv_t *priv, const lisa_audio_record_config_t *config)
+static int arcs_audio_record_config_impl(lisa_audio_record_priv_t *priv,
+                                         const lisa_audio_record_config_t *config,
+                                         bool restore_on_error)
 {
     int ret = 0;
+    lisa_audio_record_config_t old_config = priv->config;
+    bool restore_old = restore_on_error && priv->adc_initialized;
 
     if (!config) {
         return LISA_DEVICE_ERR_INVALID;
     }
 
-    uint32_t required_buffer_size = record_required_buffer_size(config);
-    if (priv->buffers != NULL &&
-        (priv->allocated_buffer_size != required_buffer_size ||
-         priv->allocated_buffer_count != CONFIG_LISA_AUDIO_RECORD_BUFFER_COUNT)) {
-        if (priv->is_running || priv->record_free_queue == NULL ||
-            lisa_audio_buffer_count_state(&priv->buffer_owner,
-                                          LISA_AUDIO_BUFFER_FREE) !=
-                priv->allocated_buffer_count ||
-            uxQueueMessagesWaiting(priv->record_free_queue) !=
-                priv->allocated_buffer_count) {
-            return LISA_DEVICE_ERR_BUSY;
-        }
-        record_release_allocated_pool(priv);
+    /* Configuration is a pre-start operation.  Refuse to tear down an active
+     * stream here; callers must stop it first so a failed reconfiguration
+     * cannot leave the previous capture state partially reconstructed. */
+    if (priv->status != LISA_AUDIO_STATUS_IDLE || priv->is_running) {
+        LOGE("Cannot reconfigure record while active");
+        return LISA_DEVICE_ERR_INVALID;
     }
+
+    /* Reconfiguration can race the ADC completion callback.  Stop the DMA
+     * stream and drain callbacks before uninitializing the driver or touching
+     * buffers owned by the previous configuration. */
+    taskENTER_CRITICAL();
+    priv->callback_enabled = false;
+    priv->is_running = false;
+    taskEXIT_CRITICAL();
+
+    ret = record_stop_dma_and_wait(priv);
+    if (ret != LISA_DEVICE_OK) {
+        priv->status = LISA_AUDIO_STATUS_ERROR;
+        return ret;
+    }
+    record_release_buffers(priv);
+    priv->status = LISA_AUDIO_STATUS_IDLE;
 
     memcpy(&priv->config, config, sizeof(lisa_audio_record_config_t));
 
@@ -502,20 +477,7 @@ int arcs_audio_record_config(lisa_audio_record_priv_t *priv, const lisa_audio_re
         goto exit;
     }
 
-    uint32_t gain_a = ADC_PDM_GAIN_A_VAL(config->gain.analog_gain);
-    uint32_t gain_d = ADC_PDM_GAIN_D_VAL(config->gain.digital_gain);
-    uint32_t vol_flag = 0;
-
-    if (config->format.channels & LISA_AUDIO_CH_LEFT) {
-        vol_flag |= ADC_PDM_VOL_FLAG_A_LEFT | ADC_PDM_VOL_FLAG_D_LEFT;
-    }
-    if (config->format.channels & LISA_AUDIO_CH_RIGHT) {
-        gain_a |= ADC_PDM_GAIN_A_VAL(config->gain.analog_gain) << 16;
-        gain_d |= ADC_PDM_GAIN_D_VAL(config->gain.digital_gain) << 16;
-        vol_flag |= ADC_PDM_VOL_FLAG_A_RIGHT | ADC_PDM_VOL_FLAG_D_RIGHT;
-    }
-
-    ret = ADC_PDM_SetVolume(priv->hdrv, gain_a, gain_d, vol_flag);
+    ret = record_apply_uniform_gain(priv, &config->gain);
     if (ret != 0) {
         LOGE("ADC_PDM_SetVolume failed: %d", ret);
         goto exit;
@@ -531,6 +493,7 @@ int arcs_audio_record_config(lisa_audio_record_priv_t *priv, const lisa_audio_re
         goto exit;
     }
 
+    priv->current_index = 0;
     priv->status = LISA_AUDIO_STATUS_IDLE;
 
     LOGI("Record configured: rate=%d, gain=%d/%d dB",
@@ -539,181 +502,42 @@ int arcs_audio_record_config(lisa_audio_record_priv_t *priv, const lisa_audio_re
          config->gain.digital_gain);
 
 exit:
-    return ret;
-}
-
-int arcs_audio_record_rebuild_free_pool(lisa_audio_record_priv_t *priv)
-{
-    if (priv == NULL || priv->buffers == NULL || priv->buffer_states == NULL ||
-        priv->record_free_queue == NULL || priv->buffer_count == 0) {
-        if (priv != NULL) {
-            RECORD_DIAG_REBUILD_FAILURE(priv);
+    if (ret != 0) {
+        int cleanup_ret = record_cleanup_failed_operation(priv);
+        if (cleanup_ret != LISA_DEVICE_OK) {
+            return cleanup_ret;
         }
-        return LISA_DEVICE_ERR_INVALID;
-    }
-
-    xQueueReset(priv->record_free_queue);
-    if (!lisa_audio_buffer_owner_init(&priv->buffer_owner, priv->buffers,
-                                      priv->buffer_states,
-                                      priv->buffer_count)) {
-        RECORD_DIAG_STATE_ERROR(priv);
-        RECORD_DIAG_REBUILD_FAILURE(priv);
-        return LISA_DEVICE_ERR_INVALID;
-    }
-
-    for (uint8_t i = 0; i < priv->buffer_count; ++i) {
-        void *buffer = priv->buffers[i];
-        if (xQueueSendToBack(priv->record_free_queue, &buffer, 0) != pdPASS) {
-            RECORD_DIAG_STATE_ERROR(priv);
-            record_capture_ownership(
-                priv, LISA_AUDIO_OWNERSHIP_FREE_QUEUE_RETURN,
-                buffer, NULL);
-            RECORD_DIAG_REBUILD_FAILURE(priv);
-            return LISA_DEVICE_ERR_NO_MEM;
+        if (priv->adc_initialized) {
+            ADC_PDM_PowerControl(priv->hdrv, CSK_POWER_OFF);
+            ADC_PDM_Uninitialize(priv->hdrv);
+            priv->adc_initialized = false;
         }
-    }
 
-    if (uxQueueMessagesWaiting(priv->record_free_queue) != priv->buffer_count) {
-        RECORD_DIAG_REBUILD_FAILURE(priv);
-        return LISA_DEVICE_ERR_IO;
-    }
-    priv->recovery_pending = false;
-    return LISA_DEVICE_OK;
-}
-
-bool arcs_audio_record_mark_reading(lisa_audio_record_priv_t *priv,
-                                    void *buffer)
-{
-    if (priv == NULL || !lisa_audio_buffer_transition(
-                            &priv->buffer_owner, buffer,
-                            LISA_AUDIO_BUFFER_READY,
-                            LISA_AUDIO_BUFFER_READING)) {
-        if (priv != NULL) {
-            RECORD_DIAG_STATE_ERROR(priv);
-            record_capture_ownership(
-                priv, LISA_AUDIO_OWNERSHIP_DISPATCH_NOT_READY,
-                buffer, NULL);
-            LOGE("Record READY->READING ownership failure: buffer=%p", buffer);
-            lisa_audio_request_recovery(&priv->recovery_pending,
-                                        &priv->recovery_reasons,
-                                        LISA_AUDIO_RECOVERY_RECORD_OWNERSHIP);
-        }
-        return false;
-    }
-    return true;
-}
-
-bool arcs_audio_record_release_buffer(lisa_audio_record_priv_t *priv,
-                                      void *buffer)
-{
-    if (priv == NULL || !lisa_audio_buffer_transition(
-                            &priv->buffer_owner, buffer,
-                            LISA_AUDIO_BUFFER_READING,
-                            LISA_AUDIO_BUFFER_FREE)) {
-        if (priv != NULL) {
-            RECORD_DIAG_STATE_ERROR(priv);
-            record_capture_ownership(
-                priv, LISA_AUDIO_OWNERSHIP_DISPATCH_NOT_READING,
-                buffer, NULL);
-            LOGE("Record READING->FREE ownership failure: buffer=%p", buffer);
-            lisa_audio_request_recovery(&priv->recovery_pending,
-                                        &priv->recovery_reasons,
-                                        LISA_AUDIO_RECOVERY_RECORD_OWNERSHIP);
-        }
-        return false;
-    }
-    if (xQueueSendToBack(priv->record_free_queue, &buffer, 0) != pdPASS) {
-        RECORD_DIAG_STATE_ERROR(priv);
-        record_capture_ownership(
-            priv, LISA_AUDIO_OWNERSHIP_FREE_QUEUE_RETURN,
-            buffer, NULL);
-        LOGE("Record READING->FREE queue failure: buffer=%p", buffer);
-        lisa_audio_request_recovery(&priv->recovery_pending,
-                                    &priv->recovery_reasons,
-                                    LISA_AUDIO_RECOVERY_RECORD_OWNERSHIP);
-        return false;
-    }
-    return true;
-}
-
-static void record_release_allocated_pool(lisa_audio_record_priv_t *priv)
-{
-    if (priv->record_free_queue != NULL) {
-        vQueueDelete(priv->record_free_queue);
-        priv->record_free_queue = NULL;
-    }
-    if (priv->buffer_states != NULL) {
-        lisa_mem_free(priv->buffer_states);
-        priv->buffer_states = NULL;
-    }
-    if (priv->buffers != NULL) {
-        for (uint8_t i = 0; i < priv->buffer_count; ++i) {
-            if (priv->buffers[i] != NULL) {
-                lisa_mem_free(priv->buffers[i]);
+        if (restore_old) {
+            int restore_ret = arcs_audio_record_config_impl(priv, &old_config, false);
+            if (restore_ret != LISA_DEVICE_OK) {
+                LOGE("Failed to restore previous record config: %d", restore_ret);
             }
         }
-        lisa_mem_free(priv->buffers);
-        priv->buffers = NULL;
-    }
-    priv->allocated_buffer_count = 0;
-    priv->allocated_buffer_size = 0;
-    priv->buffer_owner.buffers = NULL;
-    priv->buffer_owner.states = NULL;
-    priv->buffer_owner.count = 0;
-}
-
-static int record_allocate_pool(lisa_audio_record_priv_t *priv)
-{
-    priv->buffers = lisa_mem_alloc(sizeof(void *) * priv->buffer_count);
-    if (priv->buffers == NULL) {
-        return LISA_DEVICE_ERR_NO_MEM;
-    }
-    memset(priv->buffers, 0, sizeof(void *) * priv->buffer_count);
-
-    for (uint8_t i = 0; i < priv->buffer_count; ++i) {
-        priv->buffers[i] = lisa_mem_align_alloc(32, priv->buffer_size);
-        if (priv->buffers[i] == NULL) {
-            record_release_allocated_pool(priv);
-            return LISA_DEVICE_ERR_NO_MEM;
-        }
-    }
-
-    priv->buffer_states = lisa_mem_alloc(priv->buffer_count);
-    priv->record_free_queue = xQueueCreate(priv->buffer_count, sizeof(void *));
-    if (priv->buffer_states == NULL || priv->record_free_queue == NULL) {
-        record_release_allocated_pool(priv);
-        return LISA_DEVICE_ERR_NO_MEM;
-    }
-
-    int ret = arcs_audio_record_rebuild_free_pool(priv);
-    if (ret != LISA_DEVICE_OK) {
-        record_release_allocated_pool(priv);
-    } else {
-        priv->allocated_buffer_count = priv->buffer_count;
-        priv->allocated_buffer_size = priv->buffer_size;
     }
     return ret;
 }
 
-static int record_abort_dma(lisa_audio_record_priv_t *priv)
+int arcs_audio_record_config(lisa_audio_record_priv_t *priv,
+                             const lisa_audio_record_config_t *config)
 {
-    int32_t abort_ret = ADC_PDM_Abort(
-        priv->hdrv, channel_to_bitmap(priv->config.format.channels));
-    /* A successful HAL abort guarantees no later callback can reload DMA. */
-    if (!lisa_audio_abort_releases_dma(abort_ret == CSK_DRIVER_OK)) {
-        lisa_audio_request_recovery(&priv->recovery_pending,
-                                    &priv->recovery_reasons,
-                                    LISA_AUDIO_RECOVERY_CONTROL);
-        return LISA_DEVICE_ERR_IO;
+    if (!priv || !config) {
+        return LISA_DEVICE_ERR_INVALID;
     }
-    return LISA_DEVICE_OK;
+    return arcs_audio_record_config_impl(priv, config, true);
 }
 
 static int record_start_locked(lisa_audio_record_priv_t *priv)
 {
     int ret = LISA_DEVICE_OK;
 
-    if (priv->recovery_pending) {
+    if (priv->status == LISA_AUDIO_STATUS_ERROR) {
+        LOGE("Record cleanup is pending; stop before restarting");
         return LISA_DEVICE_ERR_BUSY;
     }
 
@@ -722,147 +546,62 @@ static int record_start_locked(lisa_audio_record_priv_t *priv)
         priv->buffer_samples = CONFIG_LISA_AUDIO_RECORD_BUFFER_SAMPLES * channel_count(priv->config.format.channels);
         priv->buffer_size = priv->buffer_samples * (RECORD_SAMPLE_BITS / 8);
 
-        if (priv->buffers == NULL && record_allocate_pool(priv) != LISA_DEVICE_OK) {
-            LOGE("Failed to allocate record DMA pool");
-            return LISA_DEVICE_ERR_NO_MEM;
+        if (!priv->buffers) {
+            priv->buffers = lisa_mem_calloc(priv->buffer_count,
+                                            sizeof(void *));
+            if (!priv->buffers) {
+                LOGE("Failed to allocate buffer array, size: %d", sizeof(void *) * priv->buffer_count);
+                return LISA_DEVICE_ERR_NO_MEM;
+            }
+
+            for (int i = 0; i < priv->buffer_count; i++) {
+                priv->buffers[i] = lisa_mem_align_alloc(32, priv->buffer_size);
+                if (!priv->buffers[i]) {
+                    LOGE("Failed to allocate buffer %d", i);
+                    record_release_buffers(priv);
+                    return LISA_DEVICE_ERR_NO_MEM;
+                }
+            }
         }
-        if (priv->allocated_buffer_count != priv->buffer_count ||
-            priv->allocated_buffer_size != priv->buffer_size) {
-            return LISA_DEVICE_ERR_INVALID;
-        }
+
+        priv->current_index = 0;
 
         uint32_t dev_bitmap = channel_to_bitmap(priv->config.format.channels);
-        void *first = NULL;
-        void *second = NULL;
 
-        if (xQueueReceive(priv->record_free_queue, &first, 0) != pdPASS) {
-            return LISA_DEVICE_ERR_NO_MEM;
-        }
-
-#ifdef CONFIG_LISA_AUDIO_RECORD_USE_PIPO
-        if (xQueueReceive(priv->record_free_queue, &second, 0) != pdPASS) {
-            xQueueSendToBack(priv->record_free_queue, &first, 0);
-            return LISA_DEVICE_ERR_NO_MEM;
-        }
-        if (first == second) {
-            RECORD_DIAG_STATE_ERROR(priv);
-            record_capture_ownership(
-                priv, LISA_AUDIO_OWNERSHIP_START_DUPLICATE,
-                first, second);
-            lisa_audio_request_recovery(&priv->recovery_pending,
-                                        &priv->recovery_reasons,
-                                        LISA_AUDIO_RECOVERY_RECORD_OWNERSHIP);
-            xQueueSendToBack(priv->record_free_queue, &first, 0);
-            return LISA_DEVICE_ERR_IO;
-        }
-#endif
-        bool first_owned = lisa_audio_buffer_transition(
-            &priv->buffer_owner, first,
-            LISA_AUDIO_BUFFER_FREE, LISA_AUDIO_BUFFER_DMA);
-#ifdef CONFIG_LISA_AUDIO_RECORD_USE_PIPO
-        bool second_owned = lisa_audio_buffer_transition(
-            &priv->buffer_owner, second,
-            LISA_AUDIO_BUFFER_FREE, LISA_AUDIO_BUFFER_DMA);
-#endif
-        if (!first_owned
-#ifdef CONFIG_LISA_AUDIO_RECORD_USE_PIPO
-            || !second_owned
-#endif
-        ) {
-            RECORD_DIAG_STATE_ERROR(priv);
-            record_capture_ownership(
-                priv, LISA_AUDIO_OWNERSHIP_START_NOT_FREE,
-                first_owned ? second : first,
-                first_owned ? first : second);
-            lisa_audio_request_recovery(&priv->recovery_pending,
-                                        &priv->recovery_reasons,
-                                        LISA_AUDIO_RECOVERY_RECORD_OWNERSHIP);
-            if (first_owned) {
-                (void)lisa_audio_buffer_transition(
-                    &priv->buffer_owner, first,
-                    LISA_AUDIO_BUFFER_DMA, LISA_AUDIO_BUFFER_FREE);
-            }
-            int first_index = lisa_audio_buffer_index(&priv->buffer_owner, first);
-            if (first_index >= 0 &&
-                priv->buffer_states[first_index] == LISA_AUDIO_BUFFER_FREE) {
-                xQueueSendToBack(priv->record_free_queue, &first, 0);
-            }
-#ifdef CONFIG_LISA_AUDIO_RECORD_USE_PIPO
-            if (second_owned) {
-                (void)lisa_audio_buffer_transition(
-                    &priv->buffer_owner, second,
-                    LISA_AUDIO_BUFFER_DMA, LISA_AUDIO_BUFFER_FREE);
-            }
-            int second_index = lisa_audio_buffer_index(&priv->buffer_owner, second);
-            if (second_index >= 0 &&
-                priv->buffer_states[second_index] == LISA_AUDIO_BUFFER_FREE) {
-                xQueueSendToBack(priv->record_free_queue, &second, 0);
-            }
-#endif
-            return LISA_DEVICE_ERR_IO;
-        }
-
+        taskENTER_CRITICAL();
         priv->is_running = true;
-#ifdef CONFIG_LISA_AUDIO_RECORD_USE_PIPO
+        priv->callback_enabled = true;
+        priv->dma_active = true;
+        taskEXIT_CRITICAL();
+
+        #ifdef CONFIG_LISA_AUDIO_RECORD_USE_PIPO
         /* PiPo 双缓冲启动 */
         ret = ADC_PDM_Receive_PiPo(priv->hdrv, (PIPO_IN_BLOCK[]){
-            { .sample_data = first, .sample_cnt = priv->buffer_samples, .flags = 0 },
-            { .sample_data = second, .sample_cnt = priv->buffer_samples, .flags = 0 },
+            { .sample_data = priv->buffers[0], .sample_cnt = priv->buffer_samples, .flags = 0 },
+            { .sample_data = priv->buffers[1], .sample_cnt = priv->buffer_samples, .flags = 0 },
         }, &(uint8_t){2}, dev_bitmap, ADC_PDM_RX_FLAG_START_NOW);
-#else
+        #else
         /* 标准单缓冲启动 */
-        ret = ADC_PDM_Receive(priv->hdrv, first, priv->buffer_samples,
-                              dev_bitmap, ADC_PDM_RX_FLAG_START_NOW);
-        if (ret == CSK_DRIVER_OK) {
-            priv->record_dma_buffer = first;
-        }
-#endif
+        ret = ADC_PDM_Receive(priv->hdrv,
+                                priv->buffers[0],
+                                priv->buffer_samples,
+                                dev_bitmap,
+                                ADC_PDM_RX_FLAG_START_NOW);
+        #endif
 
-        if (ret != CSK_DRIVER_OK) {
+        if (ret == 0) {
+            priv->status = LISA_AUDIO_STATUS_RUNNING;
+            LOGI("Record started");
+        } else {
             LOGE("ADC_PDM_Receive failed: %d", ret);
-            if (record_abort_dma(priv) != LISA_DEVICE_OK) {
-                return LISA_DEVICE_ERR_IO;
-            }
-
-            priv->is_running = false;
-            bool first_released = lisa_audio_buffer_transition(
-                &priv->buffer_owner, first,
-                LISA_AUDIO_BUFFER_DMA, LISA_AUDIO_BUFFER_FREE);
-            bool first_queued = first_released &&
-                xQueueSendToBack(priv->record_free_queue, &first, 0) == pdPASS;
-            if (!first_queued) {
-                RECORD_DIAG_STATE_ERROR(priv);
-                record_capture_ownership(
-                    priv,
-                    first_released ? LISA_AUDIO_OWNERSHIP_FREE_QUEUE_RETURN
-                                   : LISA_AUDIO_OWNERSHIP_STOP_RETURN,
-                    first, NULL);
-                lisa_audio_request_recovery(
-                    &priv->recovery_pending, &priv->recovery_reasons,
-                    LISA_AUDIO_RECOVERY_RECORD_OWNERSHIP);
-            }
-#ifdef CONFIG_LISA_AUDIO_RECORD_USE_PIPO
-            bool second_released = lisa_audio_buffer_transition(
-                &priv->buffer_owner, second,
-                LISA_AUDIO_BUFFER_DMA, LISA_AUDIO_BUFFER_FREE);
-            bool second_queued = second_released &&
-                xQueueSendToBack(priv->record_free_queue, &second, 0) == pdPASS;
-            if (!second_queued) {
-                RECORD_DIAG_STATE_ERROR(priv);
-                record_capture_ownership(
-                    priv,
-                    second_released ? LISA_AUDIO_OWNERSHIP_FREE_QUEUE_RETURN
-                                    : LISA_AUDIO_OWNERSHIP_STOP_RETURN,
-                    second, NULL);
-                lisa_audio_request_recovery(
-                    &priv->recovery_pending, &priv->recovery_reasons,
-                    LISA_AUDIO_RECOVERY_RECORD_OWNERSHIP);
-            }
-#endif
-            return LISA_DEVICE_ERR_IO;
+            taskENTER_CRITICAL();
+            priv->dma_active = false;
+            taskEXIT_CRITICAL();
+            int cleanup_ret = record_cleanup_failed_operation(priv);
+            return cleanup_ret == LISA_DEVICE_OK
+                       ? LISA_DEVICE_ERR_IO
+                       : cleanup_ret;
         }
-        priv->status = LISA_AUDIO_STATUS_RUNNING;
-        LOGI("Record started");
     }
 
     return ret;
@@ -870,41 +609,27 @@ static int record_start_locked(lisa_audio_record_priv_t *priv)
 
 static int record_stop_locked(lisa_audio_record_priv_t *priv)
 {
-    bool needs_stop = priv->is_running ||
-                      priv->status == LISA_AUDIO_STATUS_PAUSED ||
-                      lisa_audio_buffer_count_state(
-                          &priv->buffer_owner, LISA_AUDIO_BUFFER_DMA) != 0;
-    if (needs_stop) {
-        if (record_abort_dma(priv) != LISA_DEVICE_OK) {
-            return LISA_DEVICE_ERR_IO;
-        }
-
-        priv->is_running = false;
-        priv->status = LISA_AUDIO_STATUS_IDLE;
-
-        for (uint8_t i = 0; i < priv->buffer_count; ++i) {
-            if (priv->buffer_states[i] == LISA_AUDIO_BUFFER_DMA) {
-                void *buffer = priv->buffers[i];
-                bool released = lisa_audio_buffer_transition(
-                    &priv->buffer_owner, buffer,
-                    LISA_AUDIO_BUFFER_DMA, LISA_AUDIO_BUFFER_FREE);
-                bool queued = released &&
-                    xQueueSendToBack(priv->record_free_queue, &buffer, 0) == pdPASS;
-                if (!queued) {
-                    RECORD_DIAG_STATE_ERROR(priv);
-                    record_capture_ownership(
-                        priv,
-                        released ? LISA_AUDIO_OWNERSHIP_FREE_QUEUE_RETURN
-                                 : LISA_AUDIO_OWNERSHIP_STOP_RETURN,
-                        buffer, NULL);
-                    lisa_audio_request_recovery(
-                        &priv->recovery_pending, &priv->recovery_reasons,
-                        LISA_AUDIO_RECOVERY_RECORD_OWNERSHIP);
-                }
-            }
-        }
-        priv->record_dma_buffer = NULL;
+    /* The ADC callback runs in interrupt context and contributes to
+     * callback_inflight.  A synchronous stop there cannot wait for itself,
+     * and must not release DMA buffers until the callback has returned. */
+    if (xPortIsInsideInterrupt() == pdTRUE) {
+        LOGW("Record stop requested from ADC callback; retry from task context");
+        return LISA_DEVICE_ERR_BUSY;
     }
+
+    taskENTER_CRITICAL();
+    priv->callback_enabled = false;
+    priv->is_running = false;
+    taskEXIT_CRITICAL();
+
+    int ret = record_stop_dma_and_wait(priv);
+    if (ret != LISA_DEVICE_OK) {
+        priv->status = LISA_AUDIO_STATUS_ERROR;
+        return ret;
+    }
+    priv->status = LISA_AUDIO_STATUS_IDLE;
+
+    record_release_buffers(priv);
     return LISA_DEVICE_OK;
 }
 
@@ -945,23 +670,25 @@ int arcs_audio_record_control(lisa_audio_record_priv_t *priv, uint32_t cmd, void
 
     case LISA_AUDIO_IOCTL_RECORD_SET_GAIN:
         if (arg) {
-            lisa_audio_record_config_t *config = &priv->config;
             lisa_audio_gain_t *gain = (lisa_audio_gain_t *)arg;
-            uint32_t gain_a = ADC_PDM_GAIN_A_VAL(gain->analog_gain);
-            uint32_t gain_d = ADC_PDM_GAIN_D_VAL(gain->digital_gain);
-            uint32_t vol_flag = 0;
 
-            if (config->format.channels & LISA_AUDIO_CH_LEFT) {
-                vol_flag |= ADC_PDM_VOL_FLAG_A_LEFT | ADC_PDM_VOL_FLAG_D_LEFT;
-            }
-            if (config->format.channels & LISA_AUDIO_CH_RIGHT) {
-                gain_a |= ADC_PDM_GAIN_A_VAL(gain->analog_gain) << 16;
-                gain_d |= ADC_PDM_GAIN_D_VAL(gain->digital_gain) << 16;
-                vol_flag |= ADC_PDM_VOL_FLAG_A_RIGHT | ADC_PDM_VOL_FLAG_D_RIGHT;
-            }
-
-            ret = ADC_PDM_SetVolume(priv->hdrv, gain_a, gain_d, vol_flag);
+            ret = record_apply_uniform_gain(priv, gain);
             LOGI("Record gain set: %d/%d dB", gain->analog_gain, gain->digital_gain);
+        }
+        break;
+
+    case LISA_AUDIO_IOCTL_RECORD_SET_CHANNEL_GAIN:
+        if (arg) {
+            lisa_audio_record_channel_gain_t *gain = (lisa_audio_record_channel_gain_t *)arg;
+
+            ret = record_apply_channel_gain(priv, gain);
+            LOGI("Record channel gain set: L=%d/%d dB, R=%d/%d dB",
+                 gain->left.analog_gain,
+                 gain->left.digital_gain,
+                 gain->right.analog_gain,
+                 gain->right.digital_gain);
+        } else {
+            ret = LISA_DEVICE_ERR_INVALID;
         }
         break;
 
@@ -992,6 +719,38 @@ int arcs_audio_record_init(lisa_audio_record_priv_t *priv)
     priv->initialized = true;
 
     LOGI("LISA Audio Record initialized");
+
+    return LISA_DEVICE_OK;
+}
+
+int arcs_audio_record_deinit(lisa_audio_record_priv_t *priv)
+{
+    if (priv == NULL) {
+        return LISA_DEVICE_ERR_INVALID;
+    }
+    if (!priv->initialized) {
+        return LISA_DEVICE_OK;
+    }
+
+    /* 停止采集并释放运行期 buffer。record_stop_locked 仅在 DMA 实际持有
+     * buffer 时 Abort，随后释放 buffers 数组与各 buffer。 */
+    int ret = record_stop_locked(priv);
+    if (ret != LISA_DEVICE_OK) {
+        return ret;
+    }
+
+    /* 关闭 ADC PDM：先 PowerControl(OFF) 再 Uninitialize，使硬件回到上电初始态 */
+    if (priv->hdrv) {
+        ADC_PDM_PowerControl(priv->hdrv, CSK_POWER_OFF);
+        ADC_PDM_Uninitialize(priv->hdrv);
+    }
+
+    priv->status = LISA_AUDIO_STATUS_IDLE;
+    priv->is_running = false;
+    priv->adc_initialized = false;
+    priv->initialized = false;
+
+    LOGI("LISA Audio Record deinitialized");
 
     return LISA_DEVICE_OK;
 }

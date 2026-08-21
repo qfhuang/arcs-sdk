@@ -12,9 +12,11 @@
 #include "port/venusa/lisa_audio_internal.h"
 
 #define lisa_audio_port_record_init       venusa_audio_record_init
+#define lisa_audio_port_record_deinit     venusa_audio_record_deinit
 #define lisa_audio_port_record_config     venusa_audio_record_config
 #define lisa_audio_port_record_control    venusa_audio_record_control
 #define lisa_audio_port_play_init         venusa_audio_play_init
+#define lisa_audio_port_play_deinit       venusa_audio_play_deinit
 #define lisa_audio_port_play_config       venusa_audio_play_config
 #define lisa_audio_port_play_write        venusa_audio_play_write
 #define lisa_audio_port_play_get_buffer   venusa_audio_play_get_buffer
@@ -27,9 +29,6 @@
 #define MAX_AUDIO_OBSERVERS 4
 #define WAIT_DATA_TIMEOUT    (20)
 #define DISPATCH_QUEUE_SIZE (CONFIG_LISA_AUDIO_RECORD_BUFFER_COUNT - 1)
-#define AUDIO_DIAG_PERIOD_MS (1000U)
-#define AUDIO_TIMESTAMP_GAP_WARN_US (5000ULL)
-#define AUDIO_TIMESTAMP_ORDER_RESYNC_US (16000ULL)
 
 
 // Observer for the unified callback
@@ -70,15 +69,6 @@ typedef struct {
 
     volatile uint32_t pending_record_drops;  // Number of record frames to drop for sync
     volatile uint32_t pending_echo_drops;    // Number of echo frames to drop for
-    volatile uint32_t record_queue_full_count;
-    volatile uint32_t echo_queue_full_count;
-    volatile uint32_t paired_frame_count;
-    volatile uint32_t timestamp_gap_count;
-    volatile uint64_t max_timestamp_gap_us;
-    volatile uint32_t timestamp_order_drop_count;
-    volatile uint32_t timestamp_order_resync_count;
-    volatile uint64_t max_timestamp_order_gap_us;
-    volatile uint32_t unpaired_wait_count;
 } lisa_audio_priv_t;
 
 static int audio_record_config(lisa_device_t *dev, const lisa_audio_record_config_t *config)
@@ -182,6 +172,12 @@ static int audio_ioctl(lisa_device_t *dev, uint8_t cmd, void *arg)
             }
             lisa_mutex_lock(priv->mutex, -1);
             priv->phase_comp = *(lisa_audio_phase_compensation_t *)arg;
+            priv->record_drop_samples = 0;
+            priv->pending_record_drops = 0;
+#if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
+            priv->echo_drop_samples = 0;
+            priv->pending_echo_drops = 0;
+#endif
             lisa_mutex_unlock(priv->mutex);
             return LISA_DEVICE_OK;
 
@@ -268,39 +264,25 @@ static const lisa_audio_api_t audio_api = {
 
 static lisa_audio_priv_t audio_priv = { 0 };
 
-static void audio_diag_report(lisa_audio_priv_t *priv)
+/* Consume the requested number of leading samples without dropping the rest of the DMA block. */
+static bool audio_consume_phase_skip(internal_audio_event_t *event,
+                                     uint16_t target,
+                                     uint32_t *dropped)
 {
-#if defined(CONFIG_LISA_AUDIO_DIAGNOSTICS)
-    static uint32_t last_diag_ms;
-    uint32_t now_ms = SysTimeMsGet();
-    uint32_t echo_xfer_query_fail = 0;
-    uint32_t echo_short = 0;
-#if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
-    echo_xfer_query_fail = priv->play.echo_xfer_query_fail_count;
-    echo_short = priv->play.echo_short_block_count;
-#endif
-    if ((uint32_t)(now_ms - last_diag_ms) < AUDIO_DIAG_PERIOD_MS) {
-        return;
+    if (!event || !event->buffer || event->samples == 0 || *dropped >= target) {
+        return false;
     }
-    LOGI("audio diag: rec_full=%u echo_full=%u paired=%u gap>%lluus=%u max_gap=%lluus order_drop=%u order_resync>%lluus=%u max_order_gap=%lluus wait=%u qrec=%u qecho=%u rec_xfer_query_fail=%u rec_short=%u echo_xfer_query_fail=%u echo_short=%u",
-         priv->record_queue_full_count, priv->echo_queue_full_count,
-         priv->paired_frame_count, AUDIO_TIMESTAMP_GAP_WARN_US,
-         priv->timestamp_gap_count, priv->max_timestamp_gap_us,
-         priv->timestamp_order_drop_count,
-         AUDIO_TIMESTAMP_ORDER_RESYNC_US,
-         priv->timestamp_order_resync_count,
-         priv->max_timestamp_order_gap_us,
-         priv->unpaired_wait_count,
-         (unsigned int)uxQueueMessagesWaiting(priv->record_queue),
-         (unsigned int)uxQueueMessagesWaiting(priv->echo_queue),
-         priv->record.dma_xfer_query_fail_count,
-         priv->record.dma_short_block_count,
-         echo_xfer_query_fail,
-         echo_short);
-    last_diag_ms = now_ms;
-#else
-    (void)priv;
-#endif
+
+    uint32_t remaining = (uint32_t)target - *dropped;
+    if (remaining >= event->samples) {
+        *dropped += event->samples;
+        return true;
+    }
+
+    event->buffer = (uint8_t *)event->buffer + remaining * sizeof(int16_t);
+    event->samples -= remaining;
+    *dropped = target;
+    return false;
 }
 
 int audio_submit_event_from_isr(internal_audio_event_t *event)
@@ -318,8 +300,9 @@ int audio_submit_event_from_isr(internal_audio_event_t *event)
             return 0;
         }
 
-        if(audio_priv.phase_comp.record_skip_samples > audio_priv.record_drop_samples){
-            audio_priv.record_drop_samples += event->samples;
+        if (audio_consume_phase_skip(event,
+                                     audio_priv.phase_comp.record_skip_samples,
+                                     &audio_priv.record_drop_samples)) {
             return 0;
         }
             /* Send to target queue */
@@ -327,9 +310,9 @@ int audio_submit_event_from_isr(internal_audio_event_t *event)
                       ? xQueueSendFromISR(audio_priv.record_queue, event, &yield)
                       : xQueueSend(audio_priv.record_queue, event, 0);
         if (ok != pdPASS) {
-            /* ISR only counts; dispatcher emits a rate-limited summary. */
-            audio_priv.record_queue_full_count++;
+            /* Queue full - frame dropped (logged in dispatch thread) */
             audio_priv.pending_echo_drops++;
+            LOGE("Record queue full, frame dropped");
             ret = LISA_DEVICE_ERR_NO_MEM;
         }
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
@@ -344,8 +327,9 @@ int audio_submit_event_from_isr(internal_audio_event_t *event)
             return 0;
         }
 
-        if(audio_priv.phase_comp.echo_skip_samples > audio_priv.echo_drop_samples){
-            audio_priv.echo_drop_samples += event->samples;
+        if (audio_consume_phase_skip(event,
+                                     audio_priv.phase_comp.echo_skip_samples,
+                                     &audio_priv.echo_drop_samples)) {
             return 0;
         }
 
@@ -354,9 +338,9 @@ int audio_submit_event_from_isr(internal_audio_event_t *event)
                       ? xQueueSendFromISR(audio_priv.echo_queue, event, &yield)
                       : xQueueSend(audio_priv.echo_queue, event, 0);
         if (ok != pdPASS) {
-            /* ISR only counts; dispatcher emits a rate-limited summary. */
-            audio_priv.echo_queue_full_count++;
+            /* Queue full - frame dropped (logged in dispatch thread) */
             audio_priv.pending_record_drops++;
+            LOGE("Echo queue full, frame dropped");
             ret = LISA_DEVICE_ERR_NO_MEM;
         }
 #endif
@@ -458,15 +442,6 @@ static int lisa_audio_init_hw(lisa_audio_priv_t *priv)
     priv->record_drop_samples = 0;
     priv->pending_record_drops = 0;
     priv->pending_echo_drops = 0;
-    priv->record_queue_full_count = 0;
-    priv->echo_queue_full_count = 0;
-    priv->paired_frame_count = 0;
-    priv->timestamp_gap_count = 0;
-    priv->max_timestamp_gap_us = 0;
-    priv->timestamp_order_drop_count = 0;
-    priv->timestamp_order_resync_count = 0;
-    priv->max_timestamp_order_gap_us = 0;
-    priv->unpaired_wait_count = 0;
 
     return LISA_DEVICE_OK;
 }
@@ -483,27 +458,64 @@ static int audio_init(void)
     return lisa_audio_init_hw(&audio_priv);
 }
 
+/**
+ * @brief 停止并释放 audio0 设备的全部软硬件资源，恢复芯片上电初始状态
+ *
+ * 由 lisa_device_destroy() 调用。释放顺序与 lisa_audio_init_resources 申请顺序相反：
+ *   1) 先删除 dispatch 线程，避免其在队列被删除后继续访问已释放资源；
+ *   2) 反初始化 play / record 子模块（HAL 下电 + 运行期 OS/堆资源释放）；
+ *   3) 删除顶层 record_queue / echo_queue / mutex；
+ *   4) memset 整个顶层 priv，回到 audio_init 之前的零初值。
+ *
+ * 约定：调用方需保证此时录/放已停止、无并发业务在使用本设备（与初始化路径一致）。
+ */
+static int audio_deinit(void)
+{
+    lisa_audio_priv_t *priv = &audio_priv;
+
+    /* 1) 先删 dispatch 线程，停止对 record_queue / echo_queue 的访问 */
+    if (priv->dispatch_task) {
+        vTaskDelete(priv->dispatch_task);
+        priv->dispatch_task = NULL;
+    }
+
+    /* 2) 反初始化子模块（内部完成 HAL 下电与运行期资源释放） */
+    lisa_audio_port_play_deinit(&priv->play);
+    lisa_audio_port_record_deinit(&priv->record);
+
+    /* 3) 删除顶层 OS 资源 */
+    if (priv->record_queue) {
+        vQueueDelete(priv->record_queue);
+        priv->record_queue = NULL;
+    }
+#if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
+    if (priv->echo_queue) {
+        vQueueDelete(priv->echo_queue);
+        priv->echo_queue = NULL;
+    }
+#endif
+    if (priv->mutex) {
+        lisa_mutex_delete(priv->mutex);
+        priv->mutex = NULL;
+    }
+
+    /* 4) 清空顶层状态，回到上电初始态 */
+    memset(&audio_priv, 0, sizeof(audio_priv));
+
+    return LISA_DEVICE_OK;
+}
+
 #if CONFIG_LISA_PM
-/* ===== System PM 三回调 =====
+/* ===== System PM 回调 =====
  *
- * 契约（详见 docs/superpowers/specs/2026-05-12-lisa-device-pm-ops-design.md §6.2）：
- * - check_idle：record_running / play_running 任一为真即阻塞睡眠，避免睡眠
- *   过程中 DMA / DAC / ADC 继续搬运数据。只读 priv 标记，不取 mutex / 不读 HAL。
- * - prepare_suspend：本驱动无直接 HAL 句柄，子模块的 codec / DMA 由应用层
- *   after_wake 负责重配置（spec 备注：codec 掉电后需 I2C 重配置）。本函数仅
- *   做防御性的运行标记清零；dispatch_task / record_queue / echo_queue /
- *   mutex / observers[] / 子模块 sub-priv 中的 OS 资源全部跨睡眠保留。
- * - resume_restore：复用 lisa_audio_init_hw，把驱动层的运行/同步字段拉回
- *   出口形态。HAL 层不在此处恢复，由应用层 after_wake 完成。
+ * 本驱动采用“睡前 destroy / 唤醒后 reinit”模型：应用在正常任务上下文中睡眠前调
+ * lisa_device_destroy(audio0) 释放全部软硬件资源，唤醒后在 PM after_wake 回调中调
+ * lisa_device_reinit(audio0) 重建到 audio_init 后的状态。因此 prepare_suspend /
+ * resume_restore 不再需要（原先它们只做字段清零 / lisa_audio_init_hw，已被
+ * destroy/reinit 覆盖，且二者运行于 HAL __disable_irq() 临界区无法做重活）。
  *
- * Red-line check（spec §5）：
- *   1) _init_hw 不调 lisa_mutex_create / queue_create / xTaskCreate          ✓
- *   2) prepare_suspend 不释放 mutex / 不 vQueueDelete / 不 vTaskDelete       ✓
- *   3) prepare_suspend 不调 lisa_mem_free（无堆 buffer）                       ✓
- *   4) prepare_suspend 仅清运行/同步业务字段，不 memset 整 priv，OS 句柄保留 ✓
- *   5) resume_restore 不重建 OS 资源                                          ✓
- *   6) check_idle 只读 priv->record_running / play_running，无 lock / HAL    ✓
- *   7) _init_hw 幂等：纯字段赋值，重复调用无副作用                            ✓
+ * 仅保留 check_idle：在 AUTO_LIGHT_SLEEP 策略下，录/放运行中（DMA 搬运 DAC/ADC）
+ * 阻止系统自动进入轻睡眠。只读 priv 运行标记，不取 mutex / 不读 HAL。
  */
 static int32_t lisa_audio_pm_check_idle(void *ctx)
 {
@@ -522,45 +534,12 @@ static int32_t lisa_audio_pm_check_idle(void *ctx)
     return 1;
 }
 
-static int32_t lisa_audio_pm_prepare_suspend(void *ctx)
-{
-    lisa_audio_priv_t *priv = (lisa_audio_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-
-    /* check_idle 已拦截 running，这里再清一次防 stop→suspend 之间的窄竞态。
-     * 不删除 dispatch_task / record_queue / echo_queue / mutex 等 OS 资源，
-     * 也不 memset observers[] 数组、phase_comp 等业务配置（用户配置跨睡眠
-     * 保留，可避免应用 after_wake 重新 register_callback / 重设相位）。 */
-    priv->record_running = false;
-#if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
-    priv->play_running = false;
-#endif
-    return 0;
-}
-
-static int32_t lisa_audio_pm_resume_restore(void *ctx)
-{
-    lisa_audio_priv_t *priv = (lisa_audio_priv_t *)ctx;
-    if (priv == NULL) {
-        return -1;
-    }
-    return lisa_audio_init_hw(priv);
-}
-
 static const lisa_pm_system_ops_t lisa_audio_pm_ops = {
     .check_idle      = lisa_audio_pm_check_idle,
-    .prepare_suspend = lisa_audio_pm_prepare_suspend,
-    .resume_restore  = lisa_audio_pm_resume_restore,
+    .prepare_suspend = NULL,
+    .resume_restore  = NULL,
 };
 #endif /* CONFIG_LISA_PM */
-
-#if CONFIG_LISA_PM
-#define LISA_AUDIO0_PM_OPS_PTR (&lisa_audio_pm_ops)
-#else
-#define LISA_AUDIO0_PM_OPS_PTR NULL
-#endif
 
 static void audio_dispatch_thread(void *arg)
 {
@@ -575,67 +554,19 @@ static void audio_dispatch_thread(void *arg)
 #endif
         ) {
 
+            if (priv->record_running) {
+                if(pdPASS != xQueueReceive(priv->record_queue, &rec_evt,  pdMS_TO_TICKS(WAIT_DATA_TIMEOUT))){
+                    continue;
+                }  
+            }
+
 #if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
             if (priv->play_running) {
-                if (!priv->record_running ||
-                    uxQueueMessagesWaiting(priv->echo_queue) == 0 ||
-                    uxQueueMessagesWaiting(priv->record_queue) == 0) {
-                    priv->unpaired_wait_count++;
-                    audio_diag_report(priv);
-                    vTaskDelay(1);
-                    continue;
-                }
-                internal_audio_event_t rec_head = {0}, echo_head = {0};
-                if (xQueuePeek(priv->echo_queue, &echo_head, 0) != pdPASS ||
-                    xQueuePeek(priv->record_queue, &rec_head, 0) != pdPASS) {
-                    priv->unpaired_wait_count++;
-                    audio_diag_report(priv);
-                    vTaskDelay(1);
-                    continue;
-                }
-                if (echo_head.timestamp > rec_head.timestamp) {
-                    uint64_t order_gap_us = echo_head.timestamp - rec_head.timestamp;
-                    if (order_gap_us > priv->max_timestamp_order_gap_us) {
-                        priv->max_timestamp_order_gap_us = order_gap_us;
-                    }
-                    if (order_gap_us >= AUDIO_TIMESTAMP_ORDER_RESYNC_US) {
-                        priv->timestamp_order_resync_count++;
-                    }
-                    if (xQueueReceive(priv->record_queue, &rec_evt, 0) == pdPASS) {
-                        priv->timestamp_order_drop_count++;
-                    }
-                    audio_diag_report(priv);
-                    vTaskDelay(1);
-                    continue;
-                }
-                if (xQueueReceive(priv->echo_queue, &echo_evt, pdMS_TO_TICKS(WAIT_DATA_TIMEOUT)) != pdPASS ||
-                    xQueueReceive(priv->record_queue, &rec_evt, pdMS_TO_TICKS(WAIT_DATA_TIMEOUT)) != pdPASS) {
-                    priv->unpaired_wait_count++;
-                    audio_diag_report(priv);
-                    vTaskDelay(1);
-                    continue;
-                }
-                priv->paired_frame_count++;
-                uint64_t gap_us = rec_evt.timestamp - echo_evt.timestamp;
-                if (gap_us > AUDIO_TIMESTAMP_GAP_WARN_US) {
-                    priv->timestamp_gap_count++;
-                    if (gap_us > priv->max_timestamp_gap_us) {
-                        priv->max_timestamp_gap_us = gap_us;
-                    }
-                }
-            }
-#endif
-
-            if (priv->record_running
-#if defined(CONFIG_LISA_AUDIO_PLAY_ECHO_ENABLE) || defined(CONFIG_LISA_AUDIO_PLAY_SOFT_ECHO)
-                && !priv->play_running
-#endif
-            ) {
-                if (xQueueReceive(priv->record_queue, &rec_evt, pdMS_TO_TICKS(WAIT_DATA_TIMEOUT)) != pdPASS) {
-                    audio_diag_report(priv);
+                if(pdPASS != xQueueReceive(priv->echo_queue, &echo_evt,  pdMS_TO_TICKS(WAIT_DATA_TIMEOUT))){
                     continue;
                 }
             }
+#endif
 
             lisa_audio_event_t out_event = {
                 .record_buffer = rec_evt.buffer,
@@ -650,7 +581,6 @@ static void audio_dispatch_thread(void *arg)
             }
             
 
-            audio_diag_report(priv);
         }
         /*waiting for running*/
         else {
@@ -659,12 +589,15 @@ static void audio_dispatch_thread(void *arg)
     }
 }
 
-LISA_DEVICE_REGISTER_PM(audio0,
-                        &audio_api,
-                        &audio_priv,
-                        NULL,
-                        audio_init,
-                        LISA_DEVICE_LEVEL_NORMAL,
-                        CONFIG_LISA_AUDIO_INIT_PRIORITY,
-                        LISA_AUDIO0_PM_OPS_PTR,
-                        NULL);
+LISA_DEVICE_REGISTER_DEINIT(audio0,
+                            &audio_api,
+                            &audio_priv,
+                            NULL,
+                            audio_init,
+                            audio_deinit,
+                            LISA_DEVICE_LEVEL_NORMAL,
+                            CONFIG_LISA_AUDIO_INIT_PRIORITY);
+
+#if CONFIG_LISA_PM
+LISA_DEVICE_PM_ATTACH(audio0, &lisa_audio_pm_ops, NULL, &audio_priv);
+#endif
