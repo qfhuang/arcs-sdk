@@ -37,10 +37,13 @@ static int s_mutex;
 static int s_alloc_count;
 static int s_free_count;
 static int (*s_kv_set_int_passthrough)(const char *key, int value);
+static int (*s_kv_del_passthrough)(const char *key);
 static bool s_fail_bool_alloc;
+static bool s_cleanup_delete_failed;
 
 static void set_kv_item(int index, const char *ssid, const char *bssid);
 static void set_kv_count(int count);
+static void assert_kv_item_missing(int index);
 
 static void *test_malloc(size_t size)
 {
@@ -120,7 +123,9 @@ void setUp(void)
     s_alloc_count = 0;
     s_free_count = 0;
     s_fail_bool_alloc = false;
+    s_cleanup_delete_failed = false;
     s_kv_set_int_passthrough = lisa_kv_set_int_fake.custom_fake;
+    s_kv_del_passthrough = lisa_kv_del_fake.custom_fake;
     init_storage();
 }
 
@@ -316,6 +321,22 @@ static int fail_kv_set_int_on_count_key(const char *key, int value)
     return 0;
 }
 
+static int fail_kv_del_once_during_cleanup(const char *key)
+{
+    if (s_cleanup_delete_failed && strcmp(key, "wifi-kv-item-1-version") == 0) {
+        /* Match EasyFlash: deleting an already missing key returns an error. */
+        return -EIO;
+    }
+    if (!s_cleanup_delete_failed && strcmp(key, "wifi-kv-item-1-bssid") == 0) {
+        s_cleanup_delete_failed = true;
+        return -EIO;
+    }
+    if (s_kv_del_passthrough != NULL) {
+        return s_kv_del_passthrough(key);
+    }
+    return 0;
+}
+
 void test_wifi_storage_migrate_kv_save_fail_should_free_list(void)
 {
     wifi_storage_item_legacy_v1_t legacy_items[1] = {0};
@@ -476,18 +497,52 @@ static void set_kv_item(int index, const char *ssid, const char *bssid)
 {
     char key[64];
     wifi_storage_cache_drop(&s_ctx);
+    snprintf(key, sizeof(key), "wifi-kv-item-%d-version", index);
+    TEST_ASSERT_EQUAL(0, lisa_kv_set_int(key, WIFI_STORAGE_VERSION_CURRENT));
     snprintf(key, sizeof(key), "wifi-kv-item-%d-enable", index);
     TEST_ASSERT_EQUAL(0, lisa_kv_set_bool(key, true));
     snprintf(key, sizeof(key), "wifi-kv-item-%d-ssid", index);
     TEST_ASSERT_EQUAL(0, lisa_kv_set_string(key, ssid));
+    snprintf(key, sizeof(key), "wifi-kv-item-%d-pwd", index);
+    TEST_ASSERT_EQUAL(0, lisa_kv_set_string(key, ""));
     snprintf(key, sizeof(key), "wifi-kv-item-%d-bssid", index);
     TEST_ASSERT_EQUAL(0, lisa_kv_set_string(key, bssid));
+    snprintf(key, sizeof(key), "wifi-kv-item-%d-channel", index);
+    TEST_ASSERT_EQUAL(0, lisa_kv_set_int(key, 0));
+    snprintf(key, sizeof(key), "wifi-kv-item-%d-rssi", index);
+    TEST_ASSERT_EQUAL(0, lisa_kv_set_int(key, 0));
+    snprintf(key, sizeof(key), "wifi-kv-item-%d-encryption", index);
+    TEST_ASSERT_EQUAL(0, lisa_kv_set_int(key, WIFI_MGR_WIFI_AUTH_AUTO));
+    snprintf(key, sizeof(key), "wifi-kv-item-%d-pmk_valid", index);
+    TEST_ASSERT_EQUAL(0, lisa_kv_set_bool(key, false));
 }
 
 static void set_kv_count(int count)
 {
     wifi_storage_cache_drop(&s_ctx);
     TEST_ASSERT_EQUAL(0, lisa_kv_set_int(WIFI_STORAGE_KV_COUNT_KEY, count));
+}
+
+static void assert_kv_item_missing(int index)
+{
+    static const char *const fields[] = {
+        "version", "enable", "ssid", "pwd", "bssid",
+        "channel", "rssi", "encryption", "pmk_valid",
+    };
+    char key[64];
+
+    for (size_t field_idx = 0; field_idx < sizeof(fields) / sizeof(fields[0]); field_idx++) {
+        char *value = NULL;
+        snprintf(key, sizeof(key), "wifi-kv-item-%d-%s", index, fields[field_idx]);
+        TEST_ASSERT_NOT_EQUAL(0, lisa_kv_get_string(key, &value));
+        TEST_ASSERT_NULL(value);
+    }
+
+    uint8_t *pmk = NULL;
+    int pmk_len = 0;
+    snprintf(key, sizeof(key), "wifi-kv-item-%d-pmk", index);
+    TEST_ASSERT_NOT_EQUAL(0, lisa_kv_get_blob(key, &pmk, &pmk_len));
+    TEST_ASSERT_NULL(pmk);
 }
 
 void test_wifi_storage_delete_match_ssid_and_bssid(void)
@@ -507,6 +562,11 @@ void test_wifi_storage_delete_match_ssid_and_bssid(void)
     TEST_ASSERT_EQUAL(1, count);
     TEST_ASSERT_EQUAL_STRING("00:11:22:33:44:55", matched_list[0].bssid);
     test_free(matched_list);
+
+    int kv_count = 0;
+    TEST_ASSERT_EQUAL(0, lisa_kv_get_int(WIFI_STORAGE_KV_COUNT_KEY, &kv_count));
+    TEST_ASSERT_EQUAL(1, kv_count);
+    assert_kv_item_missing(1);
 }
 
 void test_wifi_storage_delete_match_ssid_only_should_remove_all_ssid(void)
@@ -524,6 +584,12 @@ void test_wifi_storage_delete_match_ssid_only_should_remove_all_ssid(void)
     int count = wifi_storage_search_ap(&s_ctx, &matched_list, SEARCH_BY_SSID, ap.ssid);
     TEST_ASSERT_EQUAL(0, count);
     TEST_ASSERT_NULL(matched_list);
+
+    int kv_count = -1;
+    TEST_ASSERT_EQUAL(0, lisa_kv_get_int(WIFI_STORAGE_KV_COUNT_KEY, &kv_count));
+    TEST_ASSERT_EQUAL(0, kv_count);
+    assert_kv_item_missing(0);
+    assert_kv_item_missing(1);
 }
 
 void test_wifi_storage_delete_match_bssid_only_should_remove_one(void)
@@ -533,15 +599,70 @@ void test_wifi_storage_delete_match_bssid_only_should_remove_one(void)
     set_kv_count(2);
 
     wifi_mgr_sta_config_t ap = {0};
-    strcpy(ap.bssid, "66:77:88:99:aa:bb");
+    strcpy(ap.bssid, "00:11:22:33:44:55");
 
     TEST_ASSERT_EQUAL(0, wifi_storage_delete_ap(&s_ctx, &ap));
 
     wifi_mgr_sta_config_t *matched_list = NULL;
     int count = wifi_storage_search_ap(&s_ctx, &matched_list, SEARCH_ALL, NULL);
     TEST_ASSERT_EQUAL(1, count);
-    TEST_ASSERT_EQUAL_STRING("00:11:22:33:44:55", matched_list[0].bssid);
+    TEST_ASSERT_EQUAL_STRING("66:77:88:99:aa:bb", matched_list[0].bssid);
     test_free(matched_list);
+
+    int kv_count = 0;
+    TEST_ASSERT_EQUAL(0, lisa_kv_get_int(WIFI_STORAGE_KV_COUNT_KEY, &kv_count));
+    TEST_ASSERT_EQUAL(1, kv_count);
+    assert_kv_item_missing(1);
+}
+
+void test_wifi_storage_kv_clear_should_delete_item_keys(void)
+{
+    uint8_t pmk[32] = {0};
+
+    set_kv_item(0, "SSID1", "00:11:22:33:44:55");
+    set_kv_item(1, "SSID2", "66:77:88:99:aa:bb");
+    set_kv_count(2);
+    TEST_ASSERT_EQUAL(0, lisa_kv_set_blob("wifi-kv-item-1-pmk", pmk, sizeof(pmk)));
+
+    TEST_ASSERT_EQUAL(0, wifi_storage_kv_clear_list(&s_ctx));
+
+    int kv_count = 0;
+    TEST_ASSERT_NOT_EQUAL(0, lisa_kv_get_int(WIFI_STORAGE_KV_COUNT_KEY, &kv_count));
+    assert_kv_item_missing(0);
+    assert_kv_item_missing(1);
+}
+
+void test_wifi_storage_kv_cleanup_failure_should_keep_count_and_retry(void)
+{
+    set_kv_item(0, "SSID1", "00:11:22:33:44:55");
+    set_kv_item(1, "SSID2", "66:77:88:99:aa:bb");
+    set_kv_item(2, "SSID3", "cc:dd:ee:ff:00:11");
+    set_kv_count(3);
+
+    wifi_storage_item_t *list = NULL;
+    uint32_t count = 0;
+    TEST_ASSERT_EQUAL(0, wifi_storage_kv_load_list(&s_ctx, &list, &count));
+    TEST_ASSERT_EQUAL(3u, count);
+
+    lisa_kv_del_fake.custom_fake = fail_kv_del_once_during_cleanup;
+    TEST_ASSERT_NOT_EQUAL(0, wifi_storage_kv_save_list(&s_ctx, list, 1));
+
+    int kv_count = 0;
+    TEST_ASSERT_EQUAL(0, lisa_kv_get_int(WIFI_STORAGE_KV_COUNT_KEY, &kv_count));
+    TEST_ASSERT_EQUAL(3, kv_count);
+
+    char *bssid = NULL;
+    TEST_ASSERT_EQUAL(0, lisa_kv_get_string("wifi-kv-item-1-bssid", &bssid));
+    lisa_kv_free(bssid);
+    assert_kv_item_missing(2);
+
+    TEST_ASSERT_EQUAL(0, wifi_storage_kv_save_list(&s_ctx, list, 1));
+    TEST_ASSERT_EQUAL(0, lisa_kv_get_int(WIFI_STORAGE_KV_COUNT_KEY, &kv_count));
+    TEST_ASSERT_EQUAL(1, kv_count);
+    assert_kv_item_missing(1);
+    assert_kv_item_missing(2);
+
+    test_free(list);
 }
 
 void test_wifi_storage_search_ap_alloc_fail_should_return_enomem(void)
@@ -635,6 +756,8 @@ int main(void)
     RUN_TEST(test_wifi_storage_delete_match_ssid_and_bssid);
     RUN_TEST(test_wifi_storage_delete_match_ssid_only_should_remove_all_ssid);
     RUN_TEST(test_wifi_storage_delete_match_bssid_only_should_remove_one);
+    RUN_TEST(test_wifi_storage_kv_clear_should_delete_item_keys);
+    RUN_TEST(test_wifi_storage_kv_cleanup_failure_should_keep_count_and_retry);
     RUN_TEST(test_wifi_storage_search_ap_alloc_fail_should_return_enomem);
     RUN_TEST(test_wifi_storage_search_ap_uses_cache_for_repeated_calls);
     return UNITY_END();

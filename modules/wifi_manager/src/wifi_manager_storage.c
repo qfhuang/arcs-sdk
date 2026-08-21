@@ -70,6 +70,10 @@ static int wifi_storage_persist_list(wifi_storage_ctx_t *ctx, wifi_storage_item_
     ret = wifi_storage_kv_save_list(ctx, info_list, info_num);
     if (ret == 0) {
         ctx->list_item_count = info_num;
+        if (info_num == 0 && info_list != NULL) {
+            WIFI_STORAGE_FREE(ctx, info_list);
+            info_list = NULL;
+        }
         wifi_storage_cache_set(ctx, info_list, info_num);
     }
     WIFI_STORAGE_MUTEX_UNLOCK(ctx);
@@ -137,20 +141,29 @@ static int wifi_storage_remove_item(wifi_storage_ctx_t *ctx, wifi_storage_item_t
                                     const wifi_mgr_sta_config_t *item, bool match_ssid, bool match_bssid)
 {
     bool found = false;
-    for (int idx = 0; idx < info_num; idx++) {
+    uint32_t out_count = 0;
+
+    for (uint32_t idx = 0; idx < info_num; idx++) {
         bool ssid_match = !match_ssid || strcmp(info_list[idx].ap_info.ssid, item->ssid) == 0;
         bool bssid_match = !match_bssid || strcmp(info_list[idx].ap_info.bssid, item->bssid) == 0;
-        if (ssid_match && bssid_match) {
+        if (info_list[idx].enable && ssid_match && bssid_match) {
             found = true;
-            info_list[idx].enable = false;
+            continue;
         }
+        if (!info_list[idx].enable) {
+            continue;
+        }
+        if (out_count != idx) {
+            info_list[out_count] = info_list[idx];
+        }
+        out_count++;
     }
     if (!found) {
         LISA_LOGW(TAG, "Item not found");
         return -ENOENT;
     }
 
-    if (wifi_storage_persist_list(ctx, info_list, info_num) != 0) {
+    if (wifi_storage_persist_list(ctx, info_list, out_count) != 0) {
         return -EIO;
     }
 

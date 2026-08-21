@@ -7,6 +7,18 @@
 
 #define WIFI_STORAGE_KV_KEY_MAX_LEN 96
 
+static const char *const s_wifi_storage_kv_item_fields[] = {
+    "version",
+    "enable",
+    "ssid",
+    "pwd",
+    "bssid",
+    "channel",
+    "rssi",
+    "encryption",
+    "pmk_valid",
+};
+
 static int wifi_storage_kv_make_item_key(char *buf, size_t buf_len, uint32_t index, const char *field)
 {
     int written = snprintf(buf, buf_len, "%s-%u-%s", WIFI_STORAGE_KV_ITEM_PREFIX, index, field);
@@ -139,6 +151,28 @@ static int wifi_storage_kv_write_bool(uint32_t index, const char *field, bool va
     return lisa_kv_set_bool(key, value);
 }
 
+static int wifi_storage_kv_delete_key(const char *key, bool blob)
+{
+    if (lisa_kv_del(key) == 0) {
+        return 0;
+    }
+
+    /* lisa_kv_del() reports an error for a missing EasyFlash key. Treat an
+     * already deleted key as success so an interrupted cleanup can retry. */
+    if (blob) {
+        uint8_t *old_data = NULL;
+        int old_len = 0;
+        int get_ret = lisa_kv_get_blob(key, &old_data, &old_len);
+        lisa_kv_free(old_data);
+        return (get_ret != 0) ? 0 : -EIO;
+    }
+
+    char *old_value = NULL;
+    int get_ret = lisa_kv_get_string(key, &old_value);
+    lisa_kv_free(old_value);
+    return (get_ret != 0) ? 0 : -EIO;
+}
+
 static int wifi_storage_kv_write_blob(uint32_t index, const char *field, const uint8_t *data, int len)
 {
     char key[WIFI_STORAGE_KV_KEY_MAX_LEN];
@@ -146,15 +180,35 @@ static int wifi_storage_kv_write_blob(uint32_t index, const char *field, const u
         return -ENAMETOOLONG;
     }
     if (data == NULL || len <= 0) {
-        uint8_t *old_data = NULL;
-        int old_len = 0;
-        if (lisa_kv_get_blob(key, &old_data, &old_len) != 0) {
-            return 0;
-        }
-        lisa_kv_free(old_data);
-        return (lisa_kv_del(key) == 0) ? 0 : -EIO;
+        return wifi_storage_kv_delete_key(key, true);
     }
     return lisa_kv_set_blob(key, (uint8_t *)data, len);
+}
+
+static int wifi_storage_kv_delete_item(uint32_t index)
+{
+    char key[WIFI_STORAGE_KV_KEY_MAX_LEN];
+    int first_error = 0;
+
+    for (size_t field_idx = 0;
+         field_idx < sizeof(s_wifi_storage_kv_item_fields) / sizeof(s_wifi_storage_kv_item_fields[0]);
+         field_idx++) {
+        if (wifi_storage_kv_make_item_key(key, sizeof(key), index,
+                                          s_wifi_storage_kv_item_fields[field_idx]) != 0) {
+            return -ENAMETOOLONG;
+        }
+        int ret = wifi_storage_kv_delete_key(key, false);
+        if (ret != 0 && first_error == 0) {
+            first_error = ret;
+        }
+    }
+
+    int ret = wifi_storage_kv_write_blob(index, "pmk", NULL, 0);
+    if (ret != 0 && first_error == 0) {
+        first_error = ret;
+    }
+
+    return first_error;
 }
 
 int wifi_storage_kv_load_list(wifi_storage_ctx_t *ctx, wifi_storage_item_t **out_list, uint32_t *out_count)
@@ -194,11 +248,13 @@ int wifi_storage_kv_load_list(wifi_storage_ctx_t *ctx, wifi_storage_item_t **out
 
 int wifi_storage_kv_save_list(wifi_storage_ctx_t *ctx, const wifi_storage_item_t *list, uint32_t count)
 {
+    int old_count = 0;
     int ret = 0;
+    int cleanup_error = 0;
     (void)ctx;
 
-    if (lisa_kv_set_int(WIFI_STORAGE_KV_COUNT_KEY, (int)count) != 0) {
-        return -EIO;
+    if (lisa_kv_get_int(WIFI_STORAGE_KV_COUNT_KEY, &old_count) != 0 || old_count < 0) {
+        old_count = 0;
     }
 
     for (uint32_t idx = 0; idx < count; idx++) {
@@ -250,11 +306,44 @@ int wifi_storage_kv_save_list(wifi_storage_ctx_t *ctx, const wifi_storage_item_t
         }
     }
 
-    return 0;
+    for (uint32_t idx = count; idx < (uint32_t)old_count; idx++) {
+        ret = wifi_storage_kv_delete_item(idx);
+        if (ret != 0 && cleanup_error == 0) {
+            cleanup_error = ret;
+        }
+    }
+    if (cleanup_error != 0) {
+        return cleanup_error;
+    }
+
+    /* Commit the visible list length only after every item write and stale-key
+     * cleanup succeeds. On failure the old count keeps cleanup retryable. */
+    return (lisa_kv_set_int(WIFI_STORAGE_KV_COUNT_KEY, (int)count) == 0) ? 0 : -EIO;
 }
 
 int wifi_storage_kv_clear_list(wifi_storage_ctx_t *ctx)
 {
+    int count = 0;
+    int ret = 0;
+    int cleanup_error = 0;
     (void)ctx;
-    return lisa_kv_del(WIFI_STORAGE_KV_COUNT_KEY);
+
+    if (lisa_kv_get_int(WIFI_STORAGE_KV_COUNT_KEY, &count) != 0) {
+        return 0;
+    }
+    if (count < 0) {
+        return -EINVAL;
+    }
+
+    for (uint32_t idx = 0; idx < (uint32_t)count; idx++) {
+        ret = wifi_storage_kv_delete_item(idx);
+        if (ret != 0 && cleanup_error == 0) {
+            cleanup_error = ret;
+        }
+    }
+    if (cleanup_error != 0) {
+        return cleanup_error;
+    }
+
+    return (lisa_kv_del(WIFI_STORAGE_KV_COUNT_KEY) == 0) ? 0 : -EIO;
 }
