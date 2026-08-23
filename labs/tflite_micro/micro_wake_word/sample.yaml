@@ -1,0 +1,6 @@
+sample:
+  name: TFLM micro wake word
+  description: Run the XLXL V4 streaming wake-word model with TFLM and Luna
+  platforms:
+    - arcs_evb
+    - venusa_rd_evb

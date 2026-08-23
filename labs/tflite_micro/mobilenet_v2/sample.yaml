@@ -1,0 +1,9 @@
+tests:
+  labs.tflite_micro.mobilenet_v2:
+    platform:
+      - arcs_evb
+    programmer: arcs
+    runner: uart
+    log_analyzer:
+      type: "regex"
+      pattern: "mobilenet_v2 passed:"

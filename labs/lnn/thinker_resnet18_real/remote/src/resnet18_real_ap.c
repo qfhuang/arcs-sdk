@@ -23,28 +23,26 @@
 
 #include "lnn_resnet18_real_ipc.h"
 
-#define MEMORY_ALIGN       (64U)
-#define DTYPE_SIZE(dtype)  ((uint32_t)((dtype) & 0xFU))
+#define MEMORY_ALIGN      (64U)
+#define DTYPE_SIZE(dtype) ((uint32_t)((dtype) & 0xFU))
 
-#define RETURN_IF_THINKER_FAILED(expr)           \
-    do {                                         \
-        if (!thinker_status_ok((expr), #expr)) { \
-            return -1;                           \
-        }                                        \
+#define RETURN_IF_THINKER_FAILED(expr)                                                                                 \
+    do {                                                                                                               \
+        if (!thinker_status_ok((expr), #expr)) {                                                                       \
+            return -1;                                                                                                 \
+        }                                                                                                              \
     } while (0)
 
-#define GOTO_IF_THINKER_FAILED(expr, label)      \
-    do {                                         \
-        if (!thinker_status_ok((expr), #expr)) { \
-            goto label;                          \
-        }                                        \
+#define GOTO_IF_THINKER_FAILED(expr, label)                                                                            \
+    do {                                                                                                               \
+        if (!thinker_status_ok((expr), #expr)) {                                                                       \
+            goto label;                                                                                                \
+        }                                                                                                              \
     } while (0)
 
-static uint8_t thinker_psram_pool[CONFIG_THINKER_RESNET18_REAL_PSRAM_POOL_SIZE] __psram_noinit__
-    __attribute__((aligned(MEMORY_ALIGN)));
+static uint8_t thinker_psram_pool[CONFIG_THINKER_RESNET18_REAL_PSRAM_POOL_SIZE] __psram_noinit__ __attribute__((aligned(MEMORY_ALIGN)));
 static int8_t input_tensor[LNN_RESNET18_REAL_INPUT_BYTES] __psram_noinit__ __attribute__((aligned(MEMORY_ALIGN)));
-static uint8_t thinker_share_pool[CONFIG_THINKER_RESNET18_REAL_SHARE_POOL_SIZE]
-    __attribute__((section(".thinker.apram.noinit"), aligned(MEMORY_ALIGN)));
+static uint8_t thinker_share_pool[CONFIG_THINKER_RESNET18_REAL_SHARE_POOL_SIZE] __attribute__((section(".thinker.apram.noinit"), aligned(MEMORY_ALIGN)));
 static tMemory memory_list[7];
 static int32_t num_memory;
 static tModelHandle model;
@@ -125,8 +123,8 @@ static int prepare_memory_plan(const int8_t *model_data, uint64_t model_size)
             return -1;
         }
 
-        LOGI("memory[%d]: dev=%u mem=%u size=%u ptr=0x%08x", i, memory_list[i].dev_type_,
-             memory_list[i].mem_type_, memory_list[i].size_, (uint32_t)memory_list[i].dptr_);
+        LOGI("memory[%d]: dev=%u mem=%u size=%u ptr=0x%08x", i, memory_list[i].dev_type_, memory_list[i].mem_type_,
+             memory_list[i].size_, (uint32_t)memory_list[i].dptr_);
     }
 
     memset(thinker_psram_pool, 0, psram_used);

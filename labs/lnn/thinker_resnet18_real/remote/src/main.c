@@ -54,6 +54,9 @@ static volatile uint32_t ap_last_state = LNN_RESNET18_REAL_STATE_BOOTING;
 static volatile uint32_t ap_last_input_bytes;
 static QueueHandle_t status_notify_queue;
 static TaskHandle_t inference_task_handle;
+__attribute__((section(".fast.data"), aligned(4)))
+static StackType_t s_inference_task_stack[4*1024];
+static StaticTask_t s_inference_task_tcb;
 static lnn_resnet18_real_msg_t mbox_rx_msg __attribute__((aligned(4)));
 
 static const char *ap_phase_name(uint32_t phase)
@@ -378,8 +381,11 @@ int main(int argc, char **argv)
         return -1;
     }
 
-    if (xTaskCreate(inference_task, "resnet18_ap", 8192, NULL, configMAX_PRIORITIES - 2, &inference_task_handle) !=
-        pdPASS) {
+    inference_task_handle = xTaskCreateStatic(
+        inference_task, "resnet18_ap",
+        sizeof(s_inference_task_stack) / sizeof(s_inference_task_stack[0]), NULL,
+        configMAX_PRIORITIES - 2, s_inference_task_stack, &s_inference_task_tcb);
+    if (inference_task_handle == NULL) {
         LOGE("create inference_task failed");
         return -1;
     }

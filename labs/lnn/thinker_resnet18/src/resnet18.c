@@ -12,6 +12,7 @@
 #include <cache.h>
 #include <dma_cpy.h>
 #include <lisa_log.h>
+#include <lisa_time.h>
 #include <luna/luna.h>
 #include <math.h>
 #include <stddef.h>
@@ -20,29 +21,32 @@
 #include <thinker/thinker.h>
 #include <thinker/thinker_status.h>
 
-#define INPUT_CHANNELS (3)
-#define INPUT_WIDTH    (32)
-#define INPUT_HEIGHT   (32)
-#define INPUT_POINTS   (INPUT_WIDTH * INPUT_HEIGHT)
-#define MEMORY_ALIGN   (64U)
+#define INPUT_CHANNELS    (3)
+#define INPUT_WIDTH       (32)
+#define INPUT_HEIGHT      (32)
+#define INPUT_POINTS      (INPUT_WIDTH * INPUT_HEIGHT)
+#define MEMORY_ALIGN      (64U)
+#define MODEL_ALIGN       (32U)
 #define DTYPE_SIZE(dtype) ((uint32_t)((dtype) & 0xFU))
 
-#define RETURN_IF_THINKER_FAILED(expr)          \
-    do {                                        \
-        if (!thinker_status_ok((expr), #expr)) { \
-            return -1;                          \
-        }                                       \
+#define RETURN_IF_THINKER_FAILED(expr)                                                                                 \
+    do {                                                                                                               \
+        if (!resnet18_thinker_status_ok((expr), #expr)) {                                                              \
+            return -1;                                                                                                 \
+        }                                                                                                              \
     } while (0)
 
-#define GOTO_IF_THINKER_FAILED(expr, label)     \
-    do {                                        \
-        if (!thinker_status_ok((expr), #expr)) { \
-            goto label;                         \
-        }                                       \
+#define GOTO_IF_THINKER_FAILED(expr, label)                                                                            \
+    do {                                                                                                               \
+        if (!resnet18_thinker_status_ok((expr), #expr)) {                                                              \
+            goto label;                                                                                                \
+        }                                                                                                              \
     } while (0)
 
 static uint8_t rgb8[INPUT_CHANNELS][INPUT_POINTS] __attribute__((aligned(MEMORY_ALIGN)));
 static int8_t feats[INPUT_CHANNELS][INPUT_POINTS] __psram_noinit__ __attribute__((aligned(MEMORY_ALIGN)));
+static uint8_t thinker_model_data[CONFIG_THINKER_RESNET18_MODEL_SIZE] __psram_noinit__
+    __attribute__((aligned(MODEL_ALIGN)));
 static uint8_t thinker_psram_pool[CONFIG_THINKER_RESNET18_PSRAM_POOL_SIZE] __psram_noinit__
     __attribute__((aligned(MEMORY_ALIGN)));
 static uint8_t thinker_share_pool[CONFIG_THINKER_RESNET18_SHARE_POOL_SIZE]
@@ -74,12 +78,12 @@ static const char *results[] = {
     "trout",      "tulip",         "turtle",       "wardrobe",   "whale",       "willow_tree", "wolf",
     "woman",      "worm"};
 
-static uint32_t align_up(uint32_t value, uint32_t align)
+static uint32_t resnet18_align_up(uint32_t value, uint32_t align)
 {
     return (value + align - 1U) & ~(align - 1U);
 }
 
-static bool thinker_status_ok(tStatus status, const char *op)
+static bool resnet18_thinker_status_ok(tStatus status, const char *op)
 {
     if (status != T_SUCCESS) {
         LOGE("%s failed: %d", op, status);
@@ -89,7 +93,35 @@ static bool thinker_status_ok(tStatus status, const char *op)
     return true;
 }
 
-static int prepare_memory_plan(const int8_t *model_data, uint64_t model_size)
+static void psram_flush_cache_region(const void *ptr, uint32_t size)
+{
+    if (ptr == NULL || size == 0U) {
+        return;
+    }
+
+    uintptr_t start = (uintptr_t)ptr;
+    uintptr_t aligned_start = start & ~(uintptr_t)(HAL_DCACHE_CFG_LINE_SIZE - 1U);
+    uintptr_t aligned_end =
+        (start + size + HAL_DCACHE_CFG_LINE_SIZE - 1U) & ~(uintptr_t)(HAL_DCACHE_CFG_LINE_SIZE - 1U);
+
+    HAL_FlushDCache_by_Addr((uint32_t *)aligned_start, (uint32_t)(aligned_end - aligned_start));
+}
+
+static void psram_flush_invalidate_cache_region(const void *ptr, uint32_t size)
+{
+    if (ptr == NULL || size == 0U) {
+        return;
+    }
+
+    uintptr_t start = (uintptr_t)ptr;
+    uintptr_t aligned_start = start & ~(uintptr_t)(HAL_DCACHE_CFG_LINE_SIZE - 1U);
+    uintptr_t aligned_end =
+        (start + size + HAL_DCACHE_CFG_LINE_SIZE - 1U) & ~(uintptr_t)(HAL_DCACHE_CFG_LINE_SIZE - 1U);
+
+    HAL_FlushInvalidateDCache_by_Addr((uint32_t *)aligned_start, (uint32_t)(aligned_end - aligned_start));
+}
+
+static int thinker_prepare_memory_plan(const int8_t *model_data, uint64_t model_size)
 {
     uint32_t psram_used = 0;
     uint32_t share_used = 0;
@@ -99,8 +131,10 @@ static int prepare_memory_plan(const int8_t *model_data, uint64_t model_size)
 
     RETURN_IF_THINKER_FAILED(tGetMemoryPlan(memory_list, &num_memory, model_data, model_size));
 
+    psram_flush_invalidate_cache_region(thinker_psram_pool, sizeof(thinker_psram_pool));
+
     for (int32_t i = 0; i < num_memory; i++) {
-        uint32_t size = align_up(memory_list[i].size_, MEMORY_ALIGN);
+        uint32_t size = resnet18_align_up(memory_list[i].size_, MEMORY_ALIGN);
 
         if (memory_list[i].dptr_ != 0U) {
             continue;
@@ -112,7 +146,6 @@ static int prepare_memory_plan(const int8_t *model_data, uint64_t model_size)
                      (uint32_t)sizeof(thinker_psram_pool));
                 return -1;
             }
-
             memory_list[i].dptr_ = (addr_type)(uintptr_t)&thinker_psram_pool[psram_used];
             psram_used += size;
         } else if (memory_list[i].dev_type_ == SHARE_MEM) {
@@ -130,8 +163,8 @@ static int prepare_memory_plan(const int8_t *model_data, uint64_t model_size)
             return -1;
         }
 
-        LOGI("memory[%d]: dev=%u mem=%u size=%u ptr=0x%08x", i, memory_list[i].dev_type_,
-             memory_list[i].mem_type_, memory_list[i].size_, (uint32_t)memory_list[i].dptr_);
+        LOGI("memory[%d]: dev=%u mem=%u size=%u ptr=0x%08x", i, memory_list[i].dev_type_, memory_list[i].mem_type_,
+             memory_list[i].size_, (uint32_t)memory_list[i].dptr_);
     }
 
     memset(thinker_psram_pool, 0, psram_used);
@@ -144,7 +177,7 @@ static int prepare_memory_plan(const int8_t *model_data, uint64_t model_size)
     return 0;
 }
 
-static void release_dma(void)
+static void lunna_release_dma(void)
 {
     if (dma_ready) {
         dma_uninit(ALG_DMA_CH);
@@ -154,7 +187,7 @@ static void release_dma(void)
 
 int resnet18_init(void)
 {
-    const int8_t *model_data = (const int8_t *)(uintptr_t)CONFIG_THINKER_RESNET18_MODEL_ADDR;
+    const int8_t *model_flash_data = (const int8_t *)(uintptr_t)CONFIG_THINKER_RESNET18_MODEL_ADDR;
     uint64_t model_size = CONFIG_THINKER_RESNET18_MODEL_SIZE;
 
     if (initialized) {
@@ -164,8 +197,7 @@ int resnet18_init(void)
     LOGI("Thinker version: %s", tGetVersion(0));
     __HAL_CRM_LUNA_CLK_ENABLE();
     /* Luna validation apps run with DCache disabled; flush first because SDK startup enables it. */
-    HAL_FlushDCache();
-    HAL_DisableDCache();
+
     enable_GINT();
     luna_init();
     LOGI("Luna version: 0x%08x freq=%u", luna_version(), CRM_GetLunaFreq());
@@ -180,17 +212,28 @@ int resnet18_init(void)
 
     if (model_size == 0U) {
         LOGE("CONFIG_THINKER_RESNET18_MODEL_SIZE is 0");
-        release_dma();
+        lunna_release_dma();
+        return -1;
+    }
+    if (model_size > sizeof(thinker_model_data)) {
+        LOGE("model PSRAM buffer too small: need=%llu configured=%u", model_size, (uint32_t)sizeof(thinker_model_data));
+        lunna_release_dma();
         return -1;
     }
 
+    memcpy(thinker_model_data, model_flash_data, (size_t)model_size);
+    const int8_t *model_psram_data = (const int8_t *)thinker_model_data;
+
+    LOGI("model loaded to PSRAM: src=0x%08x dst=0x%08x size=%llu", (uint32_t)(uintptr_t)model_flash_data,
+         (uint32_t)(uintptr_t)model_psram_data, model_size);
+
     GOTO_IF_THINKER_FAILED(tInitialize(), fail_dma);
 
-    if (prepare_memory_plan(model_data, model_size) != 0) {
+    if (thinker_prepare_memory_plan(model_psram_data, model_size) != 0) {
         goto fail_runtime;
     }
 
-    GOTO_IF_THINKER_FAILED(tModelInit(&model, model_data, model_size, memory_list, num_memory), fail_runtime);
+    GOTO_IF_THINKER_FAILED(tModelInit(&model, model_psram_data, model_size, memory_list, num_memory), fail_runtime);
 
     GOTO_IF_THINKER_FAILED(tCreateExecutor(model, &executor, memory_list, num_memory), fail_model);
 
@@ -203,7 +246,7 @@ fail_model:
 fail_runtime:
     (void)tUninitialize();
 fail_dma:
-    release_dma();
+    lunna_release_dma();
     return -1;
 }
 
@@ -267,7 +310,9 @@ int resnet18_process(const void *data, uint32_t width, uint32_t height, bool rot
 
     RETURN_IF_THINKER_FAILED(tSetInput(executor, 0, &input));
 
+    uint64_t start = lisa_os_get_tick_ms();
     RETURN_IF_THINKER_FAILED(tForward(executor));
+    LOGI("tForward cost: %llu ms", (unsigned long long)(lisa_os_get_tick_ms() - start));
 
     tData output;
     RETURN_IF_THINKER_FAILED(tGetOutput(executor, 0, &output));
@@ -316,7 +361,7 @@ int resnet18_deinit(void)
     (void)tReleaseExecutor(executor);
     (void)tModelFini(model);
     (void)tUninitialize();
-    release_dma();
+    lunna_release_dma();
 
     executor = 0;
     model = 0;

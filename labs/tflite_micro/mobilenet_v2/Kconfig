@@ -1,0 +1,25 @@
+# Copyright (c) 2026, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+menu "TFLite Micro MobileNet V2"
+
+config TFLM_MOBILENET_V2_TENSOR_ARENA_SIZE
+	int "Tensor arena size in bytes"
+	range 1048576 12582912
+	default 4194304
+	help
+	  Size of the tensor arena placed in PSRAM. Increase this together with
+	  the prepared-filter budget when trading PSRAM for lower inference time.
+
+config TFLM_MOBILENET_V2_CONV_PREPARED_FILTER_BUDGET
+	int "Conv2D prepared-filter budget in bytes"
+	range 0 8388608
+	default 1048576
+	help
+	  Maximum tensor-arena space available for persistent, prepacked Conv2D
+	  filters. A larger value removes runtime filter transforms but leaves less
+	  arena space for tensor allocation.
+
+endmenu
+
+osource "$ARCS_BASE/Kconfig"

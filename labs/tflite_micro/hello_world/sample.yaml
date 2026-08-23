@@ -1,0 +1,13 @@
+tests:
+  labs.tflite_micro.hello_world:
+    platform:
+      - arcs_evb
+      - venusa_rd_evb
+    programmer: arcs
+    runner: uart
+    images:
+      - file: "tflite_micro_hello_world.bin"
+        address: "0x0"
+    log_analyzer:
+      type: "regex"
+      pattern: "TFLM int8 hello world passed: luna_evals=[1-9][0-9]* fallback_evals=0"

@@ -11,3 +11,4 @@
 
    /labs/zig/index
    /labs/lnn/index
+   /labs/tflite_micro/index

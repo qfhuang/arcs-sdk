@@ -1,0 +1,13 @@
+/*
+ * Generated from TensorFlow Lite Micro's hello_world_int8.tflite.
+ * Do not edit this build artifact directly.
+ */
+
+#include "model_data.h"
+
+alignas(16) extern const unsigned char g_hello_world_int8_model_data[] = {
+    @TFLM_HELLO_WORLD_MODEL_BYTES@
+};
+
+extern const unsigned int g_hello_world_int8_model_data_len =
+    sizeof(g_hello_world_int8_model_data);

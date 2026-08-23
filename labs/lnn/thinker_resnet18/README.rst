@@ -15,10 +15,10 @@ Thinker ResNet18 示例
 
 .. code-block:: text
 
-   CONFIG_THINKER_RESNET18_MODEL_ADDR=0x30300000
+   CONFIG_THINKER_RESNET18_MODEL_ADDR=0x30100000
    CONFIG_THINKER_RESNET18_MODEL_SIZE=0x1FD1E0
 
-对应烧录偏移为 ``0x300000``。如模型大小或烧录地址不同，需要同步修改
+对应烧录偏移为 ``0x100000``。如模型大小或烧录地址不同，需要同步修改
 ``prj.conf`` 中的配置。
 
 .. include:: /sample_build.rst
@@ -30,7 +30,7 @@ Thinker ResNet18 示例
 
 .. code-block:: shell
 
-   cskburn -C arcs -s /dev/ttyACM0 -b 3000000 0x300000 ./resources/resnet18_arcs.bin
+   cskburn -C arcs -s /dev/ttyACM0 -b 3000000 0x100000 ./resources/resnet18_arcs.bin
 
 测试图片转换
 ------------
@@ -98,10 +98,37 @@ Thinker ResNet18 示例
    * - ``tGetOutput()``
      - 获取输出张量
 
+Thinker 内部日志
+----------------
+
+Thinker 内部日志由日志版静态库提供。打开方式：
+
+.. code-block:: text
+
+   CONFIG_THINKER_LIB=y
+   CONFIG_THINKER_LIB_LOG=y
+
+``CONFIG_THINKER_LIB_LOG`` 会让公共 Thinker CMake 选择
+``labs/lnn/common/arcs/libraries/thinker/libthinker_log.a``，未打开时使用
+``libthinker.a``。
+
+Thinker 内部日志通过 ``printf`` 输出。若希望这些 ``printf`` 统一进入 SDK
+日志系统，需要同时打开：
+
+.. code-block:: text
+
+   CONFIG_LOG=y
+   CONFIG_PRINTF_LOG_REDIRECT=y
+
+重定向在 ``lisa_log_init()`` 后生效；早期 ``printf`` 仍直接走 console 输出。
+日志量较大时，可以增大 ``CONFIG_LOG_ASYNC_BUF_SIZE``，或在关键 Thinker API
+调用前后使用 ``log_flush()`` 主动刷新异步日志缓冲。
+
 注意事项
 --------
 
-1. 默认模型地址 ``0x30300000`` 位于应用镜像之后，``CONFIG_MEM_FLASH_SIZE`` 已限制为 ``0x00300000``，避免应用和模型资源重叠。
+1. 默认模型地址 ``0x30100000`` 位于应用镜像之后，``CONFIG_MEM_FLASH_SIZE`` 已限制为 ``0x00100000``，避免应用和模型资源重叠。
 2. ``CONFIG_THINKER_RESNET18_PSRAM_POOL_SIZE`` 控制 Thinker 运行期 PSRAM 内存池大小，内存计划不足时会在日志中报出需要的大小。
 3. ``CONFIG_THINKER_RESNET18_SHARE_POOL_SIZE`` 控制 Thinker ``SHARE_MEM`` 内存池大小，默认链接到 ``APRAM``，即 Luna 共享内存窗口 ``0x20050000`` 起始区域。
-4. 本示例固定使用 common ``arcs_dma_cpy`` 的 DMA copy 路径，并持久占用算法 DMA channel。
+4. 推理任务栈需要放在 SRAM 上；本示例在 ``src/main.c`` 中通过 ``.fast.data`` 静态栈创建推理任务。
+5. 本示例固定使用 common ``arcs_dma_cpy`` 的 DMA copy 路径，并持久占用算法 DMA channel。

@@ -7,10 +7,10 @@ orsource "$ARCS_BASE/labs/lnn/common/arcs/libraries/Kconfig"
 
 config THINKER_RESNET18_MODEL_ADDR
 	hex "Thinker ResNet18 model flash address"
-	default 0x30300000
+	default 0x30100000
 	help
 	  XIP flash address of resnet18_model.bin. Burn the model at
-	  offset 0x300000 when MEM_FLASH_BASE is 0x30000000.
+	  offset 0x100000 when MEM_FLASH_BASE is 0x30000000.
 
 config THINKER_RESNET18_MODEL_SIZE
 	hex "Thinker ResNet18 model size"

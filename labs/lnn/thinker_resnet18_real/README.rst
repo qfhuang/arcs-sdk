@@ -31,8 +31,14 @@ Thinker ResNet18 实时识别示例
    IPC RAM:       0x2004D000 .. 0x20050000
    Thinker APRAM: 0x20051000 .. 0x200A9000
    AP 固件:      0x30000000, flash offset 0x000000
-   CP 固件:      0x30200000, flash offset 0x200000
-   ResNet18 模型: 0x30500000, flash offset 0x500000
+   CP 固件:      0x30100000, flash offset 0x100000
+   ResNet18 模型: 0x30200000, flash offset 0x200000
+
+地址配置以工程配置文件为唯一来源：AP 固件地址读取
+``remote/prj.conf`` 的 ``CONFIG_MEM_FLASH_BASE``，CP 固件地址读取顶层
+``prj.conf`` 的 ``CONFIG_MEM_FLASH_BASE``，模型地址读取顶层 ``prj.conf`` 的
+``CONFIG_THINKER_RESNET18_REAL_MODEL_ADDR``。CMake 根据 Flash XIP 基址自动换算
+合并偏移，并把 CP 启动地址、模型地址和模型文件实际大小传给 AP 子构建。
 
 ``lnn_resnet18_real_ipc_t`` 通过 ``.ipc.lnn`` 段链接进 SDK 使用的
 ``.ipc.shared`` 区域，CP/AP 双方访问同一个对象。
@@ -52,7 +58,7 @@ AP 侧运行期日志参考 ``samples/subsys/logger/dual_core_ipc`` 通过 HAL I
 
 .. code-block:: shell
 
-   cd labs/lnn/thinker_resnet18_real
+   ./build.sh -DBOARD=arcs_evb -S ./labs/lnn/thinker_resnet18_real
    cskburn -C arcs -s /dev/ttyACM0 -b 3000000 0x0 build/merged.bin
 
 如果需要分开烧录，可按以下偏移写入：
@@ -60,8 +66,8 @@ AP 侧运行期日志参考 ``samples/subsys/logger/dual_core_ipc`` 通过 HAL I
 .. code-block:: shell
 
    cskburn -C arcs -s /dev/ttyACM0 -b 3000000 0x0      build/remote/thinker_resnet18_real_ap.bin
-   cskburn -C arcs -s /dev/ttyACM0 -b 3000000 0x200000 build/thinker_resnet18_real_cp.bin
-   cskburn -C arcs -s /dev/ttyACM0 -b 3000000 0x500000 ../thinker_resnet18/resources/resnet18_arcs.bin
+   cskburn -C arcs -s /dev/ttyACM0 -b 3000000 0x100000 build/thinker_resnet18_real_cp.bin
+   cskburn -C arcs -s /dev/ttyACM0 -b 3000000 0x200000 labs/lnn/thinker_resnet18/resources/resnet18_arcs.bin
 
 运行流程
 --------
@@ -81,7 +87,7 @@ AP 侧运行期日志参考 ``samples/subsys/logger/dual_core_ipc`` 通过 HAL I
 
 .. code-block:: text
 
-   [AP] [I][lnn_real_ap] boot CP from 0x30200000
+   [AP] [I][lnn_real_ap] boot CP from 0x30100000
    [AP] [I][resnet18_ap] memory plan: entries=...
    [AP] [I][resnet18_ap] tCreateExecutor ok
    [AP] [I][lnn_real_ap] AP ready for request
@@ -117,11 +123,16 @@ AP 侧运行期日志参考 ``samples/subsys/logger/dual_core_ipc`` 通过 HAL I
      - AP Core 侧 Thinker ResNet18 初始化和推理封装
    * - ``include/lnn_resnet18_real_ipc.h``
      - CP/AP 共享的 IPC 控制块和状态定义
+   * - ``Kconfig.options``
+     - AP/CP 共用的模型地址、模型大小和运行内存 Kconfig 定义
+   * - ``prj.conf`` / ``remote/prj.conf``
+     - CP/AP 固件分区及模型地址配置
 
 注意事项
 --------
 
 1. CP 固件需要从 AP 固件启动，因此本示例默认烧录 ``merged.bin``。
 2. CP 使用摄像头 DVP、LCD SPI、触摸 I2C 和 mailbox；和其他外设组合时需要确认引脚、DMA channel 和 mailbox channel 不冲突。
-3. AP 侧运行 Thinker/Luna，模型资源必须与 ``CONFIG_THINKER_RESNET18_REAL_MODEL_ADDR`` 和 ``CONFIG_THINKER_RESNET18_REAL_MODEL_SIZE`` 保持一致。
+3. AP 侧运行 Thinker/Luna；模型地址由 ``CONFIG_THINKER_RESNET18_REAL_MODEL_ADDR`` 配置，模型大小由顶层 CMake 从 ``resnet18_arcs.bin`` 自动获取并传给 AP 构建。
 4. IPC 共享块链接在 ``.ipc.lnn``，需要 CP/AP 两侧 ``CONFIG_MEM_IPC_BASE`` 和 ``CONFIG_MEM_IPC_SIZE`` 保持一致；当前 IPC RAM 使用 ``0x2004D000..0x20050000``，AP Thinker SHARE_MEM 池从 ``0x20051000`` 开始，避免互相覆盖。
+5. AP(remote) 推理任务栈需要放在 SRAM 上；本示例在 ``remote/src/main.c`` 中通过 ``.fast.data`` 静态栈创建推理任务。
