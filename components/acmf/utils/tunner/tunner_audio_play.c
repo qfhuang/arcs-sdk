@@ -90,6 +90,7 @@ __psram_bss__ static uint8_t g_tunner_output_pending[TUNNER_OUTPUT_CACHE_BYTES];
 __psram_bss__ static uint8_t g_tunner_param_override[TUNNER_PARAM_OVERRIDE_BYTES];
 
 static void tunner_audio_inflight_reset(void);
+static int tunner_audio_stop_audio_output(void);
 
 static uint16_t tunner_audio_play_buffer_samples(uint32_t sample_rate)
 {
@@ -303,9 +304,10 @@ static int tunner_audio_output_prepare(uint32_t sample_rate)
     }
 
     if (g_tunner_audio.audio_started) {
-        lisa_audio_play_flush(g_tunner_audio.audio_dev);
-        lisa_audio_play_stop(g_tunner_audio.audio_dev);
-        g_tunner_audio.audio_started = false;
+        int stop_ret = tunner_audio_stop_audio_output();
+        if (stop_ret != 0) {
+            return stop_ret;
+        }
     }
 
     buffer_samples = tunner_audio_play_buffer_samples(sample_rate);
@@ -793,20 +795,32 @@ static void tunner_audio_destroy_streams(void)
     g_tunner_audio.stream_enabled = false;
 }
 
-static void tunner_audio_stop_audio_output(void)
+static int tunner_audio_stop_audio_output(void)
 {
     if (g_tunner_audio.audio_dev == NULL || !g_tunner_audio.audio_started) {
-        return;
+        return 0;
     }
 
-    lisa_audio_play_flush(g_tunner_audio.audio_dev);
-    lisa_audio_play_stop(g_tunner_audio.audio_dev);
+    int flush_ret = lisa_audio_play_flush(g_tunner_audio.audio_dev);
+    if (flush_ret != LISA_DEVICE_OK) {
+        LISA_LOGW(TAG, "audio flush during stop failed: %d", flush_ret);
+    }
+
+    int ret = lisa_audio_play_stop(g_tunner_audio.audio_dev);
+    if (ret != LISA_DEVICE_OK) {
+        LISA_LOGE(TAG, "audio stop failed: %d", ret);
+        return ret;
+    }
+
     g_tunner_audio.audio_started = false;
     g_tunner_audio.audio_sample_rate = 0;
+    return 0;
 }
 
-static void tunner_audio_stop_session(bool destroy_streams, bool stop_audio)
+static int tunner_audio_stop_session(bool destroy_streams, bool stop_audio)
 {
+    int ret = 0;
+
     tunner_audio_abort_session();
     g_tunner_audio.seek_fade_in_pending = false;
     g_tunner_audio.seek_fade_in_ms = 0U;
@@ -814,8 +828,14 @@ static void tunner_audio_stop_session(bool destroy_streams, bool stop_audio)
         tunner_audio_destroy_streams();
     }
     if (stop_audio) {
-        tunner_audio_stop_audio_output();
+        ret = tunner_audio_stop_audio_output();
+        if (ret != 0) {
+            /* Keep the request set so a live worker can retry the stop. */
+            g_tunner_audio.stop_requested = true;
+        }
     }
+
+    return ret;
 }
 
 static int tunner_audio_flush_pending_locked(void)
@@ -1383,6 +1403,22 @@ int tunner_audio_play_stop(void)
     return 0;
 }
 
+int tunner_audio_play_stop_sync(void)
+{
+    if (g_tunner_audio.lock == NULL || g_tunner_audio.pcm_cache == NULL) {
+        return 0;
+    }
+
+    if (xSemaphoreTake(g_tunner_audio.lock, portMAX_DELAY) != pdPASS) {
+        LISA_LOGE(TAG, "sync stop failed to acquire lock");
+        return -1;
+    }
+
+    int ret = tunner_audio_stop_session(false, true);
+    xSemaphoreGive(g_tunner_audio.lock);
+    return ret;
+}
+
 int tunner_audio_play_reset_for_seek(uint32_t fade_ms)
 {
     int ret = 0;
@@ -1419,13 +1455,17 @@ int tunner_audio_play_reset_for_seek(uint32_t fade_ms)
 
 void tunner_audio_play_deinit(void)
 {
-    if (g_tunner_audio.lock != NULL) {
-        (void)tunner_audio_play_stop();
+    /* Stop audio while the worker and its mutex are still alive. The worker
+     * must not be allowed to exit before the shared audio device is stopped. */
+    if (g_tunner_audio.lock != NULL && g_tunner_audio.pcm_cache != NULL) {
+        int stop_ret = tunner_audio_play_stop_sync();
+        if (stop_ret != 0) {
+            LISA_LOGE(TAG, "sync stop during deinit failed: %d", stop_ret);
+        }
     }
 
     if (g_tunner_audio.running) {
         g_tunner_audio.running = false;
-        g_tunner_audio.stop_requested = true;
         if (g_tunner_audio.rx_sem != NULL) {
             xSemaphoreGive(g_tunner_audio.rx_sem);
         }
@@ -1440,6 +1480,18 @@ void tunner_audio_play_deinit(void)
 
         if (g_tunner_audio.task != NULL) {
             LISA_LOGE(TAG, "tunner task stop timeout after %u ms", wait_ms);
+        }
+    }
+
+    /* Retry after the worker exits if the dispatcher was still recovering. */
+    if (g_tunner_audio.lock != NULL && g_tunner_audio.audio_started) {
+        if (xSemaphoreTake(g_tunner_audio.lock, portMAX_DELAY) == pdPASS) {
+            int stop_ret = tunner_audio_stop_audio_output();
+            if (stop_ret != 0) {
+                LISA_LOGE(TAG, "final audio stop during deinit failed: %d",
+                          stop_ret);
+            }
+            xSemaphoreGive(g_tunner_audio.lock);
         }
     }
 

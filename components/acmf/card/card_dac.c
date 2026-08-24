@@ -219,9 +219,14 @@ static void dac_close(void *ctx)
     struct dac_ctx *c = ctx;
 
 #ifdef CONFIG_ACMF_CARD_DAC_USE_TUNNER
-    if (c->prepared) {
-        (void)tunner_audio_play_drain(1000);
-        (void)tunner_audio_play_stop();
+    if (c->initialized) {
+        if (c->prepared) {
+            (void)tunner_audio_play_drain(1000);
+        }
+        int stop_ret = tunner_audio_play_stop_sync();
+        if (stop_ret != 0) {
+            LISA_LOGE(TAG, "tunner sync stop on close failed: %d", stop_ret);
+        }
         c->prepared = false;
     }
 #else
@@ -384,7 +389,7 @@ static int dac_set_hw_config(void *ctx, const acmf_hw_config_t *cfg)
     }
     if (c->prepared) {
         (void)tunner_audio_play_drain(200);
-        (void)tunner_audio_play_stop();
+        (void)tunner_audio_play_stop_sync();
         c->prepared = false;
     }
     c->rate = cfg->sample_rate;

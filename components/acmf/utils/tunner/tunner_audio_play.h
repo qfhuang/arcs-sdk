@@ -18,6 +18,8 @@ int tunner_audio_play_set_param(const void *param, uint32_t len);
 uint32_t tunner_audio_play_get_sample_rate(void);
 void tunner_audio_play_pcm_output(char *data, int size);
 int tunner_audio_play_stop(void);
+/* Stop the current tuner/DAC session before its owner is closed. */
+int tunner_audio_play_stop_sync(void);
 int tunner_audio_play_drain(uint32_t timeout_ms);
 int tunner_audio_play_reset_for_seek(uint32_t fade_ms);
 void tunner_audio_play_deinit(void);
