@@ -79,6 +79,7 @@ void fake_bt_reset(void)
     pthread_mutex_lock(&s_bt.lock);
     memset(&s_bt.snapshot, 0, sizeof(s_bt.snapshot));
     s_bt.snapshot.auto_complete = true;
+    s_bt.snapshot.current_volume = 80U;
     s_bt.open_result = BT_AUDIO_OK;
     s_bt.next_open_result = BT_AUDIO_OK;
     s_bt.has_next_open_result = false;
@@ -541,7 +542,10 @@ bt_audio_error_t bt_vintf_set_frame_params(uint32_t frame_duration_us,
 
 bt_audio_error_t vintf_set_volume(uint8_t volume)
 {
-    (void)volume;
+    pthread_mutex_lock(&s_bt.lock);
+    s_bt.snapshot.set_volume_calls++;
+    s_bt.snapshot.current_volume = volume;
+    pthread_mutex_unlock(&s_bt.lock);
     return BT_AUDIO_OK;
 }
 
@@ -550,6 +554,8 @@ bt_audio_error_t vintf_get_volume(uint8_t *volume)
     if (volume == NULL) {
         return BT_AUDIO_ERR_INVALID_PARAM;
     }
-    *volume = 100U;
+    pthread_mutex_lock(&s_bt.lock);
+    *volume = s_bt.snapshot.current_volume;
+    pthread_mutex_unlock(&s_bt.lock);
     return BT_AUDIO_OK;
 }

@@ -28,7 +28,6 @@
 #define VINTF_DRAIN_TIMEOUT_MS 500
 #define VINTF_DISCARD_TIMEOUT_MS 500
 #define VINTF_OPEN_POLL_MS 10
-#define BT_FADE_MAX_STEPS 10U
 
 extern bt_audio_error_t bt_vintf_set_encode_mode(bool encode_pcm);
 
@@ -56,9 +55,6 @@ struct bt_ctx {
     void *prepare_user_data;
     acmf_card_capture_cb_t capture_cb;
     void *capture_arg;
-    bool fade_in_pending;
-    uint8_t fade_restore_volume;
-    uint32_t fade_in_ms;
 
     /* HFP capture ring buffer */
     int16_t *hfp_ring;
@@ -82,8 +78,6 @@ static int bt_current_profile(void)
 
 static int bt_open_profile(struct bt_ctx *c, int profile);
 static void bt_close_profile(struct bt_ctx *c);
-static void bt_ramp_volume(uint8_t start_volume, uint8_t end_volume,
-                           uint32_t fade_ms, const char *direction);
 
 #define BT_OPEN_STATE_BITS 3U
 #define BT_OPEN_STATE_MASK ((1U << BT_OPEN_STATE_BITS) - 1U)
@@ -461,9 +455,6 @@ static int bt_open_profile(struct bt_ctx *c, int profile)
 
     c->profile = profile;
     c->stream_stopped = false;
-    c->fade_in_pending = false;
-    c->fade_restore_volume = 0U;
-    c->fade_in_ms = 0U;
 
     if (c->profile == ACMF_BT_PROFILE_HFP) {
         c->hfp_ring_size = HFP_RING_SIZE;
@@ -600,9 +591,6 @@ static void bt_close_profile(struct bt_ctx *c)
     __atomic_store_n(&c->stream_stopped, false, __ATOMIC_RELAXED);
     c->capture_cb = NULL;
     c->capture_arg = NULL;
-    c->fade_in_pending = false;
-    c->fade_restore_volume = 0U;
-    c->fade_in_ms = 0U;
 
     if (c->hfp_sem) { lisa_semaphore_delete(c->hfp_sem); c->hfp_sem = NULL; }
     if (c->hfp_ring) {
@@ -758,11 +746,6 @@ static int bt_write(void *ctx, const int16_t *data, int samples)
                   ret, samples,
                   c->profile == ACMF_BT_PROFILE_HFP ? "HFP" : "A2DP");
     }
-    if (ret >= 0 && c->fade_in_pending) {
-        bt_ramp_volume(0U, c->fade_restore_volume, c->fade_in_ms, "in");
-        c->fade_in_pending = false;
-        c->fade_in_ms = 0U;
-    }
     return (ret < 0) ? ret : samples;
 }
 
@@ -839,46 +822,11 @@ static int bt_audio_error_to_errno(bt_audio_error_t err)
     }
 }
 
-static void bt_ramp_volume(uint8_t start_volume, uint8_t end_volume,
-                           uint32_t fade_ms, const char *direction)
-{
-    uint32_t steps;
-    uint32_t step_ms;
-
-    if (fade_ms == 0U) {
-        return;
-    }
-
-    steps = fade_ms < BT_FADE_MAX_STEPS ? fade_ms : BT_FADE_MAX_STEPS;
-    if (steps == 0U) {
-        steps = 1U;
-    }
-    step_ms = fade_ms / steps;
-    if (step_ms == 0U) {
-        step_ms = 1U;
-    }
-
-    for (uint32_t step = 1U; step <= steps; ++step) {
-        int32_t delta = (int32_t)end_volume - (int32_t)start_volume;
-        uint8_t volume = (uint8_t)((int32_t)start_volume +
-                (delta * (int32_t)step) / (int32_t)steps);
-        bt_audio_error_t err = vintf_set_volume(volume);
-
-        if (err != BT_AUDIO_OK) {
-            LISA_LOGW(TAG, "fade-%s volume failed: step=%u ret=%d",
-                      direction, (unsigned int)step, err);
-        }
-        lisa_thread_mdelay(step_ms);
-    }
-}
-
 static int bt_reset_output(void *ctx, uint32_t fade_ms)
 {
     struct bt_ctx *c = ctx;
-    uint8_t volume = 0U;
-    bool volume_faded = false;
-    int ret;
 
+    (void)fade_ms;
     if (c == NULL) {
         return -EINVAL;
     }
@@ -890,21 +838,8 @@ static int bt_reset_output(void *ctx, uint32_t fade_ms)
         return -EAGAIN;
     }
 
-    if (fade_ms > 0U && vintf_get_volume(&volume) == BT_AUDIO_OK) {
-        c->fade_restore_volume = volume;
-        c->fade_in_ms = fade_ms;
-        c->fade_in_pending = volume > 0U;
-        bt_ramp_volume(volume, 0U, fade_ms, "out");
-        volume_faded = true;
-    }
-
-    ret = bt_audio_error_to_errno(
+    return bt_audio_error_to_errno(
         vintf_playback_discard(VINTF_DISCARD_TIMEOUT_MS));
-    if (ret != 0 && volume_faded) {
-        (void)vintf_set_volume(volume);
-        c->fade_in_pending = false;
-    }
-    return ret;
 }
 
 static int bt_set_capture_cb(void *ctx, acmf_card_capture_cb_t cb, void *cb_ctx)

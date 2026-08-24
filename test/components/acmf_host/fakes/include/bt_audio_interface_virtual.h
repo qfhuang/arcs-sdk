@@ -55,10 +55,12 @@ typedef struct {
     unsigned int drain_calls;
     unsigned int discard_calls;
     unsigned int encode_mode_calls;
+    unsigned int set_volume_calls;
     vintf_profile_type_t profile;
     bool profile_open;
     bool auto_complete;
     bool encode_pcm;
+    uint8_t current_volume;
     size_t write_size;
     uint8_t write_data[FAKE_BT_WRITE_MAX_BYTES];
     uint32_t drain_timeout_ms;

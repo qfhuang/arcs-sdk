@@ -664,21 +664,27 @@ void test_card_bt_fallback_formats_and_a2dp_capture_rejection(void)
                                            &s_capture_fixture));
 }
 
-void test_card_bt_a2dp_reset_discards_without_drain_or_close(void)
+void test_card_bt_a2dp_seek_discards_without_changing_remote_volume(void)
 {
     fake_bt_snapshot_t snapshot;
     acmf_handle_t *handle;
+    uint8_t volume_before;
+    uint8_t volume_after;
 
     TEST_ASSERT_EQUAL_INT(0, acmf_bt_set_profile(ACMF_BT_PROFILE_A2DP));
     handle = open_bt(ACMF_CAP_OUTPUT, &s_a2dp_format);
     TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_EQUAL_INT(BT_AUDIO_OK, vintf_get_volume(&volume_before));
 
     TEST_ASSERT_EQUAL_INT(0, acmf_handle_reset_output(handle, 10U));
+    TEST_ASSERT_EQUAL_INT(BT_AUDIO_OK, vintf_get_volume(&volume_after));
     TEST_ASSERT_TRUE(fake_bt_get_snapshot(&snapshot));
     TEST_ASSERT_EQUAL_UINT(1, snapshot.discard_calls);
     TEST_ASSERT_EQUAL_UINT32(500U, snapshot.discard_timeout_ms);
     TEST_ASSERT_EQUAL_UINT(0, snapshot.drain_calls);
     TEST_ASSERT_EQUAL_UINT(0, snapshot.close_calls);
+    TEST_ASSERT_EQUAL_UINT(0, snapshot.set_volume_calls);
+    TEST_ASSERT_EQUAL_UINT8(volume_before, volume_after);
     TEST_ASSERT_TRUE(snapshot.profile_open);
 }
 
@@ -719,6 +725,6 @@ void run_card_bt_tests(void)
     RUN_TEST(test_card_bt_rollback_error_blocks_capture_until_recovered);
     RUN_TEST(test_card_bt_profile_switch_reopens_and_updates_format);
     RUN_TEST(test_card_bt_fallback_formats_and_a2dp_capture_rejection);
-    RUN_TEST(test_card_bt_a2dp_reset_discards_without_drain_or_close);
+    RUN_TEST(test_card_bt_a2dp_seek_discards_without_changing_remote_volume);
     RUN_TEST(test_card_bt_reset_propagates_discard_error_and_rejects_hfp);
 }
