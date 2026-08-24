@@ -58,11 +58,16 @@ pub const BusDvpConfig = extern struct {
     // 以下字段与 C 的 lisa_camera_bus_dvp_config_t 逐一对应，顺序不可改动：
     // 驱动的 init 无条件读取它们（不受 stream_jpeg_enable 门控），本结构体若比
     // C 侧短，C 会越界读到调用方栈上的垃圾，stream_slice_cb 可能变成野函数指针。
-    stream_slice_cb: ?*const fn ([*c]const u8, u16, u16, u16, ?*anyopaque) callconv(.C) void,
-    stream_slice_user: ?*anyopaque,
-    stream_raw_buffer_addr: u32,
-    stream_raw_buffer_size: u32,
-    stream_jpeg_skip_frames: u16,
+    //
+    // 带默认值是有意为之：Zig 的结构体字面量要求列全所有字段，没有默认值时
+    // SDK 每加一个字段，所有 Zig 调用方都会编译失败。默认值不影响 extern
+    // struct 的布局与 ABI（binding_test 的 assertSizeAlign/assertFieldOffset
+    // 照常校验），且 0/NULL 正是 C 侧"不启用"的约定值。
+    stream_slice_cb: ?*const fn ([*c]const u8, u16, u16, u16, ?*anyopaque) callconv(.C) void = null,
+    stream_slice_user: ?*anyopaque = null,
+    stream_raw_buffer_addr: u32 = 0,
+    stream_raw_buffer_size: u32 = 0,
+    stream_jpeg_skip_frames: u16 = 0,
 };
 
 pub const BusSpiConfig = extern struct {
