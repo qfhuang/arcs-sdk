@@ -93,6 +93,12 @@ bool bt_stack_ble_connected()
 
 void bt_stack_ble_adv_start(ble_adv_cfg_t *adv_cfg)
 {
+#if defined(BT_CLASSIC_ONLY_LIB_ACTIVE)
+    /* The Classic-only controller library has no LE advertising activities. */
+    (void)adv_cfg;
+    CLOGW("BLE advertising is disabled in Classic-only mode");
+    return;
+#else
     uint16_t uuid[2];
     gap_bdaddr_t peer = {0};
     ///set device uuid.
@@ -111,17 +117,35 @@ void bt_stack_ble_adv_start(ble_adv_cfg_t *adv_cfg)
     }
     ble_gap_adv_set_data(adv_cfg->adv_id, 0, NULL, adv_cfg->adv_param.gen_adv.rsp_data_len, adv_cfg->adv_param.gen_adv.rsp_data);
     ble_gap_adv_start(adv_cfg->adv_id);
+#endif
 }
 
 void bt_stack_ble_adv_stop(uint8_t adv_id)
 {
+#if defined(BT_CLASSIC_ONLY_LIB_ACTIVE)
+    (void)adv_id;
+    return;
+#else
     ble_gap_adv_stop(adv_id);
+#endif
 }
 
 void bt_stack_ble_connect(gap_bdaddr_t addr, uint8_t phy, uint16_t conn_intv_min, uint16_t conn_intv_max,
                     uint16_t latency, uint16_t super_to)
 {
+#if defined(BT_CLASSIC_ONLY_LIB_ACTIVE)
+    /* LE initiating is not present in the Classic-only library. */
+    (void)addr;
+    (void)phy;
+    (void)conn_intv_min;
+    (void)conn_intv_max;
+    (void)latency;
+    (void)super_to;
+    CLOGW("BLE connection is disabled in Classic-only mode");
+    return;
+#else
     ble_gap_connect(addr, phy, conn_intv_min, conn_intv_max, latency, super_to);
+#endif
 }
 
 void bt_stack_ble_conn_update(uint8_t conidx, uint16_t conn_intv_min, uint16_t conn_intv_max, uint16_t latency, uint16_t super_to)
@@ -138,13 +162,28 @@ void bt_stack_ble_disconnect(uint8_t conidx, uint8_t reason)
 
 void bt_stack_ble_scan_start(uint8_t scan_id, uint8_t type, uint8_t phy, uint16_t scan_intv, uint16_t scan_win)
 {
+#if defined(BT_CLASSIC_ONLY_LIB_ACTIVE)
+    (void)scan_id;
+    (void)type;
+    (void)phy;
+    (void)scan_intv;
+    (void)scan_win;
+    CLOGW("BLE scanning is disabled in Classic-only mode");
+    return;
+#else
     ble_gap_scan_prepare(scan_id);
     ble_gap_scan_start(scan_id, type, phy, scan_intv, scan_win, 0);
+#endif
 }
 
 void bt_stack_ble_scan_stop(uint8_t scan_id)
 {
+#if defined(BT_CLASSIC_ONLY_LIB_ACTIVE)
+    (void)scan_id;
+    return;
+#else
     ble_gap_scan_stop(scan_id);
+#endif
 }
 
 void bt_stack_ble_pre_sync_start(uint8_t type, gap_per_adv_bdaddr_t *adv_addr, uint8_t report_en, uint8_t past_conidx,uint16_t time_out)

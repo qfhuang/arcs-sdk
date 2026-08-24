@@ -18,3 +18,26 @@ config BT_DUAL_SRAM_TEXT
         SRAM_TEXT.
         This improves timing stability when WiFi and Bluetooth audio run
         concurrently, at the cost of additional SRAM usage.
+
+config BT_CLASSIC_ONLY_LIB
+    bool "Link the BLE-disabled Bluetooth libraries"
+    depends on LISA_BLUETOOTH_CLASSIC
+    default n
+    help
+        Link the Bluetooth library variant built with BLE_BROADCASTER,
+        BLE_CENTRAL and BLE_OBSERVER turned off (lib/bt_dual/bt_only)
+        instead of the dual-mode set, saving about 76 KB of flash for
+        products that only ever use Bluetooth Classic.
+
+        The controller and host keep the same IP configuration, task
+        indices and object layout as the dual-mode libraries, only the
+        LE advertising, scanning, initiating and periodic sync paths are
+        compiled out. BLE therefore cannot be used at all: the device can
+        neither advertise nor be connected to over LE, so leave this off
+        if the product needs BLE provisioning, a BLE profile or any LE
+        link. BT_DUAL still selects the BLE base symbol needed by the shared
+        Classic audio/controller integration; that symbol does not restore
+        the removed LE activities.
+
+        Only the ilp32 (soft-float) ABI ships this variant; with
+        CONFIG_FPU the build falls back to the dual-mode libraries.

@@ -343,7 +343,7 @@ uint8_t atcmd_ble_scan_rsp_data_handler(ble_scan_rspdata_t *params)
     uint8_t status = CO_ERROR_NO_ERROR;
 
     //hci_le_set_scan_rsp_data_cmd_handler(params, 0x2009);
-    #if (BLE_HOST_PRESENT)
+    #if (BLE_HOST_PRESENT && !defined(BT_CLASSIC_ONLY_LIB_ACTIVE))
     ble_gap_adv_set_data(GAP_ADV_ID_0, 0, NULL, params->data_len, &params->rsp_data.data[0]);
     #endif
 
@@ -382,7 +382,7 @@ uint8_t atcmd_ble_adv_param_handler(ble_adv_param_t *params)
     // Undirected ADV
     uint8_t disc   = GAPM_ADV_MODE_GEN_DISC;
     uint16_t flags = GAPM_ADV_PROP_CONNECTABLE | GAPM_ADV_PROP_SCANNABLE;
-    #if (BLE_HOST_PRESENT)
+    #if (BLE_HOST_PRESENT && !defined(BT_CLASSIC_ONLY_LIB_ACTIVE))
     ble_gap_adv_prepare(GAP_ADV_ID_0, GAPM_ADV_TYPE_LEGACY, disc, flags, GAP_ADV_SCAN_ANY_CON_ANY, params->adv_int_min, params->adv_int_max, peer, 0);
     #endif
 
@@ -412,7 +412,7 @@ uint8_t atcmd_ble_adv_data_handler(ble_adv_data_t *params)
     uint8_t status = CO_ERROR_NO_ERROR;
 
     //hci_le_set_adv_data_cmd_handler(params, 0x2008);
-    #if (BLE_HOST_PRESENT)
+    #if (BLE_HOST_PRESENT && !defined(BT_CLASSIC_ONLY_LIB_ACTIVE))
     ble_gap_adv_set_data(GAP_ADV_ID_0, params->data_len, &params->data.data[0], 0, NULL);
     #endif
 
@@ -441,7 +441,7 @@ uint8_t atcmd_ble_adv_start_handler(ble_adv_en_t *params)
     uint8_t status = CO_ERROR_NO_ERROR;
 
     //hci_le_set_adv_en_cmd_handler(params, 0x200A);
-    #if (BLE_HOST_PRESENT)
+    #if (BLE_HOST_PRESENT && !defined(BT_CLASSIC_ONLY_LIB_ACTIVE))
     ble_gap_adv_start(GAP_ADV_ID_0);
     #endif
 
@@ -467,7 +467,7 @@ uint8_t atcmd_ble_adv_stop_send(ble_adv_en_t *params)
 uint8_t atcmd_ble_adv_stop_handler(ble_adv_en_t *params)
 {
     uint8_t status = CO_ERROR_NO_ERROR;
-    #if (BLE_HOST_PRESENT)
+    #if (BLE_HOST_PRESENT && !defined(BT_CLASSIC_ONLY_LIB_ACTIVE))
     ble_gap_adv_stop(GAP_ADV_ID_0);
     #endif
 
