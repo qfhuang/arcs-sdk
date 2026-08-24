@@ -90,6 +90,29 @@ typedef struct {
     uint16_t stream_jpeg_slice_count;         /* 一帧拆分的DMA分片数量, 0使用默认值 */
     uint8_t stream_jpeg_raw_buffer_count;     /* raw slice缓冲数量, 0使用默认值 */
     uint32_t stream_jpeg_output_max_size;     /* JPEG输出帧最大字节数, 0使用默认值 */
+    /* 分片旁路回调：每个分片在喂给 JPEG 编码器之前调用一次，让调用方顺带做
+     * 缩放/格式转换，无需另开一路 DMA 或再解一次 JPEG。
+     *   buf        分片裸数据首地址（像素格式同 bus_config.pixel_format）
+     *   start_row  该分片在整帧中的起始行
+     *   rows       该分片的行数
+     *   width      整帧宽度（像素）
+     * 跑在流式编码任务上下文，不是中断；耗时会直接挤占编码吞吐，务必轻量。
+     * 帧与帧之间以 start_row==0 为界。为 NULL 时不启用。 */
+    void (*stream_slice_cb)(const uint8_t *buf, uint16_t start_row, uint16_t rows,
+                            uint16_t width, void *user);
+    void *stream_slice_user;
+    /* 分片裸数据缓冲的外部基址。非 0 时驱动不再从堆分配，而是在这块连续内存上
+     * 按 stream_jpeg_raw_buffer_count 等分切片；调用方须保证容量足够
+     * （count * 对齐后的分片字节数）且该区域在整个会话期间独占。
+     * 用途：把缓冲放到不经 D-Cache 的片上内存（如 APRAM），既省掉每片的 cache
+     * 维护，也避免脏行回写覆盖 DMA 数据。为 0 时维持原有的堆分配行为。 */
+    uint32_t stream_raw_buffer_addr;
+    uint32_t stream_raw_buffer_size;
+    /* 开流后跳过的帧数。这些帧的分片照常由 DVP 采集（sensor 出帧、AEC 继续
+     * 收敛），但不做 JPEG 编码、不触发 stream_slice_cb，分片缓冲收到即归还。
+     * 用途：等自动曝光收敛。相比"抓帧后丢弃"，跳过的帧不占编码吞吐，不会因为
+     * 编码跟不上而耗尽缓冲。 */
+    uint16_t stream_jpeg_skip_frames;
 } lisa_camera_bus_dvp_config_t;
 
 /**

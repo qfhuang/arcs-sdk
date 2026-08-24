@@ -29,7 +29,7 @@ endchoice
 
 config LISA_CAMERA_DVP_STREAM_JPEG
 	bool "Enable DVP stream JPEG capture"
-	depends on LISA_CAMERA_BUS_DVP && (CATEGORY_EVB || BOARD_ARCS_EVB)
+	depends on LISA_CAMERA_BUS_DVP
 	select LISA_JPEG
 	help
 		Encode DVP RGB565/YUV422 input as one JPEG frame by feeding normal-mode DMA
@@ -48,12 +48,17 @@ config LISA_CAMERA_DVP_STREAM_JPEG_SLICE_COUNT
 config LISA_CAMERA_DVP_STREAM_JPEG_RAW_BUFFER_COUNT
 	int "DVP stream JPEG raw slice buffer count"
 	depends on LISA_CAMERA_DVP_STREAM_JPEG
-	range 2 4
+	range 2 8
 	default 3
 	help
 		Number of raw slice DMA buffers used by DVP stream JPEG capture. At
 		least two buffers are required so DVP capture and JPEG encoding can
 		alternate buffers.
+
+		The upper bound matches DVP_STREAM_JPEG_RAW_BUFFER_MAX in
+		lisa_camera_bus_dvp.c; the driver clamps larger values to it. Keep the
+		two in sync — a narrower range here silently makes the extra slots
+		unreachable through Kconfig.
 
 config LISA_CAMERA_DVP_STREAM_JPEG_QUALITY
 	int "DVP stream JPEG quality"
@@ -84,7 +89,7 @@ config LISA_CAMERA_DVP_STREAM_JPEG_STATIC_RAW_BUFFER
 config LISA_CAMERA_DVP_STREAM_JPEG_STATIC_RAW_BUFFER_COUNT
 	int "DVP stream JPEG static raw DMA buffer count"
 	depends on LISA_CAMERA_DVP_STREAM_JPEG_STATIC_RAW_BUFFER
-	range 1 4
+	range 1 8
 	default LISA_CAMERA_DVP_STREAM_JPEG_RAW_BUFFER_COUNT
 
 config LISA_CAMERA_DVP_STREAM_JPEG_STATIC_RAW_BUFFER_SIZE

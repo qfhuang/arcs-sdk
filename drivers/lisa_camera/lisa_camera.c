@@ -1573,9 +1573,14 @@ static int lisa_camera_capture_ops(lisa_device_t *dev, lisa_camera_fb_t **fb)
         return LISA_DEVICE_ERR_NOT_READY;
     }
 
-    /* 从已填充队列获取帧，等待最多 1000ms */
+    /* 从已填充队列获取帧。3000ms 而非原先的 1000ms：流式 JPEG 下调用方可能配置了
+     * stream_jpeg_skip_frames（开流后跳过若干帧等 AEC 收敛），跳过的每一帧仍要花
+     * 完整的采集时间，这段等待全部记在本次 pop 上——1280x960 实测每帧约 313ms，
+     * 跳 5 帧加正片实测 1.88s。超时的作用是防止调用方永久挂起，3s 留出约 60%
+     * 余量，仍能兜住 DMA 不完成、编码卡死这类真故障。调小到 2s 会贴着实测值，
+     * 抖动一下就误报超时。 */
     lisa_camera_fb_t *frame = NULL;
-    if (lisa_queue_pop(priv->queue_filled, (void *)&frame, sizeof(frame), 1000) != LISA_OK) {
+    if (lisa_queue_pop(priv->queue_filled, (void *)&frame, sizeof(frame), 3000) != LISA_OK) {
         return LISA_DEVICE_ERR_TIMEOUT;
     }
 

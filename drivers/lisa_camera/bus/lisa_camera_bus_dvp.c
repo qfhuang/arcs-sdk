@@ -12,6 +12,7 @@
 #include "queue.h"
 #include "task.h"
 #include "cache.h"
+#include "nmsis_core.h"
 #include "esp_heap_caps.h"
 #include "lisa_jpeg.h"
 #endif
@@ -43,7 +44,16 @@
 #define CONFIG_LISA_CAMERA_DVP_STREAM_JPEG_TASK_PRIORITY 6
 #endif
 
-#define DVP_STREAM_JPEG_RAW_BUFFER_MAX 4
+/* 4 块对高分辨率不够用：1280x960 按 16 行/片切成 60 片，编码器一旦有抖动，
+ * 空闲队列就会在中断里耗尽，而耗尽分支会把"刚填满、正被编码器读取"的那块直接
+ * 拿去接收下一片（见 camera_bus_dvp_stream_handle_done），产出撕裂的图像。
+ * 放宽到 8 让缓冲能吸收抖动；实际用几块由调用方的
+ * bus_config.config.dvp.stream_jpeg_raw_buffer_count 决定。 */
+#define DVP_STREAM_JPEG_RAW_BUFFER_MAX 8
+
+/* 分片裸缓冲的 DMA 对齐要求。堆路径用 heap_caps_aligned_alloc() 保证，外部缓冲
+ * 路径靠 init 时校验基址——分片偏移虽按本值取整，但基址不对齐则每一片都不对齐。 */
+#define DVP_STREAM_JPEG_RAW_DMA_ALIGN 32U
 #define DVP_STREAM_JPEG_MCU_ROWS       8
 #define DVP_STREAM_JPEG_OUTPUT_MARGIN  2048U
 
@@ -150,6 +160,22 @@ typedef struct {
     TaskHandle_t stream_task;
     lisa_jpeg_encoder_t stream_jpeg;
     volatile uint8_t stream_worker_stop;
+    void (*stream_slice_cb)(const uint8_t *, uint16_t, uint16_t, uint16_t, void *);
+    void *stream_slice_user;
+    uint32_t stream_raw_ext_addr;
+    uint32_t stream_raw_ext_size;
+    uint16_t stream_skip_frames;
+    volatile uint32_t stream_starve;       /* 诊断：空闲队列耗尽次数（会导致覆写） */
+    /* 诊断：相邻两次分片完成中断的间隔统计，单位 CPU 周期（CSR_MCYCLE，自由
+     * 运行，读一次几个周期）。tick 只有 1ms 分辨率，而理论间隔约 1.7ms，太粗。
+     * 用于区分"采集本身慢"和"偶尔错过一帧要等下一轮"。 */
+    volatile uint32_t stream_last_us;
+    volatile uint32_t stream_gap_min;
+    volatile uint32_t stream_gap_max;
+    volatile uint32_t stream_gap_sum;
+    volatile uint32_t stream_gap_cnt;
+    volatile uint32_t stream_slice_done;   /* 诊断：分片 DMA 完成次数 */
+    volatile uint32_t stream_frame_done;   /* 诊断：整帧完成次数 */
     volatile uint8_t stream_abort_pending;
     volatile uint32_t stream_abort_frame_id;
     uint8_t *stream_dma_buf;
@@ -243,8 +269,33 @@ static uint8_t *camera_bus_dvp_stream_alloc_raw(camera_bus_dvp_priv_t *priv, uin
     }
 #endif
 
-    return (uint8_t *)heap_caps_aligned_alloc(32, priv->stream_slice_len,
-                                             DVP_STREAM_JPEG_RAW_DMA_CAPS);
+    if (priv->stream_raw_ext_addr != 0U) {
+        /* 外部指定的连续区域，按索引等分。不做 cache 维护：这条路径的用途就是
+         * 放在不经 D-Cache 的片上内存上（见 stream_raw_buffer_addr 的说明）。 */
+        uint32_t slot = ((priv->stream_slice_len + DVP_STREAM_JPEG_RAW_DMA_ALIGN - 1U) /
+                         DVP_STREAM_JPEG_RAW_DMA_ALIGN) * DVP_STREAM_JPEG_RAW_DMA_ALIGN;
+
+        if ((uint32_t)(index + 1U) * slot > priv->stream_raw_ext_size) {
+            LOGE("ext raw buffer too small: need=%lu have=%lu",
+                 (unsigned long)((uint32_t)(index + 1U) * slot),
+                 (unsigned long)priv->stream_raw_ext_size);
+            return NULL;
+        }
+        return (uint8_t *)(priv->stream_raw_ext_addr + (uint32_t)index * slot);
+    }
+
+    {
+        uint8_t *p = (uint8_t *)heap_caps_aligned_alloc(DVP_STREAM_JPEG_RAW_DMA_ALIGN, priv->stream_slice_len,
+                                                       DVP_STREAM_JPEG_RAW_DMA_CAPS);
+
+        /* 丢弃这块地址上可能残留的脏 cache 行。缓冲来自堆，上一个使用者写过的
+         * 脏行若在 DVP 用 DMA 写入之后才被回写，就会用陈旧数据覆盖掉刚采集的
+         * 像素——PSRAM 上尤其明显，成图表现为几段来自不同帧的画面拼接。 */
+        if (p != NULL) {
+            HAL_InvalidateDCache_by_Addr((uint32_t *)p, priv->stream_slice_len);
+        }
+        return p;
+    }
 }
 
 static int camera_bus_dvp_stream_begin_frame(camera_bus_dvp_priv_t *priv)
@@ -296,12 +347,23 @@ static void camera_bus_dvp_stream_task(void *arg)
     uint32_t drop_frame_id = 0;
 
     while (!priv->stream_worker_stop) {
+        /* portMAX_DELAY：停止时由 camera_bus_dvp_stream_cleanup() 投递
+         * DVP_STREAM_MSG_STOP 唤醒，不会因无限等待而无法退出。
+         * 曾改成 20ms 超时，是为了让本循环能周期性调用 kick() 续跑帧边界暂停后的
+         * DMA；暂停机制已移除，这个超时随之失去意义。 */
         if (xQueueReceive(priv->stream_ready_q, &msg, portMAX_DELAY) != pdTRUE) {
             continue;
         }
 
         if (msg.type == DVP_STREAM_MSG_STOP) {
             break;
+        }
+
+        /* 跳帧：只归还缓冲，不编码也不回调。放在 abort 判断之前——跳过的帧
+         * 本来就不产出，没有需要中止的在途帧。 */
+        if (msg.frame_id < (uint32_t)priv->stream_skip_frames) {
+            camera_bus_dvp_stream_release_raw(priv, msg.buf);
+            continue;
         }
 
         if (priv->stream_abort_pending) {
@@ -354,7 +416,20 @@ static void camera_bus_dvp_stream_task(void *arg)
         }
 
         HAL_InvalidateDCache_by_Addr((uint32_t *)msg.buf, msg.len);
+
+        /* 分片旁路：在同一份已 invalidate 的数据上顺带给调用方一次机会，
+         * 省掉再解一次 JPEG 或另开一路 DMA。 */
+        if (priv->stream_slice_cb != NULL) {
+            priv->stream_slice_cb(msg.buf, msg.start_row, msg.rows, priv->width,
+                                  priv->stream_slice_user);
+        }
+
         int32_t feed_ret = lisa_jpeg_encoder_stream_feed(&priv->stream_jpeg, msg.buf, msg.start_row, msg.rows);
+
+        /* 读完立刻丢弃该块的 cache 行：它马上会被归还到空闲队列供 DVP 再次 DMA
+         * 写入，残留的行若在那之后被回写就会覆盖新采集的像素。放在任务上下文做，
+         * 中断里做同样的事会拖垮 DMA 时序。 */
+        HAL_InvalidateDCache_by_Addr((uint32_t *)msg.buf, msg.len);
 
         if (feed_ret != 0) {
             LOGE("jpeg stream feed failed: frame=%lu row=%u rows=%u len=%lu",
@@ -402,6 +477,20 @@ static void camera_bus_dvp_stream_task(void *arg)
 
 static void camera_bus_dvp_stream_cleanup(camera_bus_dvp_priv_t *priv)
 {
+    /* 诊断：一行汇总本次流式会话的 DMA 进展。串口日志在本工程会被并发撕裂，
+     * 分散的多行日志不可靠，这里用单行承载判据。slices=0 表示分片 DMA 从未
+     * 完成过一次，问题在 DVP 到目标内存的通路上；slices>0 而 frames=0 表示
+     * 分片在跑但整帧never收尾。 */
+    /* 极短一行：串口日志会被并发输出撕碎，长行必丢。
+     * starve = 空闲队列耗尽次数，每次都意味着正被编码器读取的缓冲被覆写。 */
+    LOGI("PTX %u/%u", (unsigned int)priv->stream_starve,
+         (unsigned int)priv->stream_slice_done);
+    /* 分片间隔统计：min/avg/max，单位千周期(kcyc)。理论间隔 = 16 行 x HTS / PCLK；
+     * 均值接近理论值说明采集顺畅，max 达到一个 sensor 帧周期说明错过后在等下一轮。 */
+    LOGI("PTG %u %u %u",
+         (unsigned int)(priv->stream_gap_min / 1000U),
+         (unsigned int)(priv->stream_gap_cnt ? (priv->stream_gap_sum / priv->stream_gap_cnt) / 1000U : 0U),
+         (unsigned int)(priv->stream_gap_max / 1000U));
     uint8_t i;
 
     if (priv->stream_task != NULL) {
@@ -434,7 +523,7 @@ static void camera_bus_dvp_stream_cleanup(camera_bus_dvp_priv_t *priv)
 
     for (i = 0; i < DVP_STREAM_JPEG_RAW_BUFFER_MAX; i++) {
         if (priv->stream_raw_buf[i] != NULL) {
-            if (!priv->stream_raw_buf_static[i]) {
+            if (!priv->stream_raw_buf_static[i] && priv->stream_raw_ext_addr == 0U) {
                 heap_caps_free(priv->stream_raw_buf[i]);
             }
             priv->stream_raw_buf[i] = NULL;
@@ -544,9 +633,19 @@ static int camera_bus_dvp_stream_start(camera_bus_dvp_priv_t *priv)
     priv->stream_dma_start_row = 0;
     priv->stream_dma_rows = camera_bus_dvp_stream_next_rows(priv, 0);
     priv->stream_frame_id = 0;
+    priv->stream_slice_done = 0;
+    priv->stream_frame_done = 0;
+    priv->stream_starve = 0;
+    priv->stream_last_us = 0;
+    priv->stream_gap_min = 0;
+    priv->stream_gap_max = 0;
+    priv->stream_gap_sum = 0;
+    priv->stream_gap_cnt = 0;
     priv->stream_abort_pending = 0;
     priv->stream_abort_frame_id = 0;
 
+    HAL_InvalidateDCache_by_Addr((uint32_t *)first_buf,
+                                 (uint32_t)priv->stream_dma_rows * priv->stride);
     ret = lisa_dvp_start(priv->dvp_dev, first_buf, (uint32_t)priv->stream_dma_rows * priv->stride);
     if (ret != 0) {
         LOGE("lisa_dvp_start stream failed %d", ret);
@@ -555,6 +654,7 @@ static int camera_bus_dvp_stream_start(camera_bus_dvp_priv_t *priv)
         return -1;
     }
 
+    LOGI("PTB %u", priv->stream_raw_buffer_count);
     LOGI("DVP stream JPEG capture started: %ux%u slice_rows=%u raw_buf=%u out_max=%lu",
          priv->width, priv->height, priv->stream_slice_rows,
          priv->stream_raw_buffer_count, priv->stream_output_max_size);
@@ -586,8 +686,32 @@ static void camera_bus_dvp_stream_handle_done(camera_bus_dvp_priv_t *priv)
         return;
     }
 
+    priv->stream_slice_done++;
+    if (last) {
+        priv->stream_frame_done++;
+    }
+
+    {
+        uint32_t now = (uint32_t)__RV_CSR_READ(CSR_MCYCLE);
+
+        if (priv->stream_last_us != 0U) {
+            uint32_t gap = now - priv->stream_last_us;
+
+            if (priv->stream_gap_cnt == 0U || gap < priv->stream_gap_min) {
+                priv->stream_gap_min = gap;
+            }
+            if (gap > priv->stream_gap_max) {
+                priv->stream_gap_max = gap;
+            }
+            priv->stream_gap_sum += gap;
+            priv->stream_gap_cnt++;
+        }
+        priv->stream_last_us = now;
+    }
+
     if (xQueueReceiveFromISR(priv->stream_free_q, &next_buf, &xHigherPriorityTaskWoken) != pdTRUE ||
         next_buf == NULL) {
+        priv->stream_starve++;
         priv->stream_abort_pending = 1;
         priv->stream_abort_frame_id = frame_id;
         next_buf = done_buf;
@@ -608,7 +732,20 @@ static void camera_bus_dvp_stream_handle_done(camera_bus_dvp_priv_t *priv)
     priv->stream_dma_rows = camera_bus_dvp_stream_next_rows(priv, priv->stream_dma_start_row);
     priv->stream_dma_buf = next_buf;
 
+    /* 帧边界不暂停 DMA，直接续跑下一帧。
+     *
+     * 曾经在这里暂停、改由流式任务的 kick() 重启，本意是防止帧间分片重叠导致覆写。
+     * 但那个假设是错的：撕裂的真因是 cache 一致性（分片缓冲在 PSRAM 上脏行回写覆盖
+     * DMA 数据），改用 APRAM 后才消失，暂停逻辑当时没起任何作用。
+     * 而暂停本身有害——它只停 GPDMA，DVP 硬件仍在持续往 FIFO 写：等任务调度到 kick
+     * 的毫秒级空窗里数据不断积压（约 2.4 行/ms），FIFO 装不下就丢，导致下一帧整体
+     * 偏移，最后一片跨进再下一帧，成像表现为"底部几行是下一帧的顶部几行"
+     * （2026-08-24 板上实测）。 */
     if (priv->stream_dma_rows != 0U) {
+        /* 这里是中断上下文，不能做 40KB 级的 cache 维护——实测会拖垮 DMA 时序、
+         * 导致整帧永远等不到（capture 返回 -7）。改在流式任务里读完分片后立刻
+         * invalidate（见 stream_task 中 feed 之后），那时同样能保证下一轮 DMA
+         * 写入前该块无脏行，且不占中断时间。 */
         (void)lisa_dvp_reload(priv->dvp_dev, next_buf, (uint32_t)priv->stream_dma_rows * priv->stride);
     }
 
@@ -712,6 +849,26 @@ static int lisa_camera_bus_dvp_init(lisa_device_t *dev, const lisa_camera_bus_co
     priv->height = bus_config->height;
     priv->stride = (uint32_t)bus_config->width * 2U;
     priv->stream_jpeg_enable = dvp_config->stream_jpeg_enable ? 1U : 0U;
+    priv->stream_slice_cb = dvp_config->stream_slice_cb;
+    priv->stream_slice_user = dvp_config->stream_slice_user;
+    if (dvp_config->stream_raw_buffer_addr != 0U) {
+        /* 外部缓冲：基址必须满足 DMA 对齐，否则 lisa_dvp_start/reload 会失败或
+         * 写坏数据。分片偏移是基址加上按 ALIGN 取整的槽位，基址不对齐则每一片
+         * 都不对齐，取整救不回来，因此必须在这里拒绝而不是等 DMA 出错。 */
+        if ((dvp_config->stream_raw_buffer_addr % DVP_STREAM_JPEG_RAW_DMA_ALIGN) != 0U) {
+            LOGE("ext raw buffer addr 0x%08lx not %u-byte aligned",
+                 (unsigned long)dvp_config->stream_raw_buffer_addr,
+                 (unsigned int)DVP_STREAM_JPEG_RAW_DMA_ALIGN);
+            return -1;
+        }
+        if (dvp_config->stream_raw_buffer_size == 0U) {
+            LOGE("ext raw buffer addr given but size is 0");
+            return -1;
+        }
+    }
+    priv->stream_raw_ext_addr = dvp_config->stream_raw_buffer_addr;
+    priv->stream_raw_ext_size = dvp_config->stream_raw_buffer_size;
+    priv->stream_skip_frames = dvp_config->stream_jpeg_skip_frames;
     if (priv->stream_jpeg_enable) {
         uint16_t slice_count = dvp_config->stream_jpeg_slice_count;
         uint8_t raw_buffer_count = dvp_config->stream_jpeg_raw_buffer_count;
