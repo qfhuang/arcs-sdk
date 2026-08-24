@@ -389,7 +389,12 @@ static int dac_set_hw_config(void *ctx, const acmf_hw_config_t *cfg)
     }
     if (c->prepared) {
         (void)tunner_audio_play_drain(200);
-        (void)tunner_audio_play_stop_sync();
+        int stop_ret = tunner_audio_play_stop_sync();
+
+        if (stop_ret != 0) {
+            LISA_LOGE(TAG, "tunner sync stop before rate change failed: %d", stop_ret);
+            return stop_ret;
+        }
         c->prepared = false;
     }
     c->rate = cfg->sample_rate;

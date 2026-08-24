@@ -199,11 +199,27 @@ int tunner_audio_play_stop(void)
     pthread_mutex_lock(&s_lock);
     record_call(FAKE_TUNNER_OP_STOP, 0, 0);
     s_state.snapshot.stop_calls++;
-    s_state.snapshot.prepared = false;
-    s_state.snapshot.prepared_rate = 0;
     result = s_state.stop_result;
+    if (result == 0) {
+        s_state.snapshot.prepared = false;
+        s_state.snapshot.prepared_rate = 0;
+    }
     pthread_mutex_unlock(&s_lock);
     return result;
+}
+
+int tunner_audio_play_stop_sync(void)
+{
+    bool prepared;
+
+    pthread_mutex_lock(&s_lock);
+    prepared = s_state.snapshot.prepared;
+    pthread_mutex_unlock(&s_lock);
+    if (!prepared) {
+        return 0;
+    }
+
+    return tunner_audio_play_stop();
 }
 
 int tunner_audio_play_reset_for_seek(uint32_t fade_ms)

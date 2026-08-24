@@ -142,6 +142,29 @@ void test_tuner_audio_prepare_failures_return_exact_errors_and_retry(void)
     reset_failure_session();
 }
 
+void test_tuner_stop_failure_retries_and_write_recovers(void)
+{
+    uint8_t pcm[512] = {0};
+    fake_lisa_audio_snapshot_t audio;
+
+    TEST_ASSERT_EQUAL_INT(0, tunner_audio_play_prepare(16000U));
+    fake_lisa_audio_set_stop_result(-EBUSY);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, tunner_audio_play_stop_sync());
+    TEST_ASSERT_EQUAL_INT(-EBUSY,
+                          tunner_audio_play_write(pcm, sizeof(pcm), 16000U));
+
+    fake_lisa_audio_get_snapshot(&audio);
+    TEST_ASSERT_TRUE(audio.playback_started);
+    TEST_ASSERT_EQUAL_UINT(0U, audio.write_calls);
+
+    fake_lisa_audio_set_stop_result(0);
+    TEST_ASSERT_EQUAL_INT(0,
+                          tunner_audio_play_write(pcm, sizeof(pcm), 16000U));
+    fake_lisa_audio_get_snapshot(&audio);
+    TEST_ASSERT_TRUE(audio.playback_started);
+    TEST_ASSERT_EQUAL_UINT(2U, audio.start_calls);
+}
+
 void test_tuner_acomp_prepare_failure_matrix_cleans_and_retries(void)
 {
     typedef struct {
@@ -302,6 +325,7 @@ void test_tuner_audio_write_failure_propagates_from_direct_fallback(void)
 void run_tuner_failure_tests(void)
 {
     RUN_TEST(test_tuner_audio_prepare_failures_return_exact_errors_and_retry);
+    RUN_TEST(test_tuner_stop_failure_retries_and_write_recovers);
     RUN_TEST(test_tuner_acomp_prepare_failure_matrix_cleans_and_retries);
     RUN_TEST(test_tuner_tx_alloc_short_and_submit_failures_report_ownership);
     RUN_TEST(test_tuner_worker_submit_failure_falls_back_after_submit);

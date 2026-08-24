@@ -34,6 +34,7 @@
 #define TUNNER_TASK_STACK_SIZE         4096
 #define TUNNER_TASK_PRIORITY           8
 #define TUNNER_TASK_WAIT_MS            5
+#define TUNNER_STOP_RETRY_DELAY_MS     50
 #define TUNNER_TASK_STOP_WAIT_MS       5000
 #define TUNNER_RX_STALL_MS             500
 #define TUNNER_RX_STALL_MS_DIRECT      2500
@@ -832,6 +833,9 @@ static int tunner_audio_stop_session(bool destroy_streams, bool stop_audio)
         if (ret != 0) {
             /* Keep the request set so a live worker can retry the stop. */
             g_tunner_audio.stop_requested = true;
+            if (g_tunner_audio.rx_sem != NULL) {
+                xSemaphoreGive(g_tunner_audio.rx_sem);
+            }
         }
     }
 
@@ -918,9 +922,12 @@ static void tunner_audio_task(void *arg)
         }
 
         if (g_tunner_audio.stop_requested) {
-            tunner_audio_stop_session(false, true);
+            int stop_ret = tunner_audio_stop_session(false, true);
+
             xSemaphoreGive(g_tunner_audio.lock);
-            vTaskDelay(pdMS_TO_TICKS(TUNNER_TASK_WAIT_MS));
+            if (stop_ret != 0) {
+                vTaskDelay(pdMS_TO_TICKS(TUNNER_STOP_RETRY_DELAY_MS));
+            }
             continue;
         }
 
@@ -1011,8 +1018,13 @@ static void tunner_audio_task(void *arg)
         }
 
         if (g_tunner_audio.stop_requested) {
-            tunner_audio_stop_session(false, true);
-            worked = true;
+            int stop_ret = tunner_audio_stop_session(false, true);
+
+            xSemaphoreGive(g_tunner_audio.lock);
+            if (stop_ret != 0) {
+                vTaskDelay(pdMS_TO_TICKS(TUNNER_STOP_RETRY_DELAY_MS));
+            }
+            continue;
         } else if (xStreamBufferBytesAvailable(g_tunner_audio.pcm_cache) == 0 &&
                    g_tunner_audio.pending_len > 0) {
             int ret = tunner_audio_flush_pending_locked();
@@ -1034,7 +1046,9 @@ static void tunner_audio_task(void *arg)
 
         if (!worked) {
             xSemaphoreGive(g_tunner_audio.lock);
-            if (g_tunner_audio.rx_sem != NULL) {
+            if (g_tunner_audio.stop_requested) {
+                vTaskDelay(pdMS_TO_TICKS(TUNNER_STOP_RETRY_DELAY_MS));
+            } else if (g_tunner_audio.rx_sem != NULL) {
                 (void)xSemaphoreTake(g_tunner_audio.rx_sem, pdMS_TO_TICKS(TUNNER_TASK_WAIT_MS));
             } else {
                 vTaskDelay(pdMS_TO_TICKS(TUNNER_TASK_WAIT_MS));
@@ -1152,7 +1166,11 @@ int tunner_audio_play_prepare(uint32_t sample_rate)
     }
 
     if (g_tunner_audio.stop_requested) {
-        tunner_audio_stop_session(false, true);
+        ret = tunner_audio_stop_session(false, true);
+        if (ret != 0) {
+            xSemaphoreGive(g_tunner_audio.lock);
+            return ret;
+        }
     }
 
     ret = tunner_audio_output_prepare(sample_rate);
@@ -1210,15 +1228,27 @@ int tunner_audio_direct_write(const void *data, uint32_t len, uint32_t sample_ra
         LISA_LOGW(TAG, "trim odd pcm tail byte");
     }
 
+    if (g_tunner_audio.stop_requested) {
+        int ret = tunner_audio_direct_prepare(sample_rate);
+
+        if (ret != 0) {
+            return ret;
+        }
+    }
+
     if (g_tunner_audio.bypass_active) {
         return (tunner_audio_output_write_direct(data, len) < 0) ? -1 : (int)len;
     }
 
-    if (!g_tunner_audio.audio_started || !g_tunner_audio.tuner_inited ||
+    if (g_tunner_audio.stop_requested ||
+        !g_tunner_audio.audio_started || !g_tunner_audio.tuner_inited ||
         g_tunner_audio.audio_sample_rate != sample_rate ||
         g_tunner_audio.tuner_sample_rate != sample_rate) {
         int ret = tunner_audio_direct_prepare(sample_rate);
         if (ret != 0) {
+            if (g_tunner_audio.stop_requested) {
+                return ret;
+            }
             LISA_LOGW(TAG, "tuner unavailable, fallback to direct play");
             return (tunner_audio_output_write_direct(data, len) < 0) ? -1 : (int)len;
         }
@@ -1233,7 +1263,12 @@ int tunner_audio_direct_write(const void *data, uint32_t len, uint32_t sample_ra
     }
 
     if (g_tunner_audio.stop_requested) {
-        tunner_audio_stop_session(false, true);
+        int stop_ret = tunner_audio_stop_session(false, true);
+
+        if (stop_ret != 0) {
+            xSemaphoreGive(g_tunner_audio.lock);
+            return stop_ret;
+        }
     }
 
     if (g_tunner_audio.bypass_active) {
@@ -1261,10 +1296,6 @@ int tunner_audio_play_write(const void *data, uint32_t len, uint32_t sample_rate
         return -1;
     }
 
-    if (g_tunner_audio.stop_requested) {
-        return -1;
-    }
-
     if ((len & 0x1U) != 0U) {
         len -= 1U;
         if (len == 0U) {
@@ -1273,15 +1304,27 @@ int tunner_audio_play_write(const void *data, uint32_t len, uint32_t sample_rate
         LISA_LOGW(TAG, "trim odd pcm tail byte");
     }
 
+    if (g_tunner_audio.stop_requested) {
+        int ret = tunner_audio_play_prepare(sample_rate);
+
+        if (ret != 0) {
+            return ret;
+        }
+    }
+
     if (g_tunner_audio.bypass_active) {
         return tunner_audio_output_write_direct(data, len);
     }
 
-    if (!g_tunner_audio.audio_started || !g_tunner_audio.tuner_inited ||
+    if (g_tunner_audio.stop_requested ||
+        !g_tunner_audio.audio_started || !g_tunner_audio.tuner_inited ||
         g_tunner_audio.audio_sample_rate != sample_rate ||
         g_tunner_audio.tuner_sample_rate != sample_rate) {
         int ret = tunner_audio_play_prepare(sample_rate);
         if (ret != 0) {
+            if (g_tunner_audio.stop_requested) {
+                return ret;
+            }
             LISA_LOGW(TAG, "tuner unavailable, fallback to direct play");
             return tunner_audio_output_write_direct(data, len);
         }

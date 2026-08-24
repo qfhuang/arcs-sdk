@@ -203,7 +203,7 @@ void test_card_dac_tuner_close_is_ordered_and_failure_safe(void)
     TEST_ASSERT_EQUAL_UINT(1, snapshot.stop_calls);
     TEST_ASSERT_EQUAL_UINT(0, snapshot.deinit_calls);
     TEST_ASSERT_TRUE(snapshot.initialized);
-    TEST_ASSERT_FALSE(snapshot.prepared);
+    TEST_ASSERT_TRUE(snapshot.prepared);
     TEST_ASSERT_EQUAL_UINT32(1000, snapshot.last_drain_timeout_ms);
     TEST_ASSERT_EQUAL_UINT(5, snapshot.history_count);
     assert_call(&snapshot, 3, FAKE_TUNNER_OP_DRAIN, 1000, 0);
@@ -357,6 +357,36 @@ void test_card_dac_tuner_active_rate_change_defers_reprepare_and_can_retry(void)
     assert_call(&snapshot, 9, FAKE_TUNNER_OP_STOP, 0, 0);
 }
 
+void test_card_dac_tuner_rate_change_stop_failure_preserves_config(void)
+{
+    const int16_t data[] = {5, -5};
+    acmf_hw_config_t config = {0};
+    fake_tunner_snapshot_t snapshot;
+    acmf_handle_t *handle = open_dac("dac");
+
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_GREATER_THAN(0, acmf_handle_write(handle, data, 2));
+
+    fake_tunner_set_stop_result(-EBUSY);
+    TEST_ASSERT_EQUAL_INT(-EBUSY, acmf_handle_set_hw_config(
+                                     handle, &(acmf_hw_config_t){48000, 1, 16}));
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_get_hw_config(handle, &config));
+    TEST_ASSERT_EQUAL_UINT32(16000, config.sample_rate);
+    snapshot = tuner_snapshot();
+    TEST_ASSERT_EQUAL_UINT(1, snapshot.stop_calls);
+    TEST_ASSERT_TRUE(snapshot.prepared);
+
+    fake_tunner_set_stop_result(0);
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_set_hw_config(
+                                  handle, &(acmf_hw_config_t){48000, 1, 16}));
+    TEST_ASSERT_EQUAL_INT(0, acmf_handle_get_hw_config(handle, &config));
+    TEST_ASSERT_EQUAL_UINT32(48000, config.sample_rate);
+    snapshot = tuner_snapshot();
+    TEST_ASSERT_EQUAL_UINT(2, snapshot.stop_calls);
+    TEST_ASSERT_FALSE(snapshot.prepared);
+    TEST_ASSERT_EQUAL_INT(0, acmf_dac_tuner_close_handle(handle));
+}
+
 void test_card_dac_tuner_closed_and_failed_open_handles_reject_operations(void)
 {
     const int16_t data[] = {1};
@@ -494,6 +524,7 @@ void run_card_dac_tuner_tests(void)
     RUN_TEST(test_card_dac_tuner_unsupported_rate_keeps_active_session);
     RUN_TEST(test_card_dac_tuner_rate_change_before_first_write_prepares_new_rate);
     RUN_TEST(test_card_dac_tuner_active_rate_change_defers_reprepare_and_can_retry);
+    RUN_TEST(test_card_dac_tuner_rate_change_stop_failure_preserves_config);
     RUN_TEST(test_card_dac_tuner_closed_and_failed_open_handles_reject_operations);
     RUN_TEST(test_card_dac_tuner_reopen_reuses_card_lifetime_tuner);
     RUN_TEST(test_card_dac_tuner_refcount_and_force_unregister_cleanup_once);
