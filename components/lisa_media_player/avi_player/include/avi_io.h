@@ -4,6 +4,7 @@
 #pragma once
 
 #include <errno.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -47,6 +48,8 @@ struct avi_io {
     const avi_io_ops_t *ops;
     void *ctx;
     int64_t pos;
+    /* Optional cooperative cancellation flag owned by the player controller. */
+    volatile bool *cancel_flag;
 };
 
 static inline int avi_io_read(avi_io_t *io, void *buf, size_t size, size_t *out_read)

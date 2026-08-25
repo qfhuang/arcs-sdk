@@ -61,8 +61,7 @@
 #define CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRY_DELAY_MS 200
 #endif
 
-#define HTTP_REFILL_MAX_ATTEMPTS 3U
-#define HTTP_REFILL_BUDGET_MS 6000U
+#define HTTP_REFILL_BACKOFF_MAX_MS 5000U
 #define HTTP_PREFETCH_WAIT_MS 100U
 #define HTTP_PREFETCH_CLOSE_WAIT_MS 12000U
 #define HTTP_STARTUP_REWIND_SIZE (64U * 1024U)
@@ -403,7 +402,18 @@ static int http_open_at_with_retries(avi_http_range_ctx_t *ctx,
             LISA_LOGE(LOG_TAG, "unexpected status=%lu (need 200/206)", (unsigned long)httpClient.HTTPStatusCode);
             (void)HTTPC_close(&ctx->params);
             ctx->opened = 0;
-            return -EIO;
+            /* Service/network failures are recoverable. Keep the Range
+             * producer alive for 408/425/429 and all 5xx responses; only a
+             * real protocol/content mismatch should wake the decoder with a
+             * terminal error. */
+            if (httpClient.HTTPStatusCode == 408U ||
+                httpClient.HTTPStatusCode == 425U ||
+                httpClient.HTTPStatusCode == 429U ||
+                (httpClient.HTTPStatusCode >= 500U &&
+                 httpClient.HTTPStatusCode < 600U)) {
+                return -EIO;
+            }
+            return -ENOTSUP;
         }
     } else {
         if (httpClient.HTTPStatusCode == 416) {
@@ -417,6 +427,13 @@ static int http_open_at_with_retries(avi_http_range_ctx_t *ctx,
             LISA_LOGE(LOG_TAG, "HTTP Range not supported? status=%lu", (unsigned long)httpClient.HTTPStatusCode);
             (void)HTTPC_close(&ctx->params);
             ctx->opened = 0;
+            if (httpClient.HTTPStatusCode == 408U ||
+                httpClient.HTTPStatusCode == 425U ||
+                httpClient.HTTPStatusCode == 429U ||
+                (httpClient.HTTPStatusCode >= 500U &&
+                 httpClient.HTTPStatusCode < 600U)) {
+                return -EIO;
+            }
             return -ENOTSUP;
         }
     }
@@ -456,6 +473,11 @@ static int http_open_at(avi_http_range_ctx_t *ctx, int64_t offset)
     return http_open_at_with_retries(ctx, offset,
                                      CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRIES,
                                      CONFIG_AVI_PLAYER_HTTP_TIMEOUT_S);
+}
+
+static bool http_io_cancelled(const avi_io_t *io)
+{
+    return io != NULL && io->cancel_flag != NULL && *io->cancel_flag;
 }
 
 static void http_cache_reset_locked(avi_http_range_ctx_t *ctx)
@@ -615,11 +637,41 @@ static void http_prefetch_set_error(avi_http_range_ctx_t *ctx,
     http_prefetch_signal(ctx->data_sem);
 }
 
+static uint32_t http_prefetch_backoff_ms(uint32_t failure_count)
+{
+    uint32_t base = (uint32_t)CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRY_DELAY_MS;
+    if (base == 0U) {
+        base = 1U;
+    }
+
+    uint64_t delay = (uint64_t)base * (failure_count == 0U ? 1U : failure_count);
+    if (delay > HTTP_REFILL_BACKOFF_MAX_MS) {
+        delay = HTTP_REFILL_BACKOFF_MAX_MS;
+    }
+    return (uint32_t)delay;
+}
+
+static void http_prefetch_record_failure(uint32_t *failure_count,
+                                         int64_t pos,
+                                         const char *stage)
+{
+    if (*failure_count < UINT32_MAX) {
+        (*failure_count)++;
+    }
+    uint32_t delay_ms = http_prefetch_backoff_ms(*failure_count);
+    LISA_LOGW(LOG_TAG,
+              "HTTP prefetch retrying: stage=%s attempt=%u delay=%ums pos=%lld",
+              stage,
+              (unsigned)*failure_count,
+              (unsigned)delay_ms,
+              (long long)pos);
+    lisa_thread_mdelay(delay_ms);
+}
+
 static void http_prefetch_thread_entry(void *arg)
 {
     avi_http_range_ctx_t *ctx = (avi_http_range_ctx_t *)arg;
     uint32_t failure_count = 0U;
-    uint64_t recovery_start_ms = 0U;
 
     while (1) {
         bool stop = false;
@@ -655,11 +707,10 @@ static void http_prefetch_thread_entry(void *arg)
                 ctx->opened = 0;
             }
             ctx->eof = 0;
-            /* Opening is handled by the bounded recovery path below. This
-             * keeps startup and Range seeks from becoming permanent failures
-             * after only the first transient TLS/request error. */
+            /* Opening is handled by the recovery path below. This
+             * keeps startup and Range seeks on the same producer position while
+             * transient TLS/request errors recover. */
             failure_count = 0U;
-            recovery_start_ms = lisa_os_get_tick_ms();
             http_prefetch_signal(ctx->data_sem);
             continue;
         }
@@ -678,32 +729,9 @@ static void http_prefetch_thread_entry(void *arg)
         }
 
         if (!ctx->opened) {
-            if (recovery_start_ms == 0U) {
-                recovery_start_ms = lisa_os_get_tick_ms();
-            }
-            uint64_t elapsed_ms = lisa_os_get_tick_ms() - recovery_start_ms;
-            if (failure_count >= HTTP_REFILL_MAX_ATTEMPTS ||
-                elapsed_ms >= HTTP_REFILL_BUDGET_MS) {
-                LISA_LOGW(LOG_TAG,
-                          "HTTP prefetch recovery exhausted: attempts=%u elapsed=%llums pos=%lld",
-                          (unsigned)failure_count,
-                          (unsigned long long)elapsed_ms,
-                          (long long)pos);
-                http_prefetch_set_error(ctx, generation, -EIO);
-                continue;
-            }
-
-            uint32_t remaining_ms = HTTP_REFILL_BUDGET_MS - (uint32_t)elapsed_ms;
-            uint32_t timeout_s = remaining_ms / 1000U;
-            if (timeout_s > CONFIG_AVI_PLAYER_HTTP_TIMEOUT_S) {
-                timeout_s = CONFIG_AVI_PLAYER_HTTP_TIMEOUT_S;
-            }
-            if (timeout_s == 0U) {
-                http_prefetch_set_error(ctx, generation, -EIO);
-                continue;
-            }
             uint64_t range_open_start_ms = lisa_os_get_tick_ms();
-            int ret = http_open_at_with_retries(ctx, pos, 1, timeout_s);
+            int ret = http_open_at_with_retries(
+                ctx, pos, 1, CONFIG_AVI_PLAYER_HTTP_TIMEOUT_S);
 #if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
             LISA_LOGI(LOG_TAG,
                       "AVI_SEEK_PROFILE stage=http_range_open pos=%lld ret=%d elapsed=%llums generation=%u",
@@ -712,14 +740,11 @@ static void http_prefetch_thread_entry(void *arg)
                       (unsigned)generation);
 #endif
             if (ret != 0) {
-                if (ret == -ESTALE) {
+                if (ret == -ESTALE || ret == -ENOTSUP) {
                     http_prefetch_set_error(ctx, generation, ret);
                     continue;
                 }
-                failure_count++;
-                lisa_thread_mdelay(
-                    (uint32_t)CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRY_DELAY_MS *
-                    failure_count);
+                http_prefetch_record_failure(&failure_count, pos, "open");
                 continue;
             }
             if (ctx->eof) {
@@ -779,34 +804,39 @@ static void http_prefetch_thread_entry(void *arg)
 
         if (stale) {
             failure_count = 0U;
-            recovery_start_ms = 0U;
             continue;
         }
         if (read_eof) {
+            if (failure_count > 0U) {
+                LISA_LOGI(LOG_TAG,
+                          "HTTP prefetch recovered: attempts=%u pos=%lld",
+                          (unsigned)failure_count,
+                          (long long)pos);
+            }
             failure_count = 0U;
-            recovery_start_ms = 0U;
             continue;
         }
         if (ret == HTTP_CLIENT_SUCCESS && recvd > 0U) {
+            if (failure_count > 0U) {
+                LISA_LOGI(LOG_TAG,
+                          "HTTP prefetch recovered: attempts=%u pos=%lld",
+                          (unsigned)failure_count,
+                          (long long)pos);
+            }
             failure_count = 0U;
-            recovery_start_ms = 0U;
             continue;
         }
         if (ret != HTTP_CLIENT_SUCCESS) {
-            if (recovery_start_ms == 0U) {
-                recovery_start_ms = lisa_os_get_tick_ms();
-            }
-            failure_count++;
             LISA_LOGW(LOG_TAG,
                       "HTTPC_read retry: attempt=%u ret=%d recvd=%lu req=%lu pos=%lld",
-                      (unsigned)failure_count,
+                      (unsigned)(failure_count < UINT32_MAX
+                                     ? failure_count + 1U
+                                     : UINT32_MAX),
                       ret,
                       (unsigned long)recvd,
                       (unsigned long)req,
                       (long long)pos);
-            lisa_thread_mdelay(
-                (uint32_t)CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRY_DELAY_MS *
-                failure_count);
+            http_prefetch_record_failure(&failure_count, pos, "read");
         }
     }
 
@@ -931,6 +961,9 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
     }
 
     avi_http_range_ctx_t *ctx = (avi_http_range_ctx_t *)io->ctx;
+    if (http_io_cancelled(io)) {
+        return -ECANCELED;
+    }
     int start_ret = http_prefetch_start(ctx, io->pos);
     if (start_ret != 0) {
         return start_ret;
@@ -940,6 +973,9 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
     size_t remain = size;
 
     while (remain > 0) {
+        if (http_io_cancelled(io)) {
+            return -ECANCELED;
+        }
         if (ctx->rewind_active) {
             uint32_t available = ctx->rewind_len - ctx->rewind_off;
             uint32_t to_copy = (remain < (size_t)available) ?
@@ -1177,6 +1213,9 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
     }
 
     avi_http_range_ctx_t *ctx = (avi_http_range_ctx_t *)io->ctx;
+    if (http_io_cancelled(io)) {
+        return -ECANCELED;
+    }
     http_rewind_alloc(ctx, io->pos);
     if (ctx->eof && io->pos >= ctx->eof_pos) {
         return 0;
@@ -1198,6 +1237,9 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
     size_t remain = size;
 
     while (remain > 0U) {
+        if (http_io_cancelled(io)) {
+            return -ECANCELED;
+        }
         if (ctx->rewind_active) {
             uint32_t available = ctx->rewind_len - ctx->rewind_off;
             uint32_t to_copy = (remain < (size_t)available) ?
@@ -1229,6 +1271,9 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
         bool got_any = false;
 
         for (int attempt = 0; attempt < max_retry; attempt++) {
+            if (http_io_cancelled(io)) {
+                return -ECANCELED;
+            }
             if (!ctx->opened) {
                 int open_ret = http_open_at_with_retries(ctx, io->pos, 1,
                                                          CONFIG_AVI_PLAYER_HTTP_TIMEOUT_S);

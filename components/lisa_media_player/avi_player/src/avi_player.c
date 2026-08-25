@@ -66,7 +66,7 @@ struct avi_player_ctrl {
     /* Bound only while a play_* call owns the render instance. */
     av_render_t *render;
     bool paused;
-    bool stop;
+    volatile bool stop;
     bool session_active;
     uint32_t session_generation;
     uint32_t stop_generation;
@@ -392,6 +392,31 @@ int avi_player_stop(avi_player_ctrl_t *ctrl)
     ctrl->paused = false;
     lisa_mutex_unlock(ctrl->lock);
     (void)lisa_semaphore_give(ctrl->resume_sem);
+    return 0;
+}
+
+bool avi_player_stop_requested(avi_player_ctrl_t *ctrl)
+{
+    bool stop;
+
+    if (!ctrl || !ctrl->lock) {
+        return true;
+    }
+    lisa_mutex_lock(ctrl->lock, LISA_WAIT_FOREVER);
+    stop = ctrl->stop;
+    lisa_mutex_unlock(ctrl->lock);
+    return stop;
+}
+
+int avi_player_prepare_play(avi_player_ctrl_t *ctrl)
+{
+    if (!ctrl || !ctrl->lock) {
+        return -EINVAL;
+    }
+    lisa_mutex_lock(ctrl->lock, LISA_WAIT_FOREVER);
+    ctrl->stop = false;
+    ctrl->paused = false;
+    lisa_mutex_unlock(ctrl->lock);
     return 0;
 }
 
@@ -2504,16 +2529,16 @@ static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
 
     if (ctrl != NULL) {
         lisa_mutex_lock(ctrl->lock, LISA_WAIT_FOREVER);
-        /* A stop issued before this session belongs to the current
-         * generation and must not be discarded. A stop from a completed
-         * session is stale and can be cleared for the new decoder session. */
-        if (!ctrl->session_active &&
-            ctrl->stop_generation != ctrl->session_generation) {
-            ctrl->stop = false;
+        /* A pending stop belongs to the caller that owns the current session.
+         * New sessions clear it explicitly via avi_player_prepare_play(). */
+        if (ctrl->stop) {
+            lisa_mutex_unlock(ctrl->lock);
+            return -ECANCELED;
         }
         ctrl->paused = false;
         ctrl->session_active = true;
         ctrl->render = render;
+        io->cancel_flag = &ctrl->stop;
         lisa_mutex_unlock(ctrl->lock);
     }
 
@@ -2540,6 +2565,7 @@ static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
         }
     }
 
+    io->cancel_flag = NULL;
     if (ctrl != NULL) {
         lisa_mutex_lock(ctrl->lock, LISA_WAIT_FOREVER);
         if (ctrl->render == render) {

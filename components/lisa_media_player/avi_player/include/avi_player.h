@@ -104,6 +104,24 @@ int avi_player_resume(avi_player_ctrl_t *ctrl);
 int avi_player_stop(avi_player_ctrl_t *ctrl);
 
 /**
+ * @brief Prepare a controller for an intentionally new play session.
+ *
+ * This is separate from avi_player_stop(): a caller must invoke it before
+ * starting a new session after a previous stop. Keeping the reset explicit
+ * prevents a pending user stop from being lost in a retry race.
+ */
+int avi_player_prepare_play(avi_player_ctrl_t *ctrl);
+
+/**
+ * @brief Check whether a stop request is pending.
+ *
+ * This is intended for a caller that owns a retry loop around a play call.
+ * The flag is sampled without changing the controller state, so a user stop
+ * can interrupt a retry backoff before the next play call clears the flag.
+ */
+bool avi_player_stop_requested(avi_player_ctrl_t *ctrl);
+
+/**
  * @brief Get current playback progress.
  *
  * @param ctrl         Playback control handle
