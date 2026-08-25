@@ -672,6 +672,7 @@ static void camera_bus_dvp_stream_handle_done(camera_bus_dvp_priv_t *priv)
     uint8_t last = (next_row >= priv->height) ? 1U : 0U;
     uint32_t frame_id = priv->stream_frame_id;
     uint32_t done_len = (uint32_t)rows * priv->stride;
+    uint8_t starved = 0U;
     dvp_stream_msg_t msg = {
         .type = DVP_STREAM_MSG_SLICE,
         .buf = done_buf,
@@ -686,40 +687,22 @@ static void camera_bus_dvp_stream_handle_done(camera_bus_dvp_priv_t *priv)
         return;
     }
 
-    priv->stream_slice_done++;
-    if (last) {
-        priv->stream_frame_done++;
-    }
-
-    {
-        uint32_t now = (uint32_t)__RV_CSR_READ(CSR_MCYCLE);
-
-        if (priv->stream_last_us != 0U) {
-            uint32_t gap = now - priv->stream_last_us;
-
-            if (priv->stream_gap_cnt == 0U || gap < priv->stream_gap_min) {
-                priv->stream_gap_min = gap;
-            }
-            if (gap > priv->stream_gap_max) {
-                priv->stream_gap_max = gap;
-            }
-            priv->stream_gap_sum += gap;
-            priv->stream_gap_cnt++;
-        }
-        priv->stream_last_us = now;
-    }
-
+    /* ===== 有时限的部分：尽快把 DMA 重新挂上 =====
+     * 本函数里唯一赶时间的动作就是 lisa_dvp_reload()。DVP 硬件不会因为 GPDMA
+     * 没挂好而停下，重挂之前它一直在往 FIFO 写；FIFO 装不下就丢字节，软件行计数
+     * 随之落后于 sensor，欠账攒够一个分片就凑不满，只能等下一帧补齐——那一片于是
+     * 横跨两帧，而编码器只校验 start_row 连续、查不出内容跨帧，照常产出一张结构完整
+     * 但带接缝的 JPEG（2026-08-25 板上实测：分片间隔最大值多出一整个帧周期）。
+     * 因此下面只做"决定目标缓冲 + 算行数 + 重挂"，计数、间隔统计、投递 ready 队列
+     * 全部挪到重挂之后。 */
     if (xQueueReceiveFromISR(priv->stream_free_q, &next_buf, &xHigherPriorityTaskWoken) != pdTRUE ||
         next_buf == NULL) {
+        /* 没有空闲缓冲：复用刚完成的这块继续接收，本帧作废。msg 不投递。 */
         priv->stream_starve++;
         priv->stream_abort_pending = 1;
         priv->stream_abort_frame_id = frame_id;
         next_buf = done_buf;
-    } else if (xQueueSendFromISR(priv->stream_ready_q, &msg, &xHigherPriorityTaskWoken) != pdTRUE) {
-        priv->stream_abort_pending = 1;
-        priv->stream_abort_frame_id = frame_id;
-        (void)xQueueSendFromISR(priv->stream_free_q, &next_buf, &xHigherPriorityTaskWoken);
-        next_buf = done_buf;
+        starved = 1U;
     }
 
     if (last) {
@@ -747,6 +730,41 @@ static void camera_bus_dvp_stream_handle_done(camera_bus_dvp_priv_t *priv)
          * invalidate（见 stream_task 中 feed 之后），那时同样能保证下一轮 DMA
          * 写入前该块无脏行，且不占中断时间。 */
         (void)lisa_dvp_reload(priv->dvp_dev, next_buf, (uint32_t)priv->stream_dma_rows * priv->stride);
+    }
+
+    /* ===== 以下不再有时限 ===== */
+    priv->stream_slice_done++;
+    if (last) {
+        priv->stream_frame_done++;
+    }
+
+    {
+        uint32_t now = (uint32_t)__RV_CSR_READ(CSR_MCYCLE);
+
+        if (priv->stream_last_us != 0U) {
+            uint32_t gap = now - priv->stream_last_us;
+
+            if (priv->stream_gap_cnt == 0U || gap < priv->stream_gap_min) {
+                priv->stream_gap_min = gap;
+            }
+            if (gap > priv->stream_gap_max) {
+                priv->stream_gap_max = gap;
+            }
+            priv->stream_gap_sum += gap;
+            priv->stream_gap_cnt++;
+        }
+        priv->stream_last_us = now;
+    }
+
+    if (!starved &&
+        xQueueSendFromISR(priv->stream_ready_q, &msg, &xHigherPriorityTaskWoken) != pdTRUE) {
+        /* ready 队列满：本帧作废。done_buf 的 msg 已经丢了，流式任务不会替我们
+         * 归还它，直接还回空闲队列，否则这块缓冲永久泄漏。
+         * （原实现是把 next_buf 退回队列、改用 done_buf 继续 DMA；现在 DMA 已经
+         *   挂在 next_buf 上了，等价的做法就是把 done_buf 还回去。） */
+        priv->stream_abort_pending = 1;
+        priv->stream_abort_frame_id = frame_id;
+        (void)xQueueSendFromISR(priv->stream_free_q, &done_buf, &xHigherPriorityTaskWoken);
     }
 
     portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
@@ -1075,6 +1093,28 @@ static int lisa_camera_bus_dvp_stop_capture(lisa_device_t *dev)
 #endif
 
     return 0;
+}
+
+int lisa_camera_dvp_get_stream_stats(lisa_camera_dvp_stream_stats_t *out)
+{
+#if CONFIG_LISA_CAMERA_DVP_STREAM_JPEG
+    camera_bus_dvp_priv_t *priv = &camera_bus_dvp_priv;
+
+    if (out == NULL) {
+        return -1;
+    }
+    out->starve     = priv->stream_starve;
+    out->slice_done = priv->stream_slice_done;
+    out->frame_done = priv->stream_frame_done;
+    out->gap_min    = priv->stream_gap_min;
+    out->gap_avg    = priv->stream_gap_cnt ? (priv->stream_gap_sum / priv->stream_gap_cnt) : 0U;
+    out->gap_max    = priv->stream_gap_max;
+    out->raw_bufs   = priv->stream_raw_buffer_count;
+    return 0;
+#else
+    (void)out;
+    return -1;
+#endif
 }
 
 const lisa_camera_bus_if_t lisa_camera_bus_dvp_if = {

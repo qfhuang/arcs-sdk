@@ -622,6 +622,47 @@ static inline int lisa_camera_get_current_sensor(lisa_device_t *dev, lisa_camera
 #define LISA_CAMERA_FRAMESIZE_MASK_UXGA  (1 << LISA_CAMERA_FRAMESIZE_UXGA)
 #define LISA_CAMERA_FRAMESIZE_MASK_FHD   (1 << LISA_CAMERA_FRAMESIZE_FHD)
 
+/**
+ * @brief DVP 流式 JPEG 采集的诊断计数快照（只读，仅供排障）
+ *
+ * 这些计数原本只在 camera_bus_dvp_stream_cleanup() 里打日志，而那个时刻恰好和
+ * 会话关闭时的其它日志挤在一起，在 elog 的并发行缓冲里会被覆写。导出成可读取的
+ * 快照，调用方就能把它并进自己那条能稳定活下来的日志行。
+ *
+ * gap_* 是相邻两次分片完成中断的间隔，单位 CPU 周期（CSR_MCYCLE 自由运行计数）。
+ */
+typedef struct {
+    uint32_t starve;      /* 空闲裸缓冲队列耗尽次数（>0 意味着有帧被中止） */
+    uint32_t slice_done;  /* 分片 DMA 完成次数 */
+    uint32_t frame_done;  /* 整帧完成次数（软件按行计数判定，非硬件 EOF） */
+    uint32_t gap_min;     /* 分片间隔最小值，CPU 周期 */
+    uint32_t gap_avg;     /* 分片间隔平均值，CPU 周期 */
+    uint32_t gap_max;     /* 分片间隔最大值，CPU 周期 */
+    uint32_t raw_bufs;    /* 实际生效的裸缓冲块数 */
+} lisa_camera_dvp_stream_stats_t;
+
+/**
+ * @brief 读取 DVP 流式 JPEG 的诊断计数
+ *
+ * 必须在会话关闭之前调用：stop_capture 会走 cleanup 释放流式资源。
+ * 各字段是逐个读取的单字快照，不保证互相严格同时，用于排障足够。
+ *
+ * @param out 输出快照
+ * @return 0 成功；-1 参数无效或流式 JPEG 未启用
+ */
+#if defined(CONFIG_LISA_CAMERA_BUS_DVP)
+int lisa_camera_dvp_get_stream_stats(lisa_camera_dvp_stream_stats_t *out);
+#else
+/* SPI-only 等未启用 DVP 总线的构建里 lisa_camera_bus_dvp.c 不参与编译
+ * （见 bus/CMakeLists.txt 的 listenai_library_sources_ifdef）。这里给一个恒返回
+ * -1 的内联实现，调用方无需自己加条件编译，也不会出现链接错误。 */
+static inline int lisa_camera_dvp_get_stream_stats(lisa_camera_dvp_stream_stats_t *out)
+{
+    (void)out;
+    return -1;
+}
+#endif
+
 #ifdef __cplusplus
 }
 #endif
