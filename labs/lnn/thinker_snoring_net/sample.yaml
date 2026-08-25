@@ -1,0 +1,17 @@
+tests:
+  labs.lnn.thinker_snoring_net:
+    platform:
+      - arcs_evb
+      - arcs_mini
+    programmer: arcs
+    runner: uart
+    images:
+      - file: "lnn_thinker_snoring_net.bin"
+        address: "0x0"
+      - file: "snoring_net_64x64_quant_arcs.bin"
+        address: "0x100000"
+      - file: "input_thinker.bin"
+        address: "0x200000"
+    log_analyzer:
+      type: "regex"
+      pattern: "snoring result: label=no_snoring score=127"

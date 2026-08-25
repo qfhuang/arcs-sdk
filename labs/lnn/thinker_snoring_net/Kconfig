@@ -1,0 +1,45 @@
+# Copyright (c) 2026, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+osource "$ARCS_BASE/Kconfig"
+
+orsource "$ARCS_BASE/labs/lnn/common/arcs/libraries/Kconfig"
+
+config THINKER_SNORING_NET_MODEL_ADDR
+	hex "Thinker Snoring Net model flash address"
+	default 0x30100000
+	help
+	  XIP flash address of snoring_net_64x64_quant_arcs.bin. Burn the
+	  model at offset 0x100000 when MEM_FLASH_BASE is 0x30000000.
+
+config THINKER_SNORING_NET_MODEL_SIZE
+	hex "Thinker Snoring Net model size"
+	default 0xD48C0
+	help
+	  Size of snoring_net_64x64_quant_arcs.bin in bytes.
+
+config THINKER_SNORING_NET_INPUT_ADDR
+	hex "Thinker Snoring Net test input flash address"
+	default 0x30200000
+	help
+	  XIP flash address of input_thinker.bin. Burn the input at offset
+	  0x200000 when MEM_FLASH_BASE is 0x30000000.
+
+config THINKER_SNORING_NET_INPUT_SIZE
+	hex "Thinker Snoring Net test input size"
+	default 0x1000
+	help
+	  Size of the int8 [1, 1, 64, 64] test tensor in bytes.
+
+config THINKER_SNORING_NET_PSRAM_POOL_SIZE
+	hex "Thinker Snoring Net PSRAM pool size"
+	default 0x10000
+	help
+	  PSRAM pool used for Thinker runtime memory plan entries.
+
+config THINKER_SNORING_NET_SHARE_POOL_SIZE
+	hex "Thinker Snoring Net share pool size"
+	default 0x5A200
+	help
+	  APRAM pool used for Thinker SHARE_MEM memory plan entries. APRAM
+	  starts at 0x20050000 and is visible to Luna as shared memory.

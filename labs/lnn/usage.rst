@@ -3,8 +3,9 @@ LNN 模块使用指南
 
 LNN 实验室内容仍在演进中。当前仓库提供的主要能力是：在 ARCS AP Core
 固件中集成 Thinker 推理运行时，通过 Luna 执行模型中的计算任务，并以
-``thinker_resnet18`` 和 ``thinker_resnet18_real`` 示例验证静态图片推理与
-双核摄像头实时识别链路。
+``thinker_resnet18``、``thinker_resnet18_real``、``thinker_translation`` 和
+``thinker_snoring_net`` 示例验证静态图片推理、双核摄像头实时识别、离线翻译与
+鼾声二分类链路。
 
 关键目录
 --------
@@ -16,6 +17,8 @@ LNN 实验室内容仍在演进中。当前仓库提供的主要能力是：在 
 - ``labs/lnn/common/arcs/dma_cpy``：算法数据搬运使用的 DMA copy 封装
 - ``labs/lnn/thinker_resnet18``：Thinker ResNet18 示例工程
 - ``labs/lnn/thinker_resnet18_real``：CP 摄像头预览、AP Thinker 推理的双核实时识别示例工程
+- ``labs/lnn/thinker_translation``：复用 PSRAM 依次运行 Encoder/Decoder 的离线翻译示例工程
+- ``labs/lnn/thinker_snoring_net``：运行预量化 64x64 音频特征的鼾声二分类示例工程
 
 ``common/arcs`` 目录不是独立应用，而是供具体 LNN 示例通过
 ``add_subdirectory()`` 接入的公共库集合。

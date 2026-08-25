@@ -1,0 +1,12 @@
+tests:
+  labs.lnn.thinker_audio_denoise:
+    platform:
+      - arcs_evb
+    programmer: arcs
+    runner: uart
+    build_only: true
+    images:
+      - file: "lnn_thinker_audio_denoise.bin"
+        address: "0x0"
+      - file: "denoise_arcs.bin"
+        address: "0x100000"

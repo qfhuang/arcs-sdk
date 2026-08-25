@@ -1,0 +1,31 @@
+# Copyright (c) 2026, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+osource "$ARCS_BASE/Kconfig"
+
+orsource "$ARCS_BASE/labs/lnn/common/arcs/libraries/Kconfig"
+
+config THINKER_AUDIO_DENOISE_MODEL_ADDR
+	hex "Thinker audio denoise model flash address"
+	default 0x30100000
+	help
+	  XIP flash address of denoise_arcs.bin. Burn the model at offset
+	  0x100000 when MEM_FLASH_BASE is 0x30000000.
+
+config THINKER_AUDIO_DENOISE_MODEL_SIZE
+	hex "Thinker audio denoise model size"
+	default 0x14750
+	help
+	  Size of denoise_arcs.bin in bytes.
+
+config THINKER_AUDIO_DENOISE_PSRAM_POOL_SIZE
+	hex "Thinker audio denoise PSRAM pool size"
+	default 0x18000
+	help
+	  PSRAM pool used for Thinker runtime memory plan entries.
+
+config THINKER_AUDIO_DENOISE_SHARE_POOL_SIZE
+	hex "Thinker audio denoise share pool size"
+	default 0x1000
+	help
+	  APRAM pool used for Thinker SHARE_MEM memory plan entries.

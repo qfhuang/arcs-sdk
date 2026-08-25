@@ -1,0 +1,59 @@
+# Copyright (c) 2026, LISTENAI
+# SPDX-License-Identifier: Apache-2.0
+
+osource "$ARCS_BASE/Kconfig"
+
+orsource "$ARCS_BASE/labs/lnn/common/arcs/libraries/Kconfig"
+
+config THINKER_TRANSLATION_ENCODER_MODEL_ADDR
+	hex "Offline translation encoder model flash address"
+	default 0x30100000
+	help
+	  XIP flash address of arcs_encoder.bin. Burn the model at offset
+	  0x100000 when MEM_FLASH_BASE is 0x30000000.
+
+config THINKER_TRANSLATION_ENCODER_MODEL_SIZE
+	hex "Offline translation encoder model size"
+	default 0x6CC060
+	help
+	  Size of arcs_encoder.bin in bytes.
+
+config THINKER_TRANSLATION_DECODER_MODEL_ADDR
+	hex "Offline translation decoder model flash address"
+	default 0x30800000
+	help
+	  XIP flash address of arcs_decoder.bin. Burn the model at offset
+	  0x800000 when MEM_FLASH_BASE is 0x30000000.
+
+config THINKER_TRANSLATION_DECODER_MODEL_SIZE
+	hex "Offline translation decoder model size"
+	default 0x650160
+	help
+	  Size of arcs_decoder.bin in bytes.
+
+config THINKER_TRANSLATION_VOCAB_ADDR
+	hex "Offline translation vocabulary flash address"
+	default 0x30E80000
+	help
+	  XIP flash address of translation_vocab.bin. Burn the vocabulary at
+	  offset 0xE80000 when MEM_FLASH_BASE is 0x30000000.
+
+config THINKER_TRANSLATION_VOCAB_SIZE
+	hex "Offline translation vocabulary size"
+	default 0x3BE61
+	help
+	  Size of translation_vocab.bin in bytes. This value is generated and
+	  must match the resource file exactly.
+
+config THINKER_TRANSLATION_PSRAM_POOL_SIZE
+	hex "Offline translation Thinker PSRAM pool size"
+	default 0x20000
+	help
+	  Reusable PSRAM pool for the encoder and decoder Thinker memory plans.
+
+config THINKER_TRANSLATION_SHARE_POOL_SIZE
+	hex "Offline translation Thinker share pool size"
+	default 0x60000
+	help
+	  Reusable APRAM pool for Thinker SHARE_MEM entries. APRAM starts at
+	  0x20050000 and is visible to Luna as shared memory.

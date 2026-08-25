@@ -25,9 +25,4 @@ Zig 示例总览
 - `binding_test`：位于 `test/zig/binding_test`，校验 Zig bindings 与 C 结构体布局是否一致
 - `functional_test`：位于 `test/zig/functional_test`，对设备、线程、同步、定时器、GPIO、Flash、UART 等能力进行功能性验证
 
-完整样例导航位于：
-
-.. toctree::
-   :maxdepth: 1
-
-   /samples/libraries/zig/index_zh
+完整样例导航请参见 :doc:`/samples/libraries/zig/index_zh`。

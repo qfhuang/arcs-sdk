@@ -13,9 +13,12 @@ Thinker 推理库、Luna 计算库以及在 ARCS AP Core 上运行的模型示�
 - 使用 Luna 共享内存和 PSRAM 承载推理所需 workspace
 - 提供 RGB565 测试图到模型输入 tensor 的预处理示例
 - 提供模型资源独立烧录到外部 Flash 的参考流程
+- 提供按键触发录音、Thinker 音频降噪和原音/降噪音对比播放链路
 
-当前已提供 ``thinker_resnet18`` 和 ``thinker_resnet18_real`` 两个示例，分别用于
-演示静态图片推理，以及 CP 摄像头实时预览配合 AP Thinker 推理的双核链路。
+当前已提供 ``thinker_resnet18``、``thinker_resnet18_real``、
+``thinker_translation``、``thinker_snoring_net`` 和 ``thinker_audio_denoise`` 示例，分别用于演示静态图片推理、
+CP 摄像头实时预览配合 AP Thinker 推理的双核链路、Transformer Encoder/Decoder
+离线翻译、预量化音频特征的鼾声二分类，以及按键录音后的完整降噪对比播放。
 
 专题内容：
 
@@ -25,3 +28,6 @@ Thinker 推理库、Luna 计算库以及在 ARCS AP Core 上运行的模型示�
    usage
    thinker_resnet18/README
    thinker_resnet18_real/README
+   thinker_translation/README
+   thinker_snoring_net/README
+   thinker_audio_denoise/README

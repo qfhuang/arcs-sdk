@@ -1,0 +1,19 @@
+tests:
+  labs.lnn.thinker_translation:
+    platform:
+      - arcs_evb
+      - arcs_mini
+    programmer: arcs
+    runner: uart
+    images:
+      - file: "lnn_thinker_translation.bin"
+        address: "0x0"
+      - file: "arcs_encoder.bin"
+        address: "0x100000"
+      - file: "arcs_decoder.bin"
+        address: "0x800000"
+      - file: "translation_vocab.bin"
+        address: "0xE80000"
+    log_analyzer:
+      type: "regex"
+      pattern: "translation result: 为什么没有人相信我？"
