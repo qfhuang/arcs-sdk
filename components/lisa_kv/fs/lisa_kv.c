@@ -14,6 +14,7 @@
 #include "stdint.h"
 #include "stdio.h"
 #include "stdbool.h"
+#include <errno.h>
 #include "string.h"
 #include "stdlib.h"
 
@@ -25,9 +26,41 @@ struct lisa_kv_obj {
     lisa_mutex_t *mutex;
 };
 
-#define LISA_KV_FILE_NAME "/SD:/lisa_kv.ini"
+#ifndef CONFIG_LISA_KV_FS_PATH
+#define CONFIG_LISA_KV_FS_PATH "/NAND:/lisa_kv.ini"
+#endif
+
+#define LISA_KV_FILE_NAME CONFIG_LISA_KV_FS_PATH
 
 static struct lisa_kv_obj lisa_kv_obj = {0};
+
+static int lisa_kv_ensure_parent_dir(void)
+{
+    const char *last_slash = strrchr(LISA_KV_FILE_NAME, '/');
+    char parent[sizeof(LISA_KV_FILE_NAME)];
+    size_t parent_len;
+    int ret;
+
+    if (last_slash == NULL || last_slash == LISA_KV_FILE_NAME) {
+        return 0;
+    }
+
+    parent_len = (size_t)(last_slash - LISA_KV_FILE_NAME);
+    if (parent_len >= sizeof(parent)) {
+        return -ENAMETOOLONG;
+    }
+
+    memcpy(parent, LISA_KV_FILE_NAME, parent_len);
+    parent[parent_len] = '\0';
+
+    ret = lsfs_mkdir(parent);
+    if (ret != 0 && ret != -EEXIST) {
+        LOGE("lisa_kv_init fail, create parent directory %s: %d", parent, ret);
+        return ret;
+    }
+
+    return 0;
+}
 
 
 static char *lisa_kv_get_all(struct lisa_kv_obj *obj)
@@ -117,9 +150,15 @@ static int lisa_kv_load(struct lisa_kv_obj *obj)
 int lisa_kv_init(void)
 {
     static bool inited = false;
+    int ret;
 
     if (inited) {
         return 0;
+    }
+
+    ret = lisa_kv_ensure_parent_dir();
+    if (ret != 0) {
+        return ret;
     }
 
     lisa_kv_obj.mutex = lisa_mutex_create();
