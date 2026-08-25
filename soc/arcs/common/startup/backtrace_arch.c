@@ -1,5 +1,6 @@
 #if CFG_BACK_TRACE
 #include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 #include <stdio.h>
 #include "arcs_ap.h"
@@ -18,10 +19,28 @@
 
 #define RVB_CALL_STACK_MAX_DEPTH 16
 
+#if defined(CFG_BACK_TRACE_USE_FP)
 struct stackframe {
     uint32_t fp;
     uint32_t ra;
 };
+#endif
+
+#if !defined(CFG_BACK_TRACE_USE_FP)
+extern uint32_t _rom_code_start[];
+extern uint32_t _rom_code_end[];
+extern uint32_t _rom_code2_start[];
+extern uint32_t _rom_code2_end[];
+extern uint32_t _ram_code_start[];
+extern uint32_t _ram_code_end[];
+extern uint32_t _itcm_code_start[] __attribute__((weak));
+extern uint32_t _itcm_code_end[] __attribute__((weak));
+extern uint32_t __psram_text_start[] __attribute__((weak));
+extern uint32_t __psram_text_end[] __attribute__((weak));
+/* Some SoC-specific linker scripts use the single-underscore spelling. */
+extern uint32_t _psram_text_start[] __attribute__((weak));
+extern uint32_t _psram_text_end[] __attribute__((weak));
+#endif
 
 #define ADDR_IN_RANGE(addr, start, end) (((addr) >= (start)) && ((addr) <= (end)))
 
@@ -41,6 +60,7 @@ bool backtrace_addr_is_valid(uint32_t addr)
     return false;
 }
 
+#if defined(CFG_BACK_TRACE_USE_FP)
 static inline bool frame_isvalid(struct stackframe *frame, uint32_t sp_start, uint32_t sp_end)
 {
     if ((uint32_t)frame < sp_start || (uint32_t)frame > sp_end) {
@@ -57,32 +77,152 @@ static inline bool frame_isvalid(struct stackframe *frame, uint32_t sp_start, ui
 
     return true;
 }
+#endif
 
-void backtrace_walk(uint32_t pc, uint32_t fp, uint32_t sp_start, uint32_t sp_end)
+#if !defined(CFG_BACK_TRACE_USE_FP)
+static bool code_range_contains_span(uint32_t addr, uint32_t end,
+                                     const uint32_t *start, const uint32_t *finish)
+{
+    uint32_t range_start = (uint32_t)start;
+    uint32_t range_end = (uint32_t)finish;
+
+    return range_start != 0U && range_end > range_start &&
+           addr >= range_start && end <= range_end;
+}
+
+static bool code_range_contains(uint32_t addr, size_t size)
+{
+    uint32_t end = addr + (uint32_t)size;
+
+    if (end < addr) {
+        return false;
+    }
+
+    return code_range_contains_span(addr, end, _rom_code_start, _rom_code_end) ||
+           code_range_contains_span(addr, end, _rom_code2_start, _rom_code2_end) ||
+           code_range_contains_span(addr, end, _ram_code_start, _ram_code_end) ||
+           code_range_contains_span(addr, end, _itcm_code_start, _itcm_code_end) ||
+           code_range_contains_span(addr, end, __psram_text_start, __psram_text_end) ||
+           code_range_contains_span(addr, end, _psram_text_start, _psram_text_end);
+}
+
+static uint16_t read_code_u16(uint32_t addr)
+{
+    uint16_t value;
+
+    memcpy(&value, (const void *)addr, sizeof(value));
+    return value;
+}
+
+static uint32_t read_code_u32(uint32_t addr)
+{
+    /* RVC permits 32-bit instructions at 2-byte-aligned addresses. */
+    return (uint32_t)read_code_u16(addr) |
+           ((uint32_t)read_code_u16(addr + sizeof(uint16_t)) << 16);
+}
+
+static unsigned call_instruction_length(uint32_t return_addr)
+{
+    uint32_t instruction;
+    uint32_t opcode;
+    uint32_t rd;
+    uint16_t compressed;
+    uint16_t compressed_rs1;
+
+    if ((return_addr & 1U) != 0U || !code_range_contains(return_addr, 1)) {
+        return 0;
+    }
+
+    /* A normal RISC-V call writes the return address to x1 (ra). */
+    if (return_addr >= 4 && code_range_contains(return_addr - 4, sizeof(uint32_t))) {
+        instruction = read_code_u32(return_addr - 4);
+        opcode = instruction & 0x7fU;
+        rd = (instruction >> 7) & 0x1fU;
+        if ((instruction & 0x3U) == 0x3U && rd == 1U &&
+            (opcode == 0x6fU || opcode == 0x67U)) {
+            return 4;
+        }
+    }
+
+    /* With RVC, C.JAL and C.JALR return to the following halfword. */
+    if (return_addr >= 2 && code_range_contains(return_addr - 2, sizeof(uint16_t))) {
+        compressed = read_code_u16(return_addr - 2);
+        compressed_rs1 = (compressed >> 7) & 0x1fU;
+        if (((compressed & 0xf003U) == 0x9002U && compressed_rs1 != 0U &&
+             (compressed & 0x7cU) == 0U) ||
+            (compressed & 0xe003U) == 0x2001U) {
+            return 2;
+        }
+    }
+
+    return 0;
+}
+#endif
+
+static void backtrace_print_header(char *line_buf, size_t line_size, int *pos, uint32_t pc)
+{
+    *pos = snprintf(line_buf, line_size,
+                    "riscv64-unknown-elf-addr2line -e build/" PROJECT_EXECUTABLE_NAME " -a %lx ",
+                    (unsigned long)pc);
+}
+
+static void backtrace_append(char *line_buf, size_t line_size, int *pos, uint32_t pc)
+{
+    int remain = (int)line_size - *pos;
+
+    if (remain <= 1) {
+        rvb_print("%s", line_buf);
+        *pos = 0;
+        remain = (int)line_size;
+    }
+
+    *pos += snprintf(line_buf + *pos, (size_t)remain, "%lx ", (unsigned long)pc);
+}
+
+void backtrace_walk(uint32_t pc, uint32_t fp, uint32_t sp, uint32_t sp_start, uint32_t sp_end)
 {
     char line_buf[256];
-    int pos = 0;
-    int remain;
+    int pos;
 
     rvb_println("Possible backtrace:");
+    backtrace_print_header(line_buf, sizeof(line_buf), &pos, pc);
 
-    pos = snprintf(line_buf, sizeof(line_buf),
-                   "riscv64-unknown-elf-addr2line -e build/" PROJECT_EXECUTABLE_NAME " -a %lx ",
-                   (unsigned long)pc);
-
+#if defined(CFG_BACK_TRACE_USE_FP)
     struct stackframe *frame;
+
     frame = (struct stackframe *)(fp - 2 * sizeof(uint32_t));
 
     while (frame_isvalid(frame, sp_start, sp_end)) {
-        remain = sizeof(line_buf) - pos;
-        if (remain <= 1) {
-            rvb_print("%s", line_buf);
-            pos = 0;
-            remain = sizeof(line_buf);
-        }
-        pos += snprintf(line_buf + pos, remain, "%lx ", (unsigned long)(frame->ra - 4));
+        backtrace_append(line_buf, sizeof(line_buf), &pos, frame->ra - 4);
         frame = (struct stackframe *)(frame->fp - 2 * sizeof(uint32_t));
     }
+#else
+    uint32_t scan;
+    size_t depth = 1;
+
+    (void)fp;
+
+    /* Without FP there is no frame boundary; inspect saved words from SP. */
+    scan = sp < sp_start ? sp_start : sp;
+    if (scan > UINT32_MAX - (sizeof(uint32_t) - 1U)) {
+        scan = sp_end;
+    }
+    scan = (scan + sizeof(uint32_t) - 1U) & ~(sizeof(uint32_t) - 1U);
+    while (depth < RVB_CALL_STACK_MAX_DEPTH && sp_end >= sizeof(uint32_t) &&
+           scan <= sp_end - sizeof(uint32_t)) {
+        uint32_t return_addr;
+        unsigned instruction_length;
+
+        memcpy(&return_addr, (const void *)scan, sizeof(return_addr));
+        instruction_length = call_instruction_length(return_addr);
+        if (instruction_length != 0U) {
+            backtrace_append(line_buf, sizeof(line_buf), &pos, return_addr - instruction_length);
+            depth++;
+        }
+        scan += sizeof(uint32_t);
+    }
+#endif
+
     if (pos > 0) {
         rvb_println("%s", line_buf);
     }
@@ -151,7 +291,7 @@ static void task_backtrace(TaskHandle_t th, uint32_t pc, uint32_t sp, uint32_t f
         backtrace_stack_dump((uint32_t *)sp, ((uint32_t)task_status.pxEndOfStack - sp) / sizeof(uint32_t));
     }
 
-    backtrace_walk(pc, fp, (uint32_t)task_status.pxStackBase, (uint32_t)task_status.pxEndOfStack);
+    backtrace_walk(pc, fp, sp, (uint32_t)task_status.pxStackBase, (uint32_t)task_status.pxEndOfStack);
     rvb_println("backtrace end");
 }
 
@@ -206,7 +346,7 @@ void rv_backtrace_fault(uint32_t sp, struct exec_frame *frame, uint32_t mstatus,
         backtrace_stack_dump((uint32_t *)sp, ((uint32_t)_estack - sp) / sizeof(uint32_t));
     }
 
-    backtrace_walk(frame->epc, frame->fp, (uint32_t)_sstack, (uint32_t)_estack);
+    backtrace_walk(frame->epc, frame->fp, sp, (uint32_t)_sstack, (uint32_t)_estack);
 
 task_info_show:
     rvb_println("\n\n");

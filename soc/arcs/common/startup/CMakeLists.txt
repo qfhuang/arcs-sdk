@@ -32,6 +32,9 @@ endif()
 
 if (DEFINED CONFIG_BACK_TRACE)
     add_compile_definitions(CFG_BACK_TRACE)
+    if (CONFIG_BACK_TRACE_USE_FP)
+        add_compile_definitions(CFG_BACK_TRACE_USE_FP)
+    endif()
     # Define the project executable name for backtrace
     if(DEFINED PROJECT_NAME)
         set(PROJECT_EXECUTABLE_NAME_VALUE "${PROJECT_NAME}")

@@ -8,6 +8,15 @@ config BACK_TRACE
 	help
 		Enable the exception back trace
 
+config BACK_TRACE_USE_FP
+	bool "use frame pointer for backtrace"
+	default y
+	depends on BACK_TRACE
+	help
+		Use the compiler-maintained frame-pointer chain for exception backtrace.
+		When disabled, the backtrace implementation scans the stack for return
+		addresses whose preceding instructions are RISC-V call instructions.
+
 config EXCEPTION_REBOOT_IMMEDIATELY
 	bool "reboot immediately in exception handler"
 

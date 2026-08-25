@@ -56,7 +56,18 @@ add_compile_options($<$<COMPILE_LANGUAGE:C>:-Wno-int-conversion>)
 add_compile_options($<$<COMPILE_LANGUAGE:C>:-Wno-implicit-function-declaration>)
 add_compile_options(-fno-common)
 add_compile_options(-fno-builtin-printf -fno-builtin-puts)
-add_compile_options(-fno-omit-frame-pointer -fno-optimize-sibling-calls)
+
+# The frame-pointer unwinder requires every participating function to preserve
+# x8. The instruction-matching unwinder does not.
+if (CONFIG_BACK_TRACE_USE_FP)
+    add_compile_options(-fno-omit-frame-pointer)
+endif()
+
+# Keep ordinary return paths in HAL interrupt callback chains. Some interrupt
+# handlers dispatch through function pointers, and sibling-call elimination
+# can bypass the interrupt wrapper's restore path.
+add_compile_options(-fno-optimize-sibling-calls)
+
 add_compile_options(-ffunction-sections -fdata-sections -ffast-math)
 add_compile_options(-fdiagnostics-color=always)
 # add_compile_options(-mcmodel=medlow)
