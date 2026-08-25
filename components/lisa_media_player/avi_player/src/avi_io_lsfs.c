@@ -82,10 +82,37 @@ static int lsfs_close_cb(avi_io_t *io)
     return 0;
 }
 
+static int lsfs_get_identity_cb(avi_io_t *io, avi_io_identity_t *identity)
+{
+    if (!io || !io->ctx || !identity) {
+        return -EINVAL;
+    }
+    memset(identity, 0, sizeof(*identity));
+    /* LSFS exposes no stable version metadata. Do not reuse a cache entry
+     * whose identity cannot be verified without scanning the whole file. */
+    return -EAGAIN;
+}
+
+static int lsfs_set_expected_identity_cb(
+    avi_io_t *io, const avi_io_identity_t *identity)
+{
+    if (!io || !io->ctx) {
+        return -EINVAL;
+    }
+    if (!identity || identity->kind == AVI_IO_IDENTITY_NONE) {
+        return 0;
+    }
+    /* A missing fingerprint is not a valid cache match. Force the player to
+     * rebuild metadata instead of reusing an index for an unverified path. */
+    return -ENOTSUP;
+}
+
 static const avi_io_ops_t s_lsfs_ops = {
     .read = lsfs_read_cb,
     .seek = lsfs_seek_cb,
     .close = lsfs_close_cb,
+    .get_identity = lsfs_get_identity_cb,
+    .set_expected_identity = lsfs_set_expected_identity_cb,
 };
 
 int avi_io_open_lsfs(avi_io_t *io, const char *path)

@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <lisa_log.h>
@@ -109,6 +110,9 @@ typedef struct {
     bool seek_pending;
     int64_t seek_target;
     uint32_t seek_generation;
+    avi_io_identity_t identity;
+    avi_io_identity_t expected_identity;
+    bool expected_identity_valid;
 } avi_http_range_ctx_t;
 
 /* The HTTP client header callback has no user-data argument. Limit this
@@ -145,6 +149,158 @@ static void http_owner_release(avi_http_range_ctx_t *ctx)
 
     (void)__atomic_compare_exchange_n(&s_http_owner, &expected, NULL, false,
                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+static bool http_identity_equal(const avi_io_identity_t *left,
+                                const avi_io_identity_t *right)
+{
+    if (!left || !right || left->kind == AVI_IO_IDENTITY_NONE ||
+        left->kind != right->kind) {
+        return false;
+    }
+
+    if (left->kind == AVI_IO_IDENTITY_HTTP_ETAG) {
+        return strcmp(left->token, right->token) == 0;
+    }
+    if (left->kind == AVI_IO_IDENTITY_HTTP_LAST_MODIFIED) {
+        return strcmp(left->token, right->token) == 0 &&
+               (left->size == 0U || right->size == 0U ||
+                left->size == right->size);
+    }
+    return left->fingerprint == right->fingerprint;
+}
+
+static bool http_get_response_header(avi_http_range_ctx_t *ctx,
+                                     const char *name,
+                                     char *value,
+                                     size_t value_size)
+{
+    char line[128];
+    UINT32 line_length = sizeof(line);
+    if (!ctx || !name || !value || value_size == 0U ||
+        HTTPClientFindFirstHeader(ctx->params.pHTTP, (CHAR *)name,
+                                  line, &line_length) != HTTP_CLIENT_SUCCESS) {
+        return false;
+    }
+
+    /* FindFirstHeader only initializes the case-insensitive search. The
+     * matching header line is returned by the first GetNextHeader call. */
+    bool found = false;
+    if (HTTPClientGetNextHeader(ctx->params.pHTTP, line, &line_length) ==
+        HTTP_CLIENT_SUCCESS) {
+        char *colon = strchr(line, ':');
+        if (colon) {
+            char *start = colon + 1;
+            while (*start == ' ' || *start == '\t') {
+                start++;
+            }
+            char *end = line + strlen(line);
+            while (end > start && (end[-1] == ' ' || end[-1] == '\t')) {
+                end--;
+            }
+            size_t length = (size_t)(end - start);
+            if (length > 0U && length < value_size) {
+                memcpy(value, start, length);
+                value[length] = '\0';
+                found = true;
+            }
+        }
+    }
+    (void)HTTPClientFindCloseHeader(ctx->params.pHTTP);
+    return found;
+}
+
+static bool http_parse_content_range_total(const char *value,
+                                           uint64_t *total)
+{
+    if (!value || !total) {
+        return false;
+    }
+
+    const char *slash = strrchr(value, '/');
+    if (!slash || slash[1] == '\0' || slash[1] == '*') {
+        return false;
+    }
+
+    uint64_t parsed = 0U;
+    for (const char *p = slash + 1; *p != '\0'; p++) {
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+        uint64_t digit = (uint64_t)(*p - '0');
+        if (parsed > (UINT64_MAX - digit) / 10U) {
+            return false;
+        }
+        parsed = parsed * 10U + digit;
+    }
+    *total = parsed;
+    return true;
+}
+
+static void http_update_identity(avi_http_range_ctx_t *ctx,
+                                 const HTTP_CLIENT *http_client,
+                                 int64_t offset)
+{
+    avi_io_identity_t identity;
+    memset(&identity, 0, sizeof(identity));
+
+    uint64_t total_size = 0U;
+    if (offset == 0 && http_client->TotalResponseBodyLength > 0U) {
+        total_size = http_client->TotalResponseBodyLength;
+    }
+
+    char content_range[128];
+    if (http_get_response_header(ctx, "content-range", content_range,
+                                 sizeof(content_range))) {
+        (void)http_parse_content_range_total(content_range, &total_size);
+    }
+
+    char token[AVI_IO_IDENTITY_TOKEN_MAX];
+    bool has_validator = false;
+    if (http_get_response_header(ctx, "etag", token, sizeof(token))) {
+        identity.kind = AVI_IO_IDENTITY_HTTP_ETAG;
+        identity.size = total_size;
+        strncpy(identity.token, token, sizeof(identity.token) - 1U);
+        has_validator = true;
+    } else if (http_get_response_header(ctx, "last-modified", token,
+                                        sizeof(token))) {
+        identity.kind = AVI_IO_IDENTITY_HTTP_LAST_MODIFIED;
+        identity.size = total_size;
+        strncpy(identity.token, token, sizeof(identity.token) - 1U);
+        has_validator = true;
+    }
+
+    if (ctx->cache_lock) {
+        lisa_mutex_lock(ctx->cache_lock, LISA_WAIT_FOREVER);
+        if (!has_validator && ctx->identity.kind != AVI_IO_IDENTITY_NONE &&
+            (total_size == 0U || ctx->identity.size == 0U ||
+             total_size == ctx->identity.size)) {
+            /* Some servers emit validators only on the initial response and
+             * omit them from later 206 responses. Keep the confirmed
+             * identity for those responses; a changed known total size still
+             * invalidates it. */
+            identity = ctx->identity;
+            has_validator = true;
+        }
+        ctx->identity = identity;
+        if (!ctx->expected_identity_valid && has_validator) {
+            ctx->expected_identity = identity;
+            ctx->expected_identity_valid = true;
+        }
+        lisa_mutex_unlock(ctx->cache_lock);
+    } else {
+        if (!has_validator && ctx->identity.kind != AVI_IO_IDENTITY_NONE &&
+            (total_size == 0U || ctx->identity.size == 0U ||
+             total_size == ctx->identity.size)) {
+            identity = ctx->identity;
+            has_validator = true;
+        }
+        ctx->identity = identity;
+        if (!ctx->expected_identity_valid && has_validator) {
+            ctx->expected_identity = identity;
+            ctx->expected_identity_valid = true;
+        }
+    }
 }
 
 static int http_open_at_with_retries(avi_http_range_ctx_t *ctx,
@@ -263,6 +419,28 @@ static int http_open_at_with_retries(avi_http_range_ctx_t *ctx,
             ctx->opened = 0;
             return -ENOTSUP;
         }
+    }
+
+    http_update_identity(ctx, &httpClient, offset);
+    avi_io_identity_t observed_identity;
+    avi_io_identity_t expected_identity;
+    bool expected_identity_valid = false;
+    if (ctx->cache_lock) {
+        lisa_mutex_lock(ctx->cache_lock, LISA_WAIT_FOREVER);
+        observed_identity = ctx->identity;
+        expected_identity = ctx->expected_identity;
+        expected_identity_valid = ctx->expected_identity_valid;
+        lisa_mutex_unlock(ctx->cache_lock);
+    } else {
+        observed_identity = ctx->identity;
+        expected_identity = ctx->expected_identity;
+        expected_identity_valid = ctx->expected_identity_valid;
+    }
+    if (expected_identity_valid &&
+        !http_identity_equal(&expected_identity, &observed_identity)) {
+        (void)HTTPC_close(&ctx->params);
+        ctx->opened = 0;
+        return -ESTALE;
     }
 
     ctx->opened = 1;
@@ -524,8 +702,20 @@ static void http_prefetch_thread_entry(void *arg)
                 http_prefetch_set_error(ctx, generation, -EIO);
                 continue;
             }
+            uint64_t range_open_start_ms = lisa_os_get_tick_ms();
             int ret = http_open_at_with_retries(ctx, pos, 1, timeout_s);
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+            LISA_LOGI(LOG_TAG,
+                      "AVI_SEEK_PROFILE stage=http_range_open pos=%lld ret=%d elapsed=%llums generation=%u",
+                      (long long)pos, ret,
+                      (unsigned long long)(lisa_os_get_tick_ms() - range_open_start_ms),
+                      (unsigned)generation);
+#endif
             if (ret != 0) {
+                if (ret == -ESTALE) {
+                    http_prefetch_set_error(ctx, generation, ret);
+                    continue;
+                }
                 failure_count++;
                 lisa_thread_mdelay(
                     (uint32_t)CONFIG_AVI_PLAYER_HTTP_CONNECT_RETRY_DELAY_MS *
@@ -1043,6 +1233,9 @@ static int http_read_cb(avi_io_t *io, void *buf, size_t size, size_t *out_read)
                 int open_ret = http_open_at_with_retries(ctx, io->pos, 1,
                                                          CONFIG_AVI_PLAYER_HTTP_TIMEOUT_S);
                 if (open_ret != 0) {
+                    if (open_ret == -ESTALE) {
+                        return -ESTALE;
+                    }
                     LISA_LOGW(LOG_TAG,
                               "HTTP sync refill connect failed: attempt=%d/%d ret=%d pos=%lld",
                               attempt + 1, max_retry, open_ret, (long long)io->pos);
@@ -1229,10 +1422,62 @@ static int http_close_cb(avi_io_t *io)
 
 #endif /* CONFIG_AVI_PLAYER_HTTP_PREFETCH */
 
+static int http_get_identity_cb(avi_io_t *io, avi_io_identity_t *identity)
+{
+    if (!io || !io->ctx || !identity) {
+        return -EINVAL;
+    }
+
+    avi_http_range_ctx_t *ctx = (avi_http_range_ctx_t *)io->ctx;
+    if (ctx->cache_lock) {
+        lisa_mutex_lock(ctx->cache_lock, LISA_WAIT_FOREVER);
+        *identity = ctx->identity;
+        lisa_mutex_unlock(ctx->cache_lock);
+    } else {
+        *identity = ctx->identity;
+    }
+
+    return identity->kind == AVI_IO_IDENTITY_NONE ? -EAGAIN : 0;
+}
+
+static int http_set_expected_identity_cb(
+    avi_io_t *io, const avi_io_identity_t *identity)
+{
+    if (!io || !io->ctx) {
+        return -EINVAL;
+    }
+
+    avi_http_range_ctx_t *ctx = (avi_http_range_ctx_t *)io->ctx;
+    if (ctx->cache_lock) {
+        lisa_mutex_lock(ctx->cache_lock, LISA_WAIT_FOREVER);
+        if (identity && identity->kind != AVI_IO_IDENTITY_NONE) {
+            ctx->expected_identity = *identity;
+            ctx->expected_identity_valid = true;
+        } else {
+            memset(&ctx->expected_identity, 0,
+                   sizeof(ctx->expected_identity));
+            ctx->expected_identity_valid = false;
+        }
+        lisa_mutex_unlock(ctx->cache_lock);
+    } else {
+        if (identity && identity->kind != AVI_IO_IDENTITY_NONE) {
+            ctx->expected_identity = *identity;
+            ctx->expected_identity_valid = true;
+        } else {
+            memset(&ctx->expected_identity, 0,
+                   sizeof(ctx->expected_identity));
+            ctx->expected_identity_valid = false;
+        }
+    }
+    return 0;
+}
+
 static const avi_io_ops_t s_http_ops = {
     .read = http_read_cb,
     .seek = http_seek_cb,
     .close = http_close_cb,
+    .get_identity = http_get_identity_cb,
+    .set_expected_identity = http_set_expected_identity_cb,
 };
 
 int avi_io_open_http_range(avi_io_t *io, const char *url)

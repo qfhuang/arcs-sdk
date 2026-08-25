@@ -151,6 +151,16 @@ config AVI_PLAYER_VIDEO_DECODER_MJPEG
 
 endchoice
 
+config AVI_PLAYER_LISA_JPEG_MAX_INPUT_BYTES
+	int "Maximum lisa_jpeg input size (bytes)"
+	range 4096 262144
+	default 65536
+	depends on AVI_PLAYER_VIDEO_DECODER_LISA_JPEG
+	help
+	  Maximum compressed JPEG input accepted by the hardware decoder.
+	  Keep this at or above the largest MJPEG frame in the product media;
+	  it is independent of the compressed-frame pool slot size.
+
 config AVI_PLAYER_LISA_JPEG_SOFT_FALLBACK
 	bool "Software fallback on hardware decode failure"
 	depends on AVI_PLAYER_VIDEO_DECODER_LISA_JPEG

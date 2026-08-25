@@ -17,6 +17,7 @@
 #include <lisa_thread.h>
 #include <lisa_time.h>
 
+#include "sysutils.h"
 #include "av_render.h"
 #include "avifile.h"
 
@@ -24,16 +25,56 @@
 #define LOG_TAG "avi_player"
 #endif
 
+#define AVI_SEEK_CACHE_ANCHOR_INTERVAL 16U
+#define AVI_SEEK_CACHE_BLOCK_ANCHORS   256U
+#define AVI_SEEK_CACHE_MAX_BLOCKS      8U
+#define AVI_IDX1_ANCHOR_SCAN_MAX_ENTRIES 512U
+#define AVI_SEEK_CACHE_FORMAT_VERSION 2U
+
+typedef struct {
+    uint32_t offset;
+    uint32_t size;
+} avi_seek_chunk_t;
+
+typedef struct {
+    uint32_t frame;
+    uint32_t idx1_entry;
+    uint32_t chunk_id;
+    avi_seek_chunk_t chunk;
+} avi_seek_anchor_t;
+
+typedef struct {
+    char *key;
+    uint32_t format_version;
+    avi_io_identity_t identity;
+    bool identity_valid;
+    avi_file_info_t info;
+    bool metadata_valid;
+    avi_seek_anchor_t *anchor_blocks[AVI_SEEK_CACHE_MAX_BLOCKS];
+    uint32_t anchor_count;
+    uint32_t video_count;
+    uint32_t idx1_entries_scanned;
+    uint32_t idx1_entry_count;
+    bool index_valid;
+    bool anchor_append_disabled;
+} avi_seek_cache_t;
+
 struct avi_player_ctrl {
     lisa_mutex_t *lock;
     lisa_semaphore_t *resume_sem;
+    avi_seek_cache_t seek_cache;
     /* Bound only while a play_* call owns the render instance. */
     av_render_t *render;
     bool paused;
     bool stop;
+    bool session_active;
+    uint32_t session_generation;
+    uint32_t stop_generation;
     uint32_t duration_ms;
     uint32_t position_ms;
 };
+
+static void avi_seek_cache_release(avi_seek_cache_t *cache);
 
 avi_player_ctrl_t *avi_player_ctrl_create(void)
 {
@@ -63,6 +104,7 @@ void avi_player_ctrl_destroy(avi_player_ctrl_t *ctrl)
     if (!ctrl) {
         return;
     }
+    avi_seek_cache_release(&ctrl->seek_cache);
     if (ctrl->resume_sem) {
         lisa_semaphore_delete(ctrl->resume_sem);
         ctrl->resume_sem = NULL;
@@ -72,6 +114,235 @@ void avi_player_ctrl_destroy(avi_player_ctrl_t *ctrl)
         ctrl->lock = NULL;
     }
     lisa_mem_free(ctrl);
+}
+
+static void avi_seek_cache_clear_index(avi_seek_cache_t *cache)
+{
+    if (!cache) {
+        return;
+    }
+    for (uint32_t i = 0; i < AVI_SEEK_CACHE_MAX_BLOCKS; i++) {
+        if (cache->anchor_blocks[i]) {
+            lisa_mem_free(cache->anchor_blocks[i]);
+            cache->anchor_blocks[i] = NULL;
+        }
+    }
+    cache->anchor_count = 0U;
+    cache->video_count = 0U;
+    cache->idx1_entries_scanned = 0U;
+    cache->index_valid = false;
+    cache->anchor_append_disabled = false;
+}
+
+static void avi_seek_cache_release(avi_seek_cache_t *cache)
+{
+    if (!cache) {
+        return;
+    }
+    avi_seek_cache_clear_index(cache);
+    if (cache->key) {
+        lisa_mem_free(cache->key);
+        cache->key = NULL;
+    }
+    cache->metadata_valid = false;
+    cache->idx1_entry_count = 0U;
+    cache->identity_valid = false;
+    memset(&cache->identity, 0, sizeof(cache->identity));
+    cache->format_version = 0U;
+}
+
+static bool avi_seek_cache_identity_matches(const avi_io_identity_t *left,
+                                            const avi_io_identity_t *right)
+{
+    if (!left || !right || left->kind == AVI_IO_IDENTITY_NONE ||
+        left->kind != right->kind) {
+        return false;
+    }
+
+    if (left->kind == AVI_IO_IDENTITY_HTTP_ETAG) {
+        return strcmp(left->token, right->token) == 0;
+    }
+    if (left->kind == AVI_IO_IDENTITY_HTTP_LAST_MODIFIED) {
+        return strcmp(left->token, right->token) == 0 &&
+               (left->size == 0U || right->size == 0U ||
+                left->size == right->size);
+    }
+    return left->size == right->size &&
+           left->fingerprint == right->fingerprint;
+}
+
+static bool avi_seek_cache_key_matches(const avi_seek_cache_t *cache,
+                                       const char *key)
+{
+    return cache != NULL && key != NULL && cache->key != NULL &&
+           cache->metadata_valid && cache->identity_valid &&
+           cache->format_version == AVI_SEEK_CACHE_FORMAT_VERSION &&
+           strcmp(cache->key, key) == 0;
+}
+
+static bool avi_seek_cache_get_metadata(avi_seek_cache_t *cache, avi_io_t *io,
+                                        const char *key,
+                                        avi_file_info_t *info)
+{
+    if (!cache || !io || !info || !key ||
+        !avi_seek_cache_key_matches(cache, key)) {
+        return false;
+    }
+
+    avi_io_identity_t current;
+    int identity_ret = avi_io_get_identity(io, &current);
+    if (identity_ret == 0) {
+        if (!avi_seek_cache_identity_matches(&cache->identity,
+                                             &current)) {
+            avi_seek_cache_release(cache);
+            return false;
+        }
+        *info = cache->info;
+        return true;
+    }
+
+    if (identity_ret == -EAGAIN &&
+        avi_io_set_expected_identity(io, &cache->identity) == 0) {
+        *info = cache->info;
+        return true;
+    }
+
+    avi_seek_cache_release(cache);
+    return false;
+}
+
+static bool avi_seek_cache_store_metadata(avi_seek_cache_t *cache,
+                                          const char *key,
+                                          const avi_file_info_t *info,
+                                          const avi_io_identity_t *identity,
+                                          uint32_t frame_interval_ms)
+{
+    (void)frame_interval_ms;
+    if (!cache || !key || !info || !identity ||
+        identity->kind == AVI_IO_IDENTITY_NONE) {
+        avi_seek_cache_release(cache);
+        return false;
+    }
+
+    size_t key_len = strlen(key);
+    char *new_key = (char *)lisa_mem_alloc(key_len + 1U);
+    if (!new_key) {
+        /* Never let an old URL's index be reused with the new stream. */
+        avi_seek_cache_release(cache);
+        LISA_LOGW(LOG_TAG, "AVI seek metadata cache key allocation failed");
+        return false;
+    }
+    memcpy(new_key, key, key_len + 1U);
+
+    avi_seek_cache_release(cache);
+    cache->key = new_key;
+    cache->format_version = AVI_SEEK_CACHE_FORMAT_VERSION;
+    cache->identity = *identity;
+    cache->identity_valid = true;
+    cache->info = *info;
+    cache->metadata_valid = true;
+    return true;
+}
+
+static bool avi_seek_cache_prepare_index(const avi_seek_cache_t *cache)
+{
+    return cache != NULL && cache->metadata_valid && cache->identity_valid &&
+           cache->format_version == AVI_SEEK_CACHE_FORMAT_VERSION &&
+           cache->key != NULL;
+}
+
+static int avi_seek_cache_validate_identity(const avi_seek_cache_t *cache,
+                                            avi_io_t *io)
+{
+    if (!cache || !io || !cache->identity_valid ||
+        cache->format_version != AVI_SEEK_CACHE_FORMAT_VERSION) {
+        return -ESTALE;
+    }
+
+    avi_io_identity_t current;
+    if (avi_io_get_identity(io, &current) != 0 ||
+        !avi_seek_cache_identity_matches(&cache->identity, &current)) {
+        return -ESTALE;
+    }
+    return 0;
+}
+
+static bool avi_seek_cache_append_anchor(avi_seek_cache_t *cache,
+                                         uint32_t frame,
+                                         uint32_t idx1_entry,
+                                         uint32_t chunk_id,
+                                         uint32_t offset,
+                                         uint32_t size)
+{
+    if ((frame % AVI_SEEK_CACHE_ANCHOR_INTERVAL) != 0U) {
+        return true;
+    }
+
+    if (!cache || !cache->metadata_valid) {
+        return false;
+    }
+
+    /* Keep the exact prefix and existing anchors usable when the bounded
+     * sparse index cannot grow any further. The caller can continue scanning
+     * and reuse the prefix for later seeks. */
+    if (cache->anchor_append_disabled) {
+        return true;
+    }
+    if (cache->anchor_count >=
+        AVI_SEEK_CACHE_BLOCK_ANCHORS * AVI_SEEK_CACHE_MAX_BLOCKS) {
+        cache->anchor_append_disabled = true;
+        return true;
+    }
+
+    uint32_t block = cache->anchor_count / AVI_SEEK_CACHE_BLOCK_ANCHORS;
+    uint32_t slot = cache->anchor_count % AVI_SEEK_CACHE_BLOCK_ANCHORS;
+    if (!cache->anchor_blocks[block]) {
+        cache->anchor_blocks[block] =
+            (avi_seek_anchor_t *)lisa_mem_alloc(
+                AVI_SEEK_CACHE_BLOCK_ANCHORS * sizeof(avi_seek_anchor_t));
+        if (!cache->anchor_blocks[block]) {
+            cache->anchor_append_disabled = true;
+            return true;
+        }
+    }
+    cache->anchor_blocks[block][slot].frame = frame;
+    cache->anchor_blocks[block][slot].idx1_entry = idx1_entry;
+    cache->anchor_blocks[block][slot].chunk.offset = offset;
+    cache->anchor_blocks[block][slot].chunk.size = size;
+    cache->anchor_blocks[block][slot].chunk_id = chunk_id;
+    cache->anchor_count++;
+    return true;
+}
+
+static void avi_seek_cache_finish_index(avi_seek_cache_t *cache)
+{
+    if (cache && cache->anchor_count > 0U) {
+        cache->index_valid = true;
+    }
+}
+
+static bool avi_seek_cache_get_anchor(const avi_seek_cache_t *cache,
+                                      uint32_t frame,
+                                      avi_seek_anchor_t *anchor)
+{
+    if (!cache || !cache->index_valid || frame >= cache->video_count ||
+        cache->anchor_count == 0U || !anchor) {
+        return false;
+    }
+
+    uint32_t index = frame / AVI_SEEK_CACHE_ANCHOR_INTERVAL;
+    if (index >= cache->anchor_count) {
+        index = cache->anchor_count - 1U;
+    }
+    uint32_t block = index / AVI_SEEK_CACHE_BLOCK_ANCHORS;
+    uint32_t slot = index % AVI_SEEK_CACHE_BLOCK_ANCHORS;
+    if (block >= AVI_SEEK_CACHE_MAX_BLOCKS ||
+        !cache->anchor_blocks[block] ||
+        cache->anchor_blocks[block][slot].frame > frame) {
+        return false;
+    }
+    *anchor = cache->anchor_blocks[block][slot];
+    return true;
 }
 
 int avi_player_pause(avi_player_ctrl_t *ctrl)
@@ -110,7 +381,14 @@ int avi_player_stop(avi_player_ctrl_t *ctrl)
         return -EINVAL;
     }
     lisa_mutex_lock(ctrl->lock, LISA_WAIT_FOREVER);
-    ctrl->stop = true;
+    if (ctrl->session_active) {
+        ctrl->stop = true;
+        ctrl->stop_generation = ctrl->session_generation;
+    } else {
+        /* stop() has no session to cancel after natural playback
+         * completion; do not poison the next session with a stale request. */
+        ctrl->stop = false;
+    }
     ctrl->paused = false;
     lisa_mutex_unlock(ctrl->lock);
     (void)lisa_semaphore_give(ctrl->resume_sem);
@@ -658,8 +936,13 @@ static int seek_to_indexed_chunk(avi_io_t *io,
                                  uint64_t movi_end,
                                  uint32_t chunk_id,
                                  uint32_t chunk_size,
-                                 uint32_t chunk_offset)
+                                 uint32_t chunk_offset,
+                                 uint8_t *chunk_header)
 {
+    if (!chunk_header) {
+        return -EINVAL;
+    }
+
     uint64_t bases[] = {
         (uint64_t)info->movi_start - 4U,
         (uint64_t)info->movi_start,
@@ -682,11 +965,93 @@ static int seek_to_indexed_chunk(avi_io_t *io,
         ret = io_read_exact(io, header, sizeof(header));
         if (ret == 0 && read_le32(header) == chunk_id &&
             read_le32(&header[4]) == chunk_size) {
-            return avi_io_seek(io, (int64_t)position, AVI_IO_SEEK_SET);
+            memcpy(chunk_header, header, sizeof(header));
+            return 0;
         }
     }
 
     return -EBADMSG;
+}
+
+static int seek_idx1_anchor_window(avi_io_t *io,
+                                   const avi_file_info_t *info,
+                                   uint64_t movi_end,
+                                   uint32_t entry_count,
+                                   uint32_t target_frame,
+                                   const avi_seek_anchor_t *anchor,
+                                   uint32_t *selected_frame,
+                                   uint8_t *prefetched_header)
+{
+    if (!io || !info || !anchor || !selected_frame || !prefetched_header ||
+        anchor->frame > target_frame || anchor->idx1_entry >= entry_count) {
+        return -EINVAL;
+    }
+
+    uint64_t entry_position = (uint64_t)movi_end + 8U +
+                              (uint64_t)anchor->idx1_entry *
+                                  AVI_IDX1_ENTRY_SIZE;
+    if (entry_position > INT64_MAX) {
+        return -ERANGE;
+    }
+
+    int ret = avi_io_seek(io, (int64_t)entry_position, AVI_IO_SEEK_SET);
+    if (ret != 0) {
+        return ret;
+    }
+
+    uint32_t selected_id = anchor->chunk_id;
+    uint32_t selected_offset = anchor->chunk.offset;
+    uint32_t selected_size = anchor->chunk.size;
+    uint32_t frame = anchor->frame;
+    if (frame == target_frame) {
+        *selected_frame = frame;
+        ret = seek_to_indexed_chunk(io, info, movi_end, selected_id,
+                                    selected_size, selected_offset,
+                                    prefetched_header);
+        return ret == 0 ? 0 : -ESTALE;
+    }
+
+    for (uint32_t i = anchor->idx1_entry; i < entry_count; i++) {
+        if (i - anchor->idx1_entry >= AVI_IDX1_ANCHOR_SCAN_MAX_ENTRIES) {
+            return -ENOTSUP;
+        }
+
+        uint8_t entry[AVI_IDX1_ENTRY_SIZE];
+        ret = io_read_exact(io, entry, sizeof(entry));
+        if (ret != 0) {
+            return ret;
+        }
+
+        uint32_t id = read_le32(entry);
+        if (i == anchor->idx1_entry) {
+            if (!is_video_chunk_id(id) || id != anchor->chunk_id ||
+                read_le32(&entry[8]) != anchor->chunk.offset ||
+                read_le32(&entry[12]) != anchor->chunk.size) {
+                return -ESTALE;
+            }
+            continue;
+        }
+        if (!is_video_chunk_id(id)) {
+            continue;
+        }
+
+        frame++;
+        if (frame > target_frame) {
+            break;
+        }
+        selected_id = id;
+        selected_offset = read_le32(&entry[8]);
+        selected_size = read_le32(&entry[12]);
+        *selected_frame = frame;
+        if (frame == target_frame) {
+            ret = seek_to_indexed_chunk(io, info, movi_end, selected_id,
+                                        selected_size, selected_offset,
+                                        prefetched_header);
+            return ret == 0 ? 0 : -ESTALE;
+        }
+    }
+
+    return -ENOTSUP;
 }
 
 static int seek_to_start_position(avi_io_t *io,
@@ -694,12 +1059,21 @@ static int seek_to_start_position(avi_io_t *io,
                                   uint32_t frame_interval_ms,
                                   uint32_t start_position_ms,
                                   avi_player_ctrl_t *ctrl,
-                                  uint32_t *actual_position_ms)
+                                  avi_seek_cache_t *cache,
+                                  uint32_t *actual_position_ms,
+                                  uint8_t *prefetched_header,
+                                  bool *header_ready)
 {
-    if (actual_position_ms == NULL) {
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+    uint64_t profile_start_ms = lisa_os_get_tick_ms();
+#endif
+
+    if (actual_position_ms == NULL || prefetched_header == NULL ||
+        header_ready == NULL) {
         return -EINVAL;
     }
     *actual_position_ms = 0U;
+    *header_ready = false;
 
     if (start_position_ms == 0U) {
         return avi_io_seek(io, (int64_t)info->movi_start,
@@ -715,23 +1089,7 @@ static int seek_to_start_position(avi_io_t *io,
         return -ERANGE;
     }
 
-    int ret = avi_io_seek(io, (int64_t)movi_end, AVI_IO_SEEK_SET);
-    if (ret != 0) {
-        return ret;
-    }
-
-    uint8_t index_header[8];
-    ret = io_read_exact(io, index_header, sizeof(index_header));
-    if (ret != 0) {
-        return ret;
-    }
-    uint32_t index_size = read_le32(&index_header[4]);
-    if (read_le32(index_header) != AVI_IDX1_ID ||
-        index_size < AVI_IDX1_ENTRY_SIZE ||
-        (index_size % AVI_IDX1_ENTRY_SIZE) != 0U) {
-        return -ENOTSUP;
-    }
-
+    int ret = 0;
     uint32_t target_frame = start_position_ms / frame_interval_ms;
     if (info->total_frames > 0U && target_frame >= info->total_frames) {
         target_frame = info->total_frames - 1U;
@@ -741,11 +1099,130 @@ static int seek_to_start_position(avi_io_t *io,
     uint32_t selected_size = 0U;
     uint32_t selected_offset = 0U;
     uint32_t selected_frame = 0U;
-    uint32_t video_frame = 0U;
     bool selected = false;
-    uint32_t entry_count = index_size / AVI_IDX1_ENTRY_SIZE;
+    bool cache_building = avi_seek_cache_prepare_index(cache);
+    uint32_t entry_count = 0U;
 
-    for (uint32_t i = 0; i < entry_count; i++) {
+    /* The idx1 header is immutable for a cache key. Reusing its entry count
+     * avoids reopening the AVI tail before every incremental scan. */
+    if (cache_building && cache->idx1_entry_count > 0U) {
+        entry_count = cache->idx1_entry_count;
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+        LISA_LOGI(LOG_TAG,
+                  "AVI_SEEK_PROFILE stage=idx1_header_cache_hit entries=%u",
+                  (unsigned)entry_count);
+#endif
+    } else {
+        ret = avi_io_seek(io, (int64_t)movi_end, AVI_IO_SEEK_SET);
+        if (ret != 0) {
+            return ret;
+        }
+
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+        LISA_LOGI(LOG_TAG,
+                  "AVI_SEEK_PROFILE stage=idx1_tail_seek_done target=%ums elapsed=%llums",
+                  (unsigned)start_position_ms,
+                  (unsigned long long)(lisa_os_get_tick_ms() - profile_start_ms));
+#endif
+
+        uint8_t index_header[8];
+        ret = io_read_exact(io, index_header, sizeof(index_header));
+        if (ret != 0) {
+            return ret;
+        }
+        uint32_t index_size = read_le32(&index_header[4]);
+        if (read_le32(index_header) != AVI_IDX1_ID ||
+            index_size < AVI_IDX1_ENTRY_SIZE ||
+            (index_size % AVI_IDX1_ENTRY_SIZE) != 0U) {
+            return -ENOTSUP;
+        }
+        entry_count = index_size / AVI_IDX1_ENTRY_SIZE;
+        if (cache_building) {
+            cache->idx1_entry_count = entry_count;
+        }
+    }
+
+    avi_seek_anchor_t anchor;
+    if (cache_building && cache->index_valid &&
+        avi_seek_cache_get_anchor(cache, target_frame, &anchor)) {
+        ret = seek_idx1_anchor_window(io, info, movi_end, entry_count,
+                                      target_frame, &anchor, &selected_frame,
+                                      prefetched_header);
+        if (ret == 0) {
+            *header_ready = true;
+            uint64_t position = (uint64_t)selected_frame * frame_interval_ms;
+            *actual_position_ms = position > UINT32_MAX
+                                      ? UINT32_MAX
+                                      : (uint32_t)position;
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+            LISA_LOGI(LOG_TAG,
+                      "AVI_SEEK_PROFILE stage=idx1_anchor_window_hit target_frame=%u anchor_frame=%u window=%u anchors=%u",
+                      (unsigned)target_frame, (unsigned)anchor.frame,
+                      (unsigned)(target_frame - anchor.frame),
+                      (unsigned)cache->anchor_count);
+#endif
+            return 0;
+        }
+        if (ret == -ESTALE) {
+            avi_seek_cache_clear_index(cache);
+            return ret;
+        }
+    }
+
+    uint32_t scan_entry = 0U;
+    uint32_t video_frame = 0U;
+    bool cache_target_before_scanned = false;
+
+    if (cache_building && cache->index_valid &&
+        target_frame >= cache->video_count) {
+        scan_entry = cache->idx1_entries_scanned;
+        video_frame = cache->video_count;
+        if (scan_entry > entry_count) {
+            avi_seek_cache_clear_index(cache);
+            scan_entry = 0U;
+            video_frame = 0U;
+        }
+    } else if (cache_building && cache->index_valid) {
+        cache_target_before_scanned = true;
+    }
+
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+    uint64_t scan_start_ms = lisa_os_get_tick_ms();
+    LISA_LOGI(LOG_TAG,
+              "AVI_SEEK_PROFILE stage=idx1_scan_begin target_frame=%u entries=%u start_entry=%u cached_video=%u",
+              (unsigned)target_frame, (unsigned)entry_count,
+              (unsigned)scan_entry, (unsigned)cache->video_count);
+#endif
+
+    /* Exact scanning is the cache-building path. Never validate an estimated
+     * candidate by rereading the idx1 prefix over HTTP. */
+    {
+        uint64_t entry_position = (uint64_t)movi_end + 8U +
+                                  (uint64_t)scan_entry * AVI_IDX1_ENTRY_SIZE;
+        if (entry_position > INT64_MAX) {
+            return -ERANGE;
+        }
+        ret = avi_io_seek(io, (int64_t)entry_position, AVI_IO_SEEK_SET);
+        if (ret != 0) {
+            return ret;
+        }
+    }
+
+    /* A sparse cache cannot provide an exact fallback for a target before the
+     * scanned prefix without scanning from the beginning. Clear only the
+     * anchors; metadata and the cached idx1 entry count remain reusable. */
+    if (cache_target_before_scanned) {
+        avi_seek_cache_clear_index(cache);
+        cache_building = avi_seek_cache_prepare_index(cache);
+    }
+
+    for (uint32_t i = scan_entry; i < entry_count; i++) {
+        uint8_t entry[AVI_IDX1_ENTRY_SIZE];
+        ret = io_read_exact(io, entry, sizeof(entry));
+        if (ret != 0) {
+            return ret;
+        }
+
         if ((i % 64U) == 0U) {
             ret = ctrl_wait_if_paused_or_stopped(ctrl);
             if (ret != 0) {
@@ -753,22 +1230,35 @@ static int seek_to_start_position(avi_io_t *io,
             }
         }
 
-        uint8_t entry[AVI_IDX1_ENTRY_SIZE];
-        ret = io_read_exact(io, entry, sizeof(entry));
-        if (ret != 0) {
-            return ret;
-        }
-
         uint32_t id = read_le32(entry);
         if (!is_video_chunk_id(id)) {
+            if (cache_building) {
+                cache->idx1_entries_scanned = i + 1U;
+            }
             continue;
         }
 
-        selected_id = id;
-        selected_offset = read_le32(&entry[8]);
-        selected_size = read_le32(&entry[12]);
-        selected_frame = video_frame;
-        selected = true;
+        uint32_t offset = read_le32(&entry[8]);
+        uint32_t size = read_le32(&entry[12]);
+        if (cache_building &&
+            !avi_seek_cache_append_anchor(cache, video_frame, i, id, offset,
+                                          size)) {
+            avi_seek_cache_clear_index(cache);
+            cache_building = false;
+        }
+
+        if (cache_building) {
+            cache->video_count = video_frame + 1U;
+            cache->idx1_entries_scanned = i + 1U;
+        }
+
+        if (!selected || video_frame <= target_frame) {
+            selected_id = id;
+            selected_offset = offset;
+            selected_size = size;
+            selected_frame = video_frame;
+            selected = true;
+        }
         if (video_frame >= target_frame) {
             break;
         }
@@ -779,41 +1269,66 @@ static int seek_to_start_position(avi_io_t *io,
         return -ENOTSUP;
     }
 
+    if (cache_building) {
+        avi_seek_cache_finish_index(cache);
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+        LISA_LOGI(LOG_TAG,
+                  "AVI_SEEK_PROFILE stage=idx1_cache_built anchors=%u video_entries=%u idx1_entries=%u",
+                  (unsigned)cache->anchor_count,
+                  (unsigned)cache->video_count,
+                  (unsigned)cache->idx1_entries_scanned);
+#endif
+    }
+
     ret = seek_to_indexed_chunk(io, info, movi_end, selected_id,
-                                selected_size, selected_offset);
+                                selected_size, selected_offset,
+                                prefetched_header);
     if (ret != 0) {
         return ret;
     }
+    *header_ready = true;
 
     uint64_t position = (uint64_t)selected_frame * frame_interval_ms;
     *actual_position_ms = position > UINT32_MAX
                               ? UINT32_MAX
                               : (uint32_t)position;
+
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+    LISA_LOGI(LOG_TAG,
+              "AVI_SEEK_PROFILE stage=idx1_scan_done target_frame=%u selected_frame=%u elapsed=%llums total=%llums",
+              (unsigned)target_frame, (unsigned)selected_frame,
+              (unsigned long long)(lisa_os_get_tick_ms() - scan_start_ms),
+              (unsigned long long)(lisa_os_get_tick_ms() - profile_start_ms));
+#endif
     return 0;
 }
 
 static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
                                            uint32_t max_frames,
                                            uint32_t start_position_ms,
-                                           avi_player_ctrl_t *ctrl)
+                                           avi_player_ctrl_t *ctrl,
+                                           avi_seek_cache_t *cache,
+                                           const char *cache_key)
 {
     if (!io || !render) {
         return -EINVAL;
     }
 
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+    uint64_t profile_start_ms = lisa_os_get_tick_ms();
+    bool profile_first_video = false;
+    bool profile_first_audio = false;
+    if (start_position_ms != 0U) {
+        LISA_LOGI(LOG_TAG,
+                  "AVI_SEEK_PROFILE stage=play_io_begin target=%ums",
+                  (unsigned)start_position_ms);
+    }
+#endif
+
     int cret = ctrl_wait_if_paused_or_stopped(ctrl);
     if (cret != 0) {
         return cret;
     }
-
-    const uint32_t header_read = 64 * 1024;
-    uint8_t *header_buf = (uint8_t *)lisa_mem_alloc(header_read);
-    if (!header_buf) {
-        return -ENOMEM;
-    }
-    memset(header_buf, 0, header_read);
-
-    size_t got_total = 0;
 
 #if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
     uint64_t prof_last_ms = 0;
@@ -830,41 +1345,83 @@ static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
     uint32_t prof_apush_cnt = 0;
 #endif
 
-#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
-    uint64_t t_hdr0 = lisa_os_get_tick_ms();
-#endif
-    while (got_total < header_read) {
-        cret = ctrl_wait_if_paused_or_stopped(ctrl);
-        if (cret != 0) {
-            lisa_mem_free(header_buf);
-            return cret;
-        }
-        size_t got = 0;
-        int r = io_read_some(io, header_buf + got_total, header_read - got_total, &got);
-        if (r != 0) {
-            lisa_mem_free(header_buf);
-            return r;
-        }
-        if (got == 0) {
-            break;
-        }
-        got_total += got;
+    avi_file_info_t info;
+    int ret = 0;
+    bool metadata_cache_hit =
+        avi_seek_cache_get_metadata(cache, io, cache_key, &info);
+    if (!metadata_cache_hit && cache_key == NULL) {
+        /* IO callers without a stable key must never inherit a prior stream's
+         * metadata or sparse index from this controller. */
+        avi_seek_cache_release(cache);
     }
+    if (metadata_cache_hit) {
 #if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
-    prof_hdr_ms = lisa_os_get_tick_ms() - t_hdr0;
+        if (start_position_ms != 0U) {
+            LISA_LOGI(LOG_TAG,
+                      "AVI_SEEK_PROFILE stage=metadata_cache_hit total=%llums",
+                      (unsigned long long)(lisa_os_get_tick_ms() - profile_start_ms));
+        }
 #endif
-    if (got_total == 0) {
+    } else {
+        const uint32_t header_read = 64 * 1024;
+        uint8_t *header_buf = (uint8_t *)lisa_mem_alloc(header_read);
+        if (!header_buf) {
+            return -ENOMEM;
+        }
+        memset(header_buf, 0, header_read);
+
+        size_t got_total = 0;
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+        uint64_t t_hdr0 = lisa_os_get_tick_ms();
+#endif
+        while (got_total < header_read) {
+            cret = ctrl_wait_if_paused_or_stopped(ctrl);
+            if (cret != 0) {
+                lisa_mem_free(header_buf);
+                return cret;
+            }
+            size_t got = 0;
+            int r = io_read_some(io, header_buf + got_total,
+                                 header_read - got_total, &got);
+            if (r != 0) {
+                lisa_mem_free(header_buf);
+                return r;
+            }
+            if (got == 0) {
+                break;
+            }
+            got_total += got;
+        }
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+        prof_hdr_ms = lisa_os_get_tick_ms() - t_hdr0;
+        if (start_position_ms != 0U) {
+            LISA_LOGI(LOG_TAG,
+                      "AVI_SEEK_PROFILE stage=header_read_done bytes=%u elapsed=%llums total=%llums",
+                      (unsigned)got_total,
+                      (unsigned long long)prof_hdr_ms,
+                      (unsigned long long)(lisa_os_get_tick_ms() - profile_start_ms));
+        }
+#endif
+        if (got_total == 0) {
+            lisa_mem_free(header_buf);
+            return -EIO;
+        }
+
+        int parse_ret = avi_parse(&info, header_buf, (uint32_t)got_total);
         lisa_mem_free(header_buf);
-        return -EIO;
+        if (parse_ret != 0) {
+            LISA_LOGE(LOG_TAG, "AVI parse failed: %d", parse_ret);
+            return parse_ret;
+        }
     }
 
-    avi_file_info_t info;
-    int ret = avi_parse(&info, header_buf, (uint32_t)got_total);
-    lisa_mem_free(header_buf);
-    if (ret != 0) {
-        LISA_LOGE(LOG_TAG, "AVI parse failed: %d", ret);
-        return ret;
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+    if (start_position_ms != 0U) {
+        LISA_LOGI(LOG_TAG,
+                  "AVI_SEEK_PROFILE stage=avi_parse_done total=%llums",
+                  (unsigned long long)(lisa_os_get_tick_ms() - profile_start_ms));
     }
+#endif
 
     /* 打印音视频编码格式，便于播放时验证解析结果。 */
     LISA_LOGI(LOG_TAG,
@@ -910,6 +1467,18 @@ static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
     }
     if (effective_fps == 0) {
         effective_fps = 25;
+    }
+
+    if (!metadata_cache_hit && cache_key != NULL) {
+        avi_io_identity_t identity;
+        if (avi_io_get_identity(io, &identity) == 0) {
+            (void)avi_seek_cache_store_metadata(cache, cache_key, &info,
+                                                &identity,
+                                                video_frame_interval_ms);
+        } else {
+            (void)avi_seek_cache_store_metadata(cache, cache_key, &info, NULL,
+                                                video_frame_interval_ms);
+        }
     }
 
     if (ctrl) {
@@ -1069,13 +1638,32 @@ static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
     }
 
     uint32_t actual_start_position_ms = 0U;
+    uint8_t prefetched_header[8];
+    bool header_ready = false;
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+    if (start_position_ms != 0U) {
+        LISA_LOGI(LOG_TAG,
+                  "AVI_SEEK_PROFILE stage=seek_index_begin target=%ums",
+                  (unsigned)start_position_ms);
+    }
+#endif
     ret = seek_to_start_position(io, &info, video_frame_interval_ms,
-                                 start_position_ms, ctrl,
-                                 &actual_start_position_ms);
+                                 start_position_ms, ctrl, cache,
+                                 &actual_start_position_ms,
+                                 prefetched_header, &header_ready);
     if (ret != 0) {
         LISA_LOGE(LOG_TAG, "seek start %ums failed: %d",
                   (unsigned)start_position_ms, ret);
         return ret;
+    }
+
+    bool cache_identity_checked = !metadata_cache_hit;
+    if (metadata_cache_hit && header_ready) {
+        ret = avi_seek_cache_validate_identity(cache, io);
+        if (ret != 0) {
+            return ret;
+        }
+        cache_identity_checked = true;
     }
 
     if (ctrl) {
@@ -1085,6 +1673,12 @@ static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
         LISA_LOGI(LOG_TAG, "AVI start position: requested=%ums actual=%ums",
                   (unsigned)start_position_ms,
                   (unsigned)actual_start_position_ms);
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+        LISA_LOGI(LOG_TAG,
+                  "AVI_SEEK_PROFILE stage=seek_index_done actual=%ums total=%llums",
+                  (unsigned)actual_start_position_ms,
+                  (unsigned long long)(lisa_os_get_tick_ms() - profile_start_ms));
+#endif
     }
 
     uint32_t frame_no = 0;
@@ -1119,6 +1713,11 @@ static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
 
         uint8_t hdr_buf[8];
         size_t hdr_got = 0;
+        if (header_ready) {
+            memcpy(hdr_buf, prefetched_header, sizeof(hdr_buf));
+            hdr_got = sizeof(hdr_buf);
+            header_ready = false;
+        }
         while (hdr_got < sizeof(hdr_buf)) {
             size_t got = 0;
             ret = io_read_some(io, hdr_buf + hdr_got, sizeof(hdr_buf) - hdr_got, &got);
@@ -1141,6 +1740,14 @@ static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
         if (hdr_got < sizeof(hdr_buf)) {
             ret = -EIO;
             break;
+        }
+
+        if (metadata_cache_hit && !cache_identity_checked) {
+            ret = avi_seek_cache_validate_identity(cache, io);
+            if (ret != 0) {
+                break;
+            }
+            cache_identity_checked = true;
         }
 
         uint8_t id[4] = {hdr_buf[0], hdr_buf[1], hdr_buf[2], hdr_buf[3]};
@@ -1345,6 +1952,15 @@ static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
                 /* 出错时由 av_render 释放 jpeg */
                 vstat_drop++;
             } else {
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+                if (start_position_ms != 0U && !profile_first_video) {
+                    profile_first_video = true;
+                    LISA_LOGI(LOG_TAG,
+                              "AVI_SEEK_PROFILE stage=first_video_push pts=%ums total=%llums",
+                              (unsigned)video_pts,
+                              (unsigned long long)(lisa_os_get_tick_ms() - profile_start_ms));
+                }
+#endif
                 vstat_enq++;
                 vfps_total_enq++;
                 if (vfps_start_ms == 0) {
@@ -1766,6 +2382,16 @@ static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
 #endif
                 if (pret != 0) {
                     /* 出错时由 av_render 释放 pcm */
+                } else {
+#if defined(CONFIG_AVI_PLAYER_PROFILE_LOG)
+                    if (start_position_ms != 0U && !profile_first_audio) {
+                        profile_first_audio = true;
+                        LISA_LOGI(LOG_TAG,
+                                  "AVI_SEEK_PROFILE stage=first_audio_push pts=%ums total=%llums",
+                                  (unsigned)pkt_pts,
+                                  (unsigned long long)(lisa_os_get_tick_ms() - profile_start_ms));
+                    }
+#endif
                 }
             } else {
                 if (free_fn) {
@@ -1867,23 +2493,64 @@ static int avi_player_play_io_from_ex_impl(avi_io_t *io, av_render_t *render,
 static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
                                       uint32_t max_frames,
                                       uint32_t start_position_ms,
-                                      avi_player_ctrl_t *ctrl)
+                                      avi_player_ctrl_t *ctrl,
+                                      const char *cache_key)
 {
+    avi_seek_cache_t local_cache;
+    avi_seek_cache_t *cache = ctrl ? &ctrl->seek_cache : &local_cache;
+    if (!ctrl) {
+        memset(&local_cache, 0, sizeof(local_cache));
+    }
+
     if (ctrl != NULL) {
         lisa_mutex_lock(ctrl->lock, LISA_WAIT_FOREVER);
+        /* A stop issued before this session belongs to the current
+         * generation and must not be discarded. A stop from a completed
+         * session is stale and can be cleared for the new decoder session. */
+        if (!ctrl->session_active &&
+            ctrl->stop_generation != ctrl->session_generation) {
+            ctrl->stop = false;
+        }
+        ctrl->paused = false;
+        ctrl->session_active = true;
         ctrl->render = render;
         lisa_mutex_unlock(ctrl->lock);
     }
 
-    int ret = avi_player_play_io_from_ex_impl(io, render, max_frames,
-                                              start_position_ms, ctrl);
+    int ret = 0;
+    for (uint32_t attempt = 0U; attempt < 2U; attempt++) {
+        ret = avi_player_play_io_from_ex_impl(io, render, max_frames,
+                                              start_position_ms, ctrl,
+                                              cache, cache_key);
+        if (ret != -ESTALE || attempt != 0U) {
+            break;
+        }
+
+        LISA_LOGW(LOG_TAG,
+                  "AVI seek cache invalidated; rebuilding metadata/index");
+        avi_seek_cache_release(cache);
+        /* The old HTTP validator belongs to the invalidated cache.  Clear it
+         * before retrying so a response without ETag/Last-Modified can seed
+         * a new identity instead of being rejected as stale again. */
+        (void)avi_io_set_expected_identity(io, NULL);
+        (void)av_render_reset(render);
+        ret = avi_io_seek(io, 0, AVI_IO_SEEK_SET);
+        if (ret != 0) {
+            break;
+        }
+    }
 
     if (ctrl != NULL) {
         lisa_mutex_lock(ctrl->lock, LISA_WAIT_FOREVER);
         if (ctrl->render == render) {
             ctrl->render = NULL;
         }
+        ctrl->session_active = false;
+        ctrl->session_generation++;
         lisa_mutex_unlock(ctrl->lock);
+    }
+    if (!ctrl) {
+        avi_seek_cache_release(cache);
     }
     return ret;
 }
@@ -1891,7 +2558,8 @@ static int avi_player_play_io_from_ex(avi_io_t *io, av_render_t *render,
 int avi_player_play_io_ex(avi_io_t *io, av_render_t *render,
                           uint32_t max_frames, avi_player_ctrl_t *ctrl)
 {
-    return avi_player_play_io_from_ex(io, render, max_frames, 0U, ctrl);
+    return avi_player_play_io_from_ex(io, render, max_frames, 0U, ctrl,
+                                      NULL);
 }
 
 int avi_player_play_io(avi_io_t *io, av_render_t *render, uint32_t max_frames)
@@ -1912,7 +2580,8 @@ int avi_player_play_file_ex(const char *path, av_render_t *render, uint32_t max_
         return ret;
     }
 
-    ret = avi_player_play_io_ex(&io, render, max_frames, ctrl);
+    ret = avi_player_play_io_from_ex(&io, render, max_frames, 0U, ctrl,
+                                     path);
     (void)avi_io_close(&io);
 
     if (ret == 0) {
@@ -1940,7 +2609,8 @@ int avi_player_play_url_ex(const char *url, av_render_t *render, uint32_t max_fr
         return ret;
     }
 
-    ret = avi_player_play_io_ex(&io, render, max_frames, ctrl);
+    ret = avi_player_play_io_from_ex(&io, render, max_frames, 0U, ctrl,
+                                     url);
     (void)avi_io_close(&io);
     return ret;
 }
@@ -1961,7 +2631,7 @@ int avi_player_play_url_from_ex(const char *url, av_render_t *render,
     }
 
     ret = avi_player_play_io_from_ex(&io, render, 0U,
-                                     start_position_ms, ctrl);
+                                     start_position_ms, ctrl, url);
     (void)avi_io_close(&io);
     return ret;
 }
